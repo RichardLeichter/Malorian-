@@ -11,7 +11,8 @@ resourceById, techById, threatById,
 applyWorld, biomeAt, climateAt, randomSeedText, CAPITAL, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, CLASSIC_SEED,
 ISLAND_NEIGHBOR_ID, ISLAND_REGION_ID, worldSizeDef, worldAreaK, POI_LABELS,
 activeNeighbors, activeRegions, ALL_NEIGHBOR_IDS, ALL_REGION_IDS,
-resourceNodes, RESOURCE_NODE_LABELS, type ResourceNode, type ResourceNodeKind,
+resourceNodes, generatedResourceNodesInChunk, outsideInitialContinent,
+RESOURCE_NODE_LABELS, type ResourceNode, type ResourceNodeKind,
 ORE_DEFS, oreDef, caves, suggestKingdomName, suggestKingName,
 type OreId, type OreDef, type Cave,
 type Effects, type StartMode, type TerrainId, type WorldSizeId
@@ -409,7 +410,7 @@ export interface GameState {
   // Mundo infinito + geopolítica (v20, formato limpo): só chunks
   // explorados/reivindicados entram no save; o resto é regerado da seed.
   geo?: GeoState;
-  exploredChunks?: Record<string, { biome: string; day: number; settlement?: string }>;
+  exploredChunks?: Record<string, { day: number; settlement?: string; biome?: string }>;
   rng: number;
 }
 
@@ -1383,13 +1384,53 @@ function preservationShare(s: GameState): number {
     .reduce((a, z) => a + z.w * z.h, 0);
   return clamp(area / 900_000, 0, 0.65);
 }
+// Pontos de recurso do mundo jogável inteiro: os do continente inicial
+// + os gerados nos chunks que a coroa já explorou/reivindicou (ou onde
+// há obra/campo/ponto marcado). Chunk não explorado não entra — minerar
+// longe pede estrada/território primeiro, e o custo é do explorado,
+// não do infinito. Cache por assinatura barata do estado.
+const worldNodesCache = new WeakMap<GameState, { sig: string; nodes: ResourceNode[] }>();
+export function worldResourceNodes(s: GameState): ResourceNode[] {
+  const exploredKeys = Object.keys(s.exploredChunks ?? {});
+  const claimKeys = Object.keys(s.geo?.claims ?? {});
+  const sig = [
+    s.worldSeed, s.worldSize, exploredKeys.length, claimKeys.length,
+    s.buildings.length, s.fields.length, (s.markedNodes ?? []).join(","),
+  ].join("|");
+  const hit = worldNodesCache.get(s);
+  if (hit && hit.sig === sig) return hit.nodes;
+  const nodes = [...resourceNodes()];
+  const seen = new Set(nodes.map((n) => n.id));
+  const chunks = new Set<string>([...exploredKeys, ...claimKeys]);
+  for (const b of s.buildings) chunks.add(chunkKeyAt(b.x, b.y));
+  for (const f of s.fields) chunks.add(chunkKeyAt(f.x + f.w / 2, f.y + f.h / 2));
+  for (const id of s.markedNodes ?? []) {
+    const m = /^gen:(-?\d+):(-?\d+)$/.exec(id);
+    if (m) {
+      // célula de recurso (92) -> chunk (320) onde o ponto cai
+      chunks.add(chunkKey(
+        Math.floor((Number(m[1]) * 92) / 320),
+        Math.floor((Number(m[2]) * 92) / 320),
+      ));
+    }
+  }
+  for (const key of chunks) {
+    const parsed = /^(-?\d+),(-?\d+)$/.exec(key);
+    if (!parsed) continue;
+    for (const node of generatedResourceNodesInChunk(Number(parsed[1]), Number(parsed[2]))) {
+      if (!seen.has(node.id)) { seen.add(node.id); nodes.push(node); }
+    }
+  }
+  worldNodesCache.set(s, { sig, nodes });
+  return nodes;
+}
 export function nodeDepleted(s: GameState, node: ResourceNode): boolean {
   const ready = s.depletedNodes?.[node.id];
   return typeof ready === "number" && ready > s.totalDays;
 }
 export function toggleMarkNode(s: GameState, nodeId: string): string {
   if (!Array.isArray(s.markedNodes)) s.markedNodes = [];
-  const node = resourceNodes().find((n) => n.id === nodeId);
+  const node = worldResourceNodes(s).find((n) => n.id === nodeId);
   const name = node ? RESOURCE_NODE_LABELS[node.kind].name : "Ponto de recurso";
   if (node?.ore && !s.markedNodes.includes(nodeId)) {
     const gate = oreGateNote(s, node.ore);
@@ -1440,10 +1481,20 @@ function nodeCandidates(
   s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind | null,
 ): ResourceNode[] {
   const marked = new Set(s.markedNodes ?? []);
-  const candidates = resourceNodes().filter((n) =>
+  // longe da capital só trabalha ponto marcado ou em chunk já
+  // reivindicado pela estrada — é assim que minerar/plantar em chunk
+  // gerado fora do continente entra no mesmo sistema, sem teleporte
+  const claimed = new Set(
+    Object.entries(s.geo?.claims ?? {})
+      .filter(([, c]) => c.owner === PLAYER_KINGDOM)
+      .map(([key]) => key),
+  );
+  const candidates = worldResourceNodes(s).filter((n) =>
     kinds.includes(n.kind) && !nodeDepleted(s, n) && nodeExtractable(s, n)
     && zoneAt(s, n.x, n.y)?.kind !== "preservacao"
-    && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
+    && (Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500
+      || marked.has(n.id)
+      || claimed.has(chunkKeyAt(n.x, n.y))));
   candidates.sort((a, b) => {
     const score = (n: ResourceNode) =>
       (marked.has(n.id) ? -10000 : 0)
@@ -1635,6 +1686,11 @@ const exploreIndex = (x: number, y: number) => {
 };
 export function exploredAt(s: GameState, x: number, y: number): boolean {
   ensureExploration(s);
+  if (outsideInitialContinent(x, y)) {
+    const key = chunkKeyAt(x, y);
+    return Boolean(s.exploredChunks?.[key]
+      || s.geo?.claims[key]?.owner === PLAYER_KINGDOM);
+  }
   const { cx, cy } = exploreIndex(x, y);
   return exploredBits(s).get(cx, cy);
 }
@@ -1666,6 +1722,19 @@ export function revealAround(s: GameState, x: number, y: number, radius: number)
     }
   }
   if (fresh > 0 && revealDepth === 0) syncExplored(s);
+  // chunk tocado pela revelação nasce no mapa (gerado da seed) e fura
+  // a névoa: estrada/obra/campo longe do continente revelam o chunk
+  const c0 = chunkOf(x - radius, y - radius, WORLD_OX, WORLD_OY);
+  const c1 = chunkOf(x + radius, y + radius, WORLD_OX, WORLD_OY);
+  for (let cy = c0.cy; cy <= c1.cy; cy++) {
+    for (let cx = c0.cx; cx <= c1.cx; cx++) {
+      const centerX = (cx + 0.5) * 320 - WORLD_OX;
+      const centerY = (cy + 0.5) * 320 - WORLD_OY;
+      if (Math.hypot(centerX - x, centerY - y) <= radius + 226) {
+        discoverChunk(s, cx, cy);
+      }
+    }
+  }
   return fresh;
 }
 // Revela ao longo de um caminho (estrada, rota de caravana/navio):
@@ -2900,6 +2969,11 @@ export function migrateSave(raw: GameState): GameState {
       "reino");
   }
   ensureGeo(s as GameState);
+  // save v20+ guarda só diferenças: bioma de chunk explorado é função
+  // da seed e sai do save (o chunk continua explorado, igualzinho)
+  for (const entry of Object.values(s.exploredChunks ?? {})) {
+    if (entry && typeof entry === "object") delete entry.biome;
+  }
   s.version = 20;
   return s;
 }
@@ -3704,7 +3778,7 @@ export function dispatchScout(s: GameState): string {
     if ((s.cavesFound ?? []).includes(cave.id)) continue;
     targets.push({ kind: "caverna", id: cave.id, x: cave.x, y: cave.y, name: cave.name });
   }
-  for (const node of resourceNodes()) {
+  for (const node of worldResourceNodes(s)) {
     if (!node.ore || node.caveId) continue;
     const rarity = oreDef(node.ore).rarity;
     if (rarity !== "raro" && rarity !== "lendario") continue;
@@ -3769,7 +3843,7 @@ function tickScouts(s: GameState, msgs: string[]): void {
         report = `Relatório de ${scout.name}: ${poi.name} (${POI_LABELS[poi.kind].toLowerCase()}) existe e está no mapa. Mande uma expedição — com cautela ou ousadia.`;
       }
     } else if (scout.targetKind === "veio" && scout.targetId) {
-      const node = resourceNodes().find((n) => n.id === scout.targetId);
+      const node = worldResourceNodes(s).find((n) => n.id === scout.targetId);
       if (node) {
         if (!(s.markedNodes ?? []).includes(node.id)) s.markedNodes.push(node.id);
         report = `Relatório de ${scout.name}: veio de ${node.ore ? oreDef(node.ore).name.toLowerCase() : "minério raro"} marcado no mapa para os mineiros trabalharem primeiro.`;
@@ -4023,7 +4097,7 @@ export function caveInterior(s: GameState, caveId: string): {
   ensurePhase2(s);
   const cave = caves().find((c) => c.id === caveId);
   const entry = s.caveState[caveId] ?? { depth: 0, lastDay: -999, extracted: 0 };
-  const veins = resourceNodes()
+  const veins = worldResourceNodes(s)
     .filter((n) => n.caveId === caveId && n.ore)
     .map((n) => ({
       ore: n.ore!,
@@ -4235,12 +4309,15 @@ export function ensureGeo(s: GameState): GeoState {
   expandTerritoryFromRoads(s);
   return geo;
 }
-function discoverChunk(s: GameState, cx: number, cy: number): string[] {
+export function discoverChunk(s: GameState, cx: number, cy: number): string[] {
+  if (!s.exploredChunks || typeof s.exploredChunks !== "object") s.exploredChunks = {};
   const key = chunkKey(cx, cy);
-  if (s.exploredChunks![key]) return [];
+  if (s.exploredChunks[key]) return [];
   const gen = generateChunk(s.worldSeed, cx, cy);
-  s.exploredChunks![key] = {
-    biome: gen.biome, day: s.totalDays,
+  // save guarda só a diferença: quando foi descoberto (e o assentamento
+  // avistado). Bioma/rio/recursos são função da seed, nunca gravados.
+  s.exploredChunks[key] = {
+    day: s.totalDays,
     ...(gen.settlement ? { settlement: `${gen.settlement.type}:${gen.settlement.name}` } : {}),
   };
   const msgs: string[] = [];
@@ -4248,11 +4325,11 @@ function discoverChunk(s: GameState, cx: number, cy: number): string[] {
     const label = gen.settlement.type === "reino" ? "Reino" : gen.settlement.type === "vila" ? "Vila" : "Acampamento";
     msgs.push(`🗺️ ${label} descoberto na fronteira: ${gen.settlement.name} (${gen.settlement.population} habitantes, bioma ${gen.biome}).`);
     chronicle(s, `${label} ${gen.settlement.name} avistado além da fronteira conhecida, em terras de ${gen.biome}. O mundo é maior que o mapa.`, "reino");
-    if (gen.settlement.type === "reino") {
+    if (gen.settlement.type === "reino" && s.geo) {
       const id = `gen-${key}`;
-      if (!s.geo!.kingdoms[id]) {
-        addCurrency(s.geo!, { id, name: `Moeda de ${gen.settlement.name}`, symbol: "◉", supply: 600, backing: 50 });
-        addKingdom(s.geo!, {
+      if (!s.geo.kingdoms[id]) {
+        addCurrency(s.geo, { id, name: `Moeda de ${gen.settlement.name}`, symbol: "◉", supply: 600, backing: 50 });
+        addKingdom(s.geo, {
           id, name: gen.settlement.name, color: "#7d5a72", capitalChunk: key,
           relation: 0, treasury: 300, currencyId: id, tradeOpen: false, expansion: 0.4,
         }, s.totalDays);
@@ -4267,8 +4344,9 @@ function claimAround(s: GameState, x: number, y: number, radius: number): string
   for (let cy = c.cy - radius; cy <= c.cy + radius; cy++)
     for (let cx = c.cx - radius; cx <= c.cx + radius; cx++) {
       msgs.push(...discoverChunk(s, cx, cy));
-      claimChunk(s.geo!, chunkKey(cx, cy), PLAYER_KINGDOM, s.totalDays,
-        { biome: s.exploredChunks![chunkKey(cx, cy)]?.biome });
+      const key = chunkKey(cx, cy);
+      claimChunk(s.geo!, key, PLAYER_KINGDOM, s.totalDays,
+        s.geo!.claims[key] ? {} : { biome: generateChunk(s.worldSeed, cx, cy).biome });
     }
   return msgs;
 }
@@ -4700,7 +4778,7 @@ export function tickDay(s: GameState): string[] {
       : s.season === 2 ? (mode === "preservar" ? 0.3 : mode === "sustentavel" ? 0.18 : 0.04)
       : 0;
     if (sproutChance > 0 && s.saplings.length < SAPLING_CAP && rand(s) < sproutChance) {
-      const mothers = resourceNodes().filter((n) =>
+      const mothers = worldResourceNodes(s).filter((n) =>
         n.kind === "mata" && !nodeDepleted(s, n)
         && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
       const mother = mothers.length
@@ -4744,7 +4822,7 @@ export function tickDay(s: GameState): string[] {
   // Cada saída respeita a própria meta: pedra cheia não impede buscar
   // minério que falta, e vice-versa.
   syncOreStock(s);
-  const markedOreNode = resourceNodes().find((n) =>
+  const markedOreNode = worldResourceNodes(s).find((n) =>
     n.ore && (s.markedNodes ?? []).includes(n.id)
     && nodeExtractable(s, n) && !nodeDepleted(s, n));
   const mineWanted = demand.pedra.active || demand.minerioFerro.active
@@ -4785,7 +4863,7 @@ export function tickDay(s: GameState): string[] {
     // alcance, ponderado por raridade (marcado pelo jogador vem primeiro
     // e rende em dobro). Sem veio extraível, sem minério inventado.
     {
-      const pool = resourceNodes().filter((n) =>
+      const pool = worldResourceNodes(s).filter((n) =>
         n.ore && n.ore !== "ferro" && n.ore !== "cobre" && n.ore !== "carvao"
         && nodeExtractable(s, n) && !nodeDepleted(s, n)
         && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
@@ -6347,7 +6425,7 @@ export function addDrawing(s: GameState, kind: Drawing["kind"], points: [number,
   if ((s.drawings?.length ?? 0) >= 60) return "O reino já tem desenhos demais (máx. 60). Apague algum com a ferramenta Demolir.";
   if (info.seaLength > 14) {
     return kind === "estrada"
-      ? "Estrada não entra no Mar do Sul: termine o traço na praia (ponte só sobre rio e lago)."
+      ? "Estrada não entra no mar: termine o traço na praia (ponte só sobre rio e lago)."
       : "Cerca no mar não segura nada: desenhe em terra firme.";
   }
   if (kind === "cerca" && info.waterLength > 16) {
@@ -6438,7 +6516,7 @@ export function undoLastDrawing(s: GameState): string {
 export function addPraca(s: GameState, x: number, y: number, w: number, h: number): string {
   if (w < 46 || h < 36) return "Praça pequena demais: arraste um retângulo maior.";
   if (w > 420 || h > 320) return "Praça grande demais de uma vez: calce em duas partes.";
-  if (x < -WORLD_OX + 12 || y < -WORLD_OY + 12 || x + w > WORLD_W - WORLD_OX - 12 || y + h > WORLD_H - WORLD_OY - 12) return "Aí é mar ou fora do mundo: escolha terra firme.";
+  if (![x, y, w, h].every(Number.isFinite)) return "Retângulo inválido: arraste de novo sobre a terra.";
   if (rectWaterShare(x, y, w, h) > 0.06) return "Praça calçada não entra no rio nem no lago: calce numa margem só.";
   if (!isSupplied(s, x + w / 2, y + h / 2)) return supplyBlockMessage(s, x + w / 2, y + h / 2, "calçar praça");
   if ((s.drawings?.length ?? 0) >= 80) return "Desenhos demais no mapa (máx. 80). Apague algum com a ferramenta Demolir.";
@@ -6463,7 +6541,7 @@ export function addPraca(s: GameState, x: number, y: number, w: number, h: numbe
 export function clearLand(s: GameState, x: number, y: number, w: number, h: number): string {
   if (w < 50 || h < 40) return "Área pequena demais: arraste um retângulo maior sobre a mata.";
   if (w > 460 || h > 340) return "Área grande demais de uma vez: desmate em partes.";
-  if (x < -WORLD_OX + 12 || y < -WORLD_OY + 12 || x + w > WORLD_W - WORLD_OX - 12 || y + h > WORLD_H - WORLD_OY - 12) return "Aí é mar ou fora do mundo.";
+  if (![x, y, w, h].every(Number.isFinite)) return "Retângulo inválido: arraste de novo sobre a terra.";
   if (rectWaterShare(x, y, w, h) > 0.3) return "Isso é mais água que mata: desmate em terra firme.";
   if (Math.hypot(x + w / 2 - CAPITAL.x, y + h / 2 - CAPITAL.y) < 90) return "Ao redor da Casa Central já está limpo.";
   if ((s.forestMode ?? "sustentavel") === "preservar")
@@ -6485,7 +6563,7 @@ export function clearLand(s: GameState, x: number, y: number, w: number, h: numb
 export function plantGrove(s: GameState, x: number, y: number, w: number, h: number): string {
   if (w < 50 || h < 40) return "Área pequena demais: arraste um retângulo maior.";
   if (w > 460 || h > 340) return "Área grande demais de uma vez: plante em partes.";
-  if (x < -WORLD_OX + 12 || y < -WORLD_OY + 12 || x + w > WORLD_W - WORLD_OX - 12 || y + h > WORLD_H - WORLD_OY - 12) return "Aí é mar ou fora do mundo.";
+  if (![x, y, w, h].every(Number.isFinite)) return "Retângulo inválido: arraste de novo sobre a terra.";
   if (rectWaterShare(x, y, w, h) > 0.3) return "Muda não nasce dentro do rio: plante na margem.";
   if (!isSupplied(s, x + w / 2, y + h / 2)) return supplyBlockMessage(s, x + w / 2, y + h / 2, "plantar bosque");
   if ((s.groves?.length ?? 0) >= 28) return "Bosques plantados demais (máx. 28).";
@@ -6628,9 +6706,8 @@ function customFieldCheckFull(s: GameState, x: number, y: number, w: number, h: 
     return fail(`Campo pequeno demais: o mínimo é ${CUSTOM_FIELD_MIN}×${CUSTOM_FIELD_MIN} (um quadrado da grade, ~${fieldArea({ w: CUSTOM_FIELD_MIN, h: CUSTOM_FIELD_MIN }).toFixed(2).replace(".", ",")} hectare) e esse retângulo tem ${Math.round(w)}×${Math.round(h)}. Arraste um pouco maior.`);
   if (w > CUSTOM_FIELD_MAX_W || h > CUSTOM_FIELD_MAX_H)
     return fail(`Campo grande demais para uma equipe só: o máximo é ${CUSTOM_FIELD_MAX_W}×${CUSTOM_FIELD_MAX_H} por vez. Demarque dois lado a lado.`);
-  // fronteira inteira é terra do jogo; mar (sul) e fora do mundo, não
-  if (x < -WORLD_OX + 12 || y < -WORLD_OY + 12 || x + w > WORLD_W - WORLD_OX - 12 || y + h > WORLD_H - WORLD_OY - 12)
-    return fail("Aí é mar ou fora do mundo conhecido: demarque em terra firme, dentro do mapa.");
+  // terra firme de verdade, dentro ou fora do continente inicial:
+  // quem barra é a água (mar/rio gerado inclusive), logo abaixo
   if (x < CAPITAL.x + 62 && x + w > CAPITAL.x - 62 && y < CAPITAL.y + 76 && y + h > CAPITAL.y - 76)
     return fail("Isso cairia em cima da Casa Central: demarque ao lado dela, fora do pátio da coroa.");
   const overlapField = s.fields.find((f) => x < f.x + f.w - 6 && x + w > f.x + 6 && y < f.y + f.h - 6 && y + h > f.y + 6);
@@ -6874,7 +6951,7 @@ export function nearRiver(x: number, y: number, d: number): boolean {
 export function placementError(s: GameState, type: string, x: number, y: number): string | null {
   const def = buildingById(type);
   if (!def) return "Obra inválida.";
-  if (y > WORLD_H - WORLD_OY - 12 || x < -WORLD_OX + 12 || x > WORLD_W - WORLD_OX - 12 || y < -WORLD_OY + 12) return "Aí é mar ou fora do mundo: escolha terra firme.";
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return "Lugar inválido: toque de novo sobre a terra.";
   const centralHalf = [42, 47, 54, 62, 72, 82][s.tier ?? 0] ?? 54;
   if (Math.abs(x - CAPITAL.x) < centralHalf + 26 && Math.abs(y - CAPITAL.y) < centralHalf + 20)
     return "Encostado demais na Casa Central: deixe um respiro ao redor dela.";
@@ -6882,7 +6959,7 @@ export function placementError(s: GameState, type: string, x: number, y: number)
   if (s.fields.some((f) => x > f.x - 20 && x < f.x + f.w + 20 && y > f.y - 16 && y < f.y + f.h + 16))
     return "Isso cairia em cima de um campo demarcado.";
   if (inLake(x, y, 14)) return "Dentro do Lago Espelho não dá para construir.";
-  if (isSeaAt(x, y)) return "Aí é o Mar do Sul: obra só em terra firme.";
+  if (isSeaAt(x, y)) return "Aí é mar: obra só em terra firme.";
   if (isWaterAt(x, y, 8)) return "Aí é água: obra só em terra firme, afastada da margem.";
   if (nearRiver(x, y, 30)) return "Na margem do rio a obra desaba: afaste um pouco da água (estrada com ponte pode cruzar).";
   if (!isSupplied(s, x, y)) return supplyBlockMessage(s, x, y, "levantar obra");

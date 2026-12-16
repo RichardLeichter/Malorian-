@@ -1,5 +1,10 @@
 // Dados do mundo de Maloria: culturas, construções, leis,
 // tecnologias, vizinhos e o banco de eventos de corte.
+import {
+  SEA_LEVEL, biomeFromClimate,
+  climateAt as generatedClimateAt, riverAt as generatedRiverAt,
+  type Biome as GeneratedBiome,
+} from "./worldgen";
 
 export const SEASONS = ["Primavera", "Verão", "Outono", "Inverno"] as const;
 export const SEASON_DAYS = 30;
@@ -167,20 +172,115 @@ export const cellCenter = (idx: number): { x: number; y: number } => ({
   y: Math.floor(idx / GRID_COLS) * GRID_CELL - WORLD_OY + GRID_CELL / 2,
 });
 
+// ------------------------------------------------ mundo aberto gerado
+// O continente inicial continua sendo a grade fixa da seed (WORLD.grid).
+// Fora do retângulo dele, quem responde é o worldgen determinístico por
+// chunk (mesma seed = mesmo terreno, sem guardar nada no save): bioma,
+// rio, montanha e oceano nascem da função pura, célula a célula de 10
+// unidades — a mesma resolução da grade inicial, então regra, desenho
+// (Canvas/Pixi), pathfinding e custo de ponte leem UMA fonte só e nunca
+// divergem na fronteira. Cache pequeno com teto: explorar para sempre
+// não cresce a memória; célula despejada é regerada igual.
+export const outsideInitialContinent = (x: number, y: number): boolean =>
+  x < -WORLD_OX || y < -WORLD_OY
+  || x >= WORLD_W - WORLD_OX || y >= WORLD_H - WORLD_OY;
+
+export interface GeneratedCell {
+  biome: GeneratedBiome; // bioma do worldgen
+  displayBiome: BiomeId; // bioma de exibição/regra do jogo
+  elev: number; moisture: number; temp: number; // 0..1 (worldgen)
+  river: boolean; sea: boolean; water: boolean;
+}
+const GENERATED_BIOME_DISPLAY: Record<GeneratedBiome, BiomeId> = {
+  planicie: "pradaria", floresta: "floresta", pantano: "pantano",
+  deserto: "deserto", tundra: "tundra", montanha: "montanha",
+  costa: "praia", oceano: "oceano",
+};
+const generatedCellCache = new Map<string, GeneratedCell>();
+const GENERATED_CELL_CACHE_CAP = 16384;
+export function generatedCellAt(x: number, y: number): GeneratedCell {
+  // célula de 10 no espaço com offset (o mesmo espaço dos chunks):
+  // amostrar o centro faz a célula inteira ter um bioma só, em bloco.
+  const gx = Math.floor((x + WORLD_OX) / GRID_CELL);
+  const gy = Math.floor((y + WORLD_OY) / GRID_CELL);
+  const seed = WORLD.seedText;
+  const key = `${seed}|${WORLD_OX},${WORLD_OY}|${gx},${gy}`;
+  const hit = generatedCellCache.get(key);
+  if (hit) return hit;
+  const cx = gx * GRID_CELL + GRID_CELL / 2;
+  const cy = gy * GRID_CELL + GRID_CELL / 2;
+  const climate = generatedClimateAt(seed, cx, cy);
+  const biome = biomeFromClimate(climate);
+  const sea = biome === "oceano";
+  const river = !sea && biome !== "montanha" && generatedRiverAt(seed, cx, cy);
+  const displayBiome: BiomeId = river ? "rio"
+    : biome === "montanha" && climate.elev >= 0.86 ? "picos-gelados"
+    : GENERATED_BIOME_DISPLAY[biome];
+  const cell: GeneratedCell = {
+    biome, displayBiome,
+    elev: climate.elev, moisture: climate.moisture, temp: climate.temp,
+    river, sea, water: sea || river,
+  };
+  if (generatedCellCache.size >= GENERATED_CELL_CACHE_CAP) {
+    // despeja a metade mais antiga (Map itera em ordem de inserção)
+    let drop = GENERATED_CELL_CACHE_CAP / 2;
+    for (const k of generatedCellCache.keys()) {
+      if (drop-- <= 0) break;
+      generatedCellCache.delete(k);
+    }
+  }
+  generatedCellCache.set(key, cell);
+  return cell;
+}
+// Distância aproximada até água/rio gerado: anéis crescentes sobre as
+// células (com cache). Teto de 400 = "longe", como o teto da grade.
+function generatedDistTo(x: number, y: number, riverOnly: boolean): number {
+  const here = generatedCellAt(x, y);
+  if (riverOnly ? here.river : here.water) return 0;
+  for (let r = 30; r <= 400; r += 30) {
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const px = x + Math.cos(ang) * r, py = y + Math.sin(ang) * r;
+      const cell = outsideInitialContinent(px, py)
+        ? generatedCellAt(px, py) : null;
+      const wet = cell ? (riverOnly ? cell.river : cell.water)
+        : riverOnly ? WORLD.grid.water[gridIndexAt(px, py)] === 3
+        : (WORLD.grid.water[gridIndexAt(px, py)] ?? 0) > 0;
+      if (wet) return r;
+    }
+  }
+  return 400;
+}
+
 // Terreno de regra e bioma de exibição de um ponto — a mesma grade que o
-// mapa desenha é a que vale na regra.
+// mapa desenha é a que vale na regra. Fora do continente inicial, o
+// bioma gerado do chunk (worldgen) traduzido para a tabela do jogo.
 export function biomeAt(x: number, y: number): TerrainId {
-  const b = BIOMES[WORLD.grid.biome[gridIndexAt(x, y)] ?? 5] ?? BIOMES[5]!;
-  return b.terrain;
+  return biomeInfoAt(x, y).terrain;
 }
 export function biomeInfoAt(x: number, y: number): BiomeDef {
+  if (outsideInitialContinent(x, y)) {
+    return BIOMES[BIOME_INDEX[generatedCellAt(x, y).displayBiome]] ?? BIOMES[5]!;
+  }
   return BIOMES[WORLD.grid.biome[gridIndexAt(x, y)] ?? 5] ?? BIOMES[5]!;
 }
 export function elevationAt(x: number, y: number): number {
+  if (outsideInitialContinent(x, y)) {
+    return Math.round((generatedCellAt(x, y).elev - SEA_LEVEL) * 220);
+  }
   return WORLD.grid.elev[gridIndexAt(x, y)] ?? 0;
 }
 export interface Climate { temp: number; hum: number; elev: number; distWater: number; distRiver: number }
 export function climateAt(x: number, y: number): Climate {
+  if (outsideInitialContinent(x, y)) {
+    const cell = generatedCellAt(x, y);
+    return {
+      temp: cell.temp * 2 - 1, hum: cell.moisture,
+      elev: Math.round((cell.elev - SEA_LEVEL) * 220),
+      distWater: generatedDistTo(x, y, false),
+      distRiver: generatedDistTo(x, y, true),
+    };
+  }
   const g = WORLD.grid;
   const i = gridIndexAt(x, y);
   return {
@@ -190,13 +290,26 @@ export function climateAt(x: number, y: number): Climate {
   };
 }
 export function distToRiver(x: number, y: number): number {
+  if (outsideInitialContinent(x, y)) return generatedDistTo(x, y, true);
   return (WORLD.grid.distRiver[gridIndexAt(x, y)] ?? 40) * GRID_CELL;
 }
 export const inLake = (x: number, y: number, pad = 0) =>
-  ((x - LAKE.x) / (LAKE.rx + pad)) ** 2 + ((y - LAKE.y) / (LAKE.ry + pad)) ** 2 < 1;
-export const isSeaAt = (x: number, y: number) => WORLD.grid.water[gridIndexAt(x, y)] === 1;
+  !outsideInitialContinent(x, y)
+  && ((x - LAKE.x) / (LAKE.rx + pad)) ** 2 + ((y - LAKE.y) / (LAKE.ry + pad)) ** 2 < 1;
+export const isSeaAt = (x: number, y: number) => outsideInitialContinent(x, y)
+  ? generatedCellAt(x, y).sea
+  : WORLD.grid.water[gridIndexAt(x, y)] === 1;
 // Água de verdade (mar, lago, oásis ou leito do rio). pad alarga a margem.
 export function isWaterAt(x: number, y: number, pad = 0): boolean {
+  if (outsideInitialContinent(x, y)) {
+    if (generatedCellAt(x, y).water) return true;
+    if (pad <= 0) return false;
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      if (isWaterAt(x + Math.cos(ang) * pad, y + Math.sin(ang) * pad)) return true;
+    }
+    return false;
+  }
   const g = WORLD.grid;
   const i = gridIndexAt(x, y);
   if ((g.water[i] ?? 0) > 0) return true;
@@ -2681,12 +2794,79 @@ export function resourceNodes(world: WorldGen = WORLD): ResourceNode[] {
   nodeCache = { key, nodes };
   return nodes;
 }
+// Pontos de recurso de um chunk GERADO (fora do continente inicial):
+// mesma grade de 92, mesma tabela por bioma e mesmo hash da seed dos
+// pontos do continente — só que a célula pode ter coordenada negativa
+// ou enorme. Determinístico: nada disto vai para o save; o motor guarda
+// só nodeStock/depletedNodes dos pontos trabalhados (diferenças).
+export function generatedResourceNodesInChunk(
+  cx: number, cy: number, world: WorldGen = WORLD,
+): ResourceNode[] {
+  const out: ResourceNode[] = [];
+  const x0 = cx * 320, x1 = (cx + 1) * 320;
+  const y0 = cy * 320, y1 = (cy + 1) * 320;
+  const nx0 = Math.floor(x0 / NODE_CELL), nx1 = Math.floor((x1 - 1) / NODE_CELL);
+  const ny0 = Math.floor(y0 / NODE_CELL), ny1 = Math.floor((y1 - 1) / NODE_CELL);
+  for (let ny = ny0; ny <= ny1; ny++) {
+    for (let nx = nx0; nx <= nx1; nx++) {
+      const jx = nodeHash(world.seedNum, nx, ny, 1);
+      const jy = nodeHash(world.seedNum, nx, ny, 2);
+      const x = Math.round(nx * NODE_CELL + 14 + jx * (NODE_CELL - 28) - world.ox);
+      const y = Math.round(ny * NODE_CELL + 14 + jy * (NODE_CELL - 28) - world.oy);
+      // o ponto pertence ao chunk onde ele cai (sem duplicar na emenda)
+      if (Math.floor((x + world.ox) / 320) !== cx
+        || Math.floor((y + world.oy) / 320) !== cy) continue;
+      // dentro do continente inicial quem manda é resourceNodes()
+      if (!outsideInitialContinent(x, y)) continue;
+      if (isWaterAt(x, y)) continue;
+      const biome = biomeInfoAt(x, y).id;
+      const table = NODE_TABLE[biome];
+      if (!table) continue;
+      const roll = nodeHash(world.seedNum, nx, ny, 3);
+      let acc = 0;
+      let kind: ResourceNodeKind | null = null;
+      for (const [k, p] of table) {
+        acc += p;
+        if (roll < acc) { kind = k; break; }
+      }
+      if (!kind) continue;
+      const v = nodeHash(world.seedNum, nx, ny, 4);
+      const [base, spread, respawn] = NODE_AMOUNT[kind];
+      out.push({
+        id: `gen:${nx}:${ny}`, kind, x, y, biome, v,
+        amount: Math.round(base + v * spread),
+        respawnDays: Math.round(respawn * (0.8 + v * 0.5)),
+        ...(oreOfKind(kind) ? { ore: oreOfKind(kind) } : {}),
+      });
+    }
+  }
+  return out;
+}
+// Pontos gerados ao redor de um lugar (chunk dele + anel pedido), para
+// seleção/mineração sem varrer o infinito: custo é do anel, não do mundo.
+export function generatedResourceNodesAround(
+  x: number, y: number, ring = 1, world: WorldGen = WORLD,
+): ResourceNode[] {
+  const cx = Math.floor((x + world.ox) / 320);
+  const cy = Math.floor((y + world.oy) / 320);
+  const out: ResourceNode[] = [];
+  for (let dy = -ring; dy <= ring; dy++)
+    for (let dx = -ring; dx <= ring; dx++)
+      out.push(...generatedResourceNodesInChunk(cx + dx, cy + dy, world));
+  return out;
+}
 export function resourceNodeAt(x: number, y: number, maxDist = 46): ResourceNode | null {
   let best: ResourceNode | null = null;
   let bestDist = maxDist;
   for (const n of resourceNodes()) {
     const d = Math.hypot(n.x - x, n.y - y);
     if (d < bestDist) { bestDist = d; best = n; }
+  }
+  if (outsideInitialContinent(x, y)) {
+    for (const n of generatedResourceNodesAround(x, y, 1)) {
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < bestDist) { bestDist = d; best = n; }
+    }
   }
   return best;
 }
@@ -2793,15 +2973,45 @@ function expandRasterRegion(
   const data = new Uint8ClampedArray(W * H * 4);
   const salt = world.seedNum % 997;
   for (let py = 0; py < H; py++) {
-    const cy = Math.min(world.gridRows - 1, cellY + Math.floor(py / scale));
+    const rawCy = cellY + Math.floor(py / scale);
+    const cy = Math.max(0, Math.min(world.gridRows - 1, rawCy));
     const rowBase = cy * world.gridCols;
     const globalY = cellY * scale + py;
     let o = py * W * 4;
     for (let px = 0; px < W; px++, o += 4) {
-      const cx = Math.min(world.gridCols - 1, cellX + Math.floor(px / scale));
-      const co = (rowBase + cx) * 3;
+      const rawCx = cellX + Math.floor(px / scale);
+      const cx = Math.max(0, Math.min(world.gridCols - 1, rawCx));
       const globalX = cellX * scale + px;
       const grain = ((Math.imul(globalX + salt, 374761393) + Math.imul(globalY, 668265263)) >>> 8) % 11 - 5;
+      // célula fora da grade inicial: cor do bioma gerado do chunk
+      // (mapa grande/minimapa pintam o mundo aberto, não a borda esticada)
+      if ((rawCx < 0 || rawCy < 0 || rawCx >= world.gridCols || rawCy >= world.gridRows)
+        && world === WORLD) {
+        const gx = rawCx * GRID_CELL - world.ox + GRID_CELL / 2;
+        const gy = rawCy * GRID_CELL - world.oy + GRID_CELL / 2;
+        const cell = generatedCellAt(gx, gy);
+        const base = BIOME_RGB[BIOME_INDEX[cell.displayBiome]] ?? [156, 196, 94];
+        let r = base[0], gg = base[1], b = base[2];
+        if (cell.sea) {
+          const depth = clampN((SEA_LEVEL - cell.elev) / 0.3, 0, 1);
+          r = 116 - 86 * depth; gg = 184 - 92 * depth; b = 188 - 66 * depth;
+        } else if (cell.river) {
+          r = 84; gg = 158; b = 178;
+        } else if (season === 1) { r *= 1.05; gg *= 1.02; b *= 0.92; }
+        else if (season === 2) { r *= 1.1; gg *= 0.9; b *= 0.78; }
+        else if (season === 3) {
+          const snowK = cell.biome === "montanha" || cell.biome === "tundra" ? 0.6 : 0.35;
+          r += (242 - r) * snowK; gg += (244 - gg) * snowK; b += (238 - b) * snowK;
+        }
+        const blockHash = ((Math.imul(rawCx + 1, 374761393) + Math.imul(rawCy + 1, 668265263)) >>> 9) % 100 / 100;
+        const blockShade = 0.93 + blockHash * 0.13 + ((rawCx + rawCy) % 2 === 0 ? 0.012 : -0.012);
+        data[o] = r * blockShade + grain;
+        data[o + 1] = gg * blockShade + grain;
+        data[o + 2] = b * blockShade + grain;
+        data[o + 3] = 255;
+        continue;
+      }
+      const co = (rowBase + cx) * 3;
       data[o] = (cellRgb[co] ?? 0) + grain;
       data[o + 1] = (cellRgb[co + 1] ?? 0) + grain;
       data[o + 2] = (cellRgb[co + 2] ?? 0) + grain;
@@ -2818,10 +3028,12 @@ export function worldRasterRegion(
   world: WorldGen, season: number, cellX: number, cellY: number,
   cellW: number, cellH: number, scale = 2,
 ): { width: number; height: number; data: Uint8ClampedArray } {
-  const x0 = Math.max(0, Math.min(world.gridCols - 1, Math.floor(cellX)));
-  const y0 = Math.max(0, Math.min(world.gridRows - 1, Math.floor(cellY)));
-  const w = Math.max(1, Math.min(world.gridCols - x0, Math.ceil(cellW)));
-  const h = Math.max(1, Math.min(world.gridRows - y0, Math.ceil(cellH)));
+  // recorte pode sair da grade inicial (chunk gerado): célula negativa
+  // ou além da borda pinta o bioma do worldgen, sem prender na borda.
+  const x0 = Math.floor(cellX);
+  const y0 = Math.floor(cellY);
+  const w = Math.max(1, Math.ceil(cellW));
+  const h = Math.max(1, Math.ceil(cellH));
   return expandRasterRegion(world, season, x0, y0, w, h, Math.max(1, Math.floor(scale)));
 }
 

@@ -17,6 +17,10 @@
 // NPCs pedindo caminho no mesmo segundo não travam o quadro.
 
 import { CAPITAL, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, isWaterAt } from "./data";
+// Grade ESPARSA por chunk: célula/chunk têm coordenada global que pode
+// ser negativa ou enorme (chunk gerado fora do continente inicial).
+// Chunk de navegação só existe quando uma rota/NPC pergunta por ele —
+// explorar o infinito não aloca grade do infinito.
 import { SpatialHash } from "./engine-core";
 import type { GameState } from "./engine";
 
@@ -41,28 +45,29 @@ interface NavChunkLocals {
 
 interface SegmentIndex {
   segments: Segment[];
-  buckets: Map<number, number[]>;
+  buckets: Map<string, number[]>;
   seen: Int32Array;
   querySeq: number;
 }
 
 export interface NavGrid {
-  cost: Float32Array; // 0 = bloqueado; senão custo por unidade
+  // custo por chunk calculado (18×18 células; 0 = bloqueado)
+  costChunks: Map<string, Float32Array>;
   signature: string;
   roadSignature: string;
   roadLines: [number, number][][]; // estradas do jogador (a ponte é onde cruzam água)
-  chunkSignatures: string[];
-  chunkLocals: NavChunkLocals[];
+  chunkSignatures: Map<string, string>;
+  chunkLocals: Map<string, NavChunkLocals>;
   roadIndex: SegmentIndex;
   fenceIndex: SegmentIndex;
   ground: number;
   centralR: number;
   rebuiltChunks: number; // quantos chunks a última atualização recalculou
-  totalChunks: number;
+  totalChunks: number; // chunks do continente inicial + locais fora dele
   // Preguiçoso como chunk de verdade: chunk longe nunca foi calculado
-  // (built=0) até um NPC/rota perguntar por ele. Abrir um mundo Grande
-  // não calcula a navegação do continente inteiro.
-  built: Uint8Array;
+  // até um NPC/rota perguntar por ele. Abrir um mundo Grande não
+  // calcula a navegação do continente inteiro — nem a do infinito.
+  built: Set<string>;
   state: GameState;
 }
 
@@ -73,10 +78,12 @@ export const navChunkRows = () => Math.ceil(rows() / NAV_CHUNK_CELLS);
 export const NAV_CHUNK_COLS = 9;
 export const NAV_CHUNK_ROWS = 6;
 
-const cellIndex = (cx: number, cy: number) => cy * cols() + cx;
+const navChunkKey = (chunkX: number, chunkY: number) => `${chunkX},${chunkY}`;
+// Célula global sem prender na borda: fora do continente, cx/cy seguem
+// crescendo (ou negativos) e o chunk gerado responde pelo terreno.
 export const worldToCell = (x: number, y: number) => ({
-  cx: Math.max(0, Math.min(cols() - 1, Math.floor((x + WORLD_OX) / CELL))),
-  cy: Math.max(0, Math.min(rows() - 1, Math.floor((y + WORLD_OY) / CELL))),
+  cx: Math.floor((x + WORLD_OX) / CELL),
+  cy: Math.floor((y + WORLD_OY) / CELL),
 });
 const cellCenter = (cx: number, cy: number): PathPoint => ({
   x: cx * CELL - WORLD_OX + CELL / 2,
@@ -167,8 +174,8 @@ interface ChunkBounds { x0: number; y0: number; x1: number; y1: number }
 const chunkBounds = (chunkX: number, chunkY: number): ChunkBounds => ({
   x0: chunkX * NAV_CHUNK_CELLS * CELL - WORLD_OX,
   y0: chunkY * NAV_CHUNK_CELLS * CELL - WORLD_OY,
-  x1: Math.min(cols(), (chunkX + 1) * NAV_CHUNK_CELLS) * CELL - WORLD_OX,
-  y1: Math.min(rows(), (chunkY + 1) * NAV_CHUNK_CELLS) * CELL - WORLD_OY,
+  x1: (chunkX + 1) * NAV_CHUNK_CELLS * CELL - WORLD_OX,
+  y1: (chunkY + 1) * NAV_CHUNK_CELLS * CELL - WORLD_OY,
 });
 const rectHits = (b: ChunkBounds, x0: number, y0: number, x1: number, y1: number, pad = 0) =>
   x1 >= b.x0 - pad && x0 <= b.x1 + pad && y1 >= b.y0 - pad && y0 <= b.y1 + pad;
@@ -205,29 +212,34 @@ function navLocals(s: GameState): NavLocals {
 const CHUNK_WORLD = NAV_CHUNK_CELLS * CELL; // 324 unidades
 function chunkRange(
   x0: number, y0: number, x1: number, y1: number,
-  navCols: number, navRows: number,
 ): [number, number, number, number] {
   return [
-    Math.max(0, Math.min(navCols - 1, Math.floor((x0 + WORLD_OX) / CHUNK_WORLD))),
-    Math.max(0, Math.min(navRows - 1, Math.floor((y0 + WORLD_OY) / CHUNK_WORLD))),
-    Math.max(0, Math.min(navCols - 1, Math.floor((x1 + WORLD_OX) / CHUNK_WORLD))),
-    Math.max(0, Math.min(navRows - 1, Math.floor((y1 + WORLD_OY) / CHUNK_WORLD))),
+    Math.floor((x0 + WORLD_OX) / CHUNK_WORLD),
+    Math.floor((y0 + WORLD_OY) / CHUNK_WORLD),
+    Math.floor((x1 + WORLD_OX) / CHUNK_WORLD),
+    Math.floor((y1 + WORLD_OY) / CHUNK_WORLD),
   ];
 }
+const emptyNavLocals = (): NavChunkLocals => ({
+  buildings: [], fields: [], roadSegs: [], fenceSegs: [], pracas: [], trails: [],
+});
 function buildChunkLocals(
-  s: GameState, locals: NavLocals, navCols: number, navRows: number,
-): NavChunkLocals[] {
-  const buckets: NavChunkLocals[] = Array.from(
-    { length: navCols * navRows },
-    () => ({ buildings: [], fields: [], roadSegs: [], fenceSegs: [], pracas: [], trails: [] }),
-  );
+  s: GameState, locals: NavLocals,
+): Map<string, NavChunkLocals> {
+  const buckets = new Map<string, NavChunkLocals>();
+  const bucketAt = (cx: number, cy: number): NavChunkLocals => {
+    const key = navChunkKey(cx, cy);
+    let bucket = buckets.get(key);
+    if (!bucket) { bucket = emptyNavLocals(); buckets.set(key, bucket); }
+    return bucket;
+  };
   const add = <T,>(
     item: T, x0: number, y0: number, x1: number, y1: number,
     pick: (bucket: NavChunkLocals) => T[],
   ) => {
-    const [cx0, cy0, cx1, cy1] = chunkRange(x0, y0, x1, y1, navCols, navRows);
+    const [cx0, cy0, cx1, cy1] = chunkRange(x0, y0, x1, y1);
     for (let cy = cy0; cy <= cy1; cy++) {
-      for (let cx = cx0; cx <= cx1; cx++) pick(buckets[cy * navCols + cx]!).push(item);
+      for (let cx = cx0; cx <= cx1; cx++) pick(bucketAt(cx, cy)).push(item);
     }
   };
   for (const b of s.buildings) {
@@ -244,9 +256,16 @@ function buildChunkLocals(
       for (let i = 0; i + 1 < line.points.length; i++) {
         const a = line.points[i]!, c = line.points[i + 1]!;
         const seg: Segment = [a[0], a[1], c[0], c[1]];
-        add(seg,
-          Math.min(a[0], c[0]) - pad, Math.min(a[1], c[1]) - pad,
-          Math.max(a[0], c[0]) + pad, Math.max(a[1], c[1]) + pad, pick);
+        // segmento longo (estrada até chunk gerado) entra amostrado:
+        // caixa do segmento inteiro encheria o mapa de baldes à toa.
+        const length = Math.hypot(c[0] - a[0], c[1] - a[1]);
+        const steps = Math.max(1, Math.ceil(length / 160));
+        const reach = pad + length / steps / 2 + 2;
+        for (let k = 0; k <= steps; k++) {
+          const x = a[0] + ((c[0] - a[0]) * k) / steps;
+          const y = a[1] + ((c[1] - a[1]) * k) / steps;
+          add(seg, x - reach, y - reach, x + reach, y + reach, pick);
+        }
       }
     }
   };
@@ -308,8 +327,8 @@ function chunkSignature(
 const ROAD_BUCKET = 64;
 function buildSegmentIndex(roadLines: [number, number][][]): SegmentIndex {
   const segments: Segment[] = [];
-  const buckets = new Map<number, number[]>();
-  const key = (bx: number, by: number) => (bx + 512) * 4096 + (by + 512);
+  const buckets = new Map<string, number[]>();
+  const key = (bx: number, by: number) => `${bx},${by}`;
   for (const line of roadLines) {
     for (let i = 0; i + 1 < line.length; i++) {
       const a = line[i]!, c = line[i + 1]!;
@@ -317,7 +336,7 @@ function buildSegmentIndex(roadLines: [number, number][][]): SegmentIndex {
       segments.push([a[0], a[1], c[0], c[1]]);
       const length = Math.hypot(c[0] - a[0], c[1] - a[1]);
       const steps = Math.max(1, Math.ceil(length / 32));
-      let lastKey = Number.NaN;
+      let lastKey = "";
       for (let k = 0; k <= steps; k++) {
         const x = a[0] + ((c[0] - a[0]) * k) / steps;
         const y = a[1] + ((c[1] - a[1]) * k) / steps;
@@ -340,121 +359,175 @@ function buildSegmentIndex(roadLines: [number, number][][]): SegmentIndex {
   return { segments, buckets, seen: new Int32Array(segments.length), querySeq: 0 };
 }
 function buildNavChunk(grid: NavGrid, chunkX: number, chunkY: number): void {
-  const bucket = grid.chunkLocals[chunkY * navChunkCols() + chunkX]!;
+  const bucket = grid.chunkLocals.get(navChunkKey(chunkX, chunkY)) ?? emptyNavLocals();
   const localBuildings = bucket.buildings;
   const localFields = bucket.fields;
   const localPracas = bucket.pracas;
   const localTrails = bucket.trails;
-  const COLS = cols(), ROWS = rows();
   const cx0 = chunkX * NAV_CHUNK_CELLS, cy0 = chunkY * NAV_CHUNK_CELLS;
-  const cx1 = Math.min(COLS, cx0 + NAV_CHUNK_CELLS);
-  const cy1 = Math.min(ROWS, cy0 + NAV_CHUNK_CELLS);
-  for (let cy = cy0; cy < cy1; cy++) {
-    for (let cx = cx0; cx < cx1; cx++) {
+  const cost = new Float32Array(NAV_CHUNK_CELLS * NAV_CHUNK_CELLS);
+  for (let ly = 0; ly < NAV_CHUNK_CELLS; ly++) {
+    for (let lx = 0; lx < NAV_CHUNK_CELLS; lx++) {
+      const cx = cx0 + lx, cy = cy0 + ly;
       const { x, y } = cellCenter(cx, cy);
-      const idx = cellIndex(cx, cy);
+      const idx = ly * NAV_CHUNK_CELLS + lx;
       const onRoad = nearSegmentIndex(grid.roadIndex, x, y, 11);
-      if (isWaterAt(x, y, 1) && !onRoad) { grid.cost[idx] = BLOCKED; continue; }
+      // água do continente inicial ou do chunk gerado: mesma pergunta
+      if (isWaterAt(x, y, 1) && !onRoad) { cost[idx] = BLOCKED; continue; }
       const dcx = (x - CAPITAL.x) / grid.centralR, dcy = (y - CAPITAL.y) / (grid.centralR * 0.9);
-      if (dcx * dcx + dcy * dcy < 1) { grid.cost[idx] = BLOCKED; continue; }
+      if (dcx * dcx + dcy * dcy < 1) { cost[idx] = BLOCKED; continue; }
       let blocked = false;
       for (const building of localBuildings) {
         const hw = building.type === "poco" ? 16 : 26;
         const hh = building.type === "poco" ? 14 : 21;
         if (Math.abs(x - building.x) < hw && Math.abs(y - building.y) < hh) { blocked = true; break; }
       }
-      if (blocked) { grid.cost[idx] = BLOCKED; continue; }
+      if (blocked) { cost[idx] = BLOCKED; continue; }
       if (!onRoad && nearSegmentIndex(grid.fenceIndex, x, y, 7)) {
-        grid.cost[idx] = BLOCKED; continue;
+        cost[idx] = BLOCKED; continue;
       }
-      if (onRoad) { grid.cost[idx] = 0.32; continue; }
+      if (onRoad) { cost[idx] = 0.32; continue; }
       let onPraca = false;
       for (const praca of localPracas) {
         const a = praca.points[0]!, c = praca.points[praca.points.length - 1]!;
         if (x >= Math.min(a[0], c[0]) && x <= Math.max(a[0], c[0]) &&
             y >= Math.min(a[1], c[1]) && y <= Math.max(a[1], c[1])) { onPraca = true; break; }
       }
-      if (onPraca) { grid.cost[idx] = 0.45; continue; }
+      if (onPraca) { cost[idx] = 0.45; continue; }
       let inField = false;
       for (const f of localFields) {
         if (x > f.x && x < f.x + f.w && y > f.y && y < f.y + f.h) { inField = true; break; }
       }
-      if (inField) { grid.cost[idx] = 2.6 * grid.ground; continue; }
+      if (inField) { cost[idx] = 2.6 * grid.ground; continue; }
       // trilha desgastada: caminho de terra batida, rápido e meio seco
       let trailWear = 0;
-      for (const t of localTrails) {
-        if (Math.abs(x - t.x) < 22 && Math.abs(y - t.y) < 22) {
-          trailWear = Math.max(trailWear, t.wear);
+      for (const tr of localTrails) {
+        if (Math.abs(x - tr.x) < 22 && Math.abs(y - tr.y) < 22) {
+          trailWear = Math.max(trailWear, tr.wear);
         }
       }
-      grid.cost[idx] = trailWear > 0.12
+      cost[idx] = trailWear > 0.12
         ? (0.78 - trailWear * 0.24) * (1 + (grid.ground - 1) * 0.45)
         : grid.ground;
     }
   }
-  grid.built[chunkY * navChunkCols() + chunkX] = 1;
+  const key = navChunkKey(chunkX, chunkY);
+  grid.costChunks.set(key, cost);
+  grid.built.add(key);
+  // teto de memória: chunk calculado longe demais sai e é regerado
+  // igual se uma rota voltar para lá (explorar não vaza memória)
+  if (grid.costChunks.size > 512) {
+    for (const old of grid.costChunks.keys()) {
+      if (grid.costChunks.size <= 448) break;
+      if (old === key) continue;
+      grid.costChunks.delete(old);
+      grid.built.delete(old);
+    }
+  }
   grid.rebuiltChunks += 1;
 }
 // Garante o chunk da célula (constrói na hora, 18×18 células) e devolve
-// o custo. É a porta preguiçosa: rota/NPC longe constrói só o caminho.
+// o custo. É a porta preguiçosa: rota/NPC longe constrói só o caminho,
+// inclusive em chunk gerado fora do continente inicial.
 export function navCostAt(grid: NavGrid, cx: number, cy: number): number {
   const chunkX = Math.floor(cx / NAV_CHUNK_CELLS);
   const chunkY = Math.floor(cy / NAV_CHUNK_CELLS);
-  if (!grid.built[chunkY * navChunkCols() + chunkX]) buildNavChunk(grid, chunkX, chunkY);
-  return grid.cost[cellIndex(cx, cy)] ?? 0;
+  const key = navChunkKey(chunkX, chunkY);
+  if (!grid.built.has(key)) buildNavChunk(grid, chunkX, chunkY);
+  const cost = grid.costChunks.get(key);
+  if (!cost) return 0;
+  const lx = cx - chunkX * NAV_CHUNK_CELLS;
+  const ly = cy - chunkY * NAV_CHUNK_CELLS;
+  return cost[ly * NAV_CHUNK_CELLS + lx] ?? 0;
+}
+export function navCostAtPoint(grid: NavGrid, x: number, y: number): number {
+  const { cx, cy } = worldToCell(x, y);
+  return navCostAt(grid, cx, cy);
 }
 export function navBuiltChunks(grid: NavGrid): number {
-  let n = 0;
-  for (const v of grid.built) n += v;
-  return n;
+  return grid.built.size;
 }
 
 export function buildNavGrid(s: GameState, previous?: NavGrid): NavGrid {
   const locals = navLocals(s);
-  const COLS = cols(), ROWS = rows();
   const NAV_COLS = navChunkCols(), NAV_ROWS = navChunkRows();
-  const totalChunks = NAV_COLS * NAV_ROWS;
-  const sameShape = previous && previous.cost.length === COLS * ROWS
-    && previous.built.length === totalChunks;
+  const chunkLocals = buildChunkLocals(s, locals);
+  // total honesto p/ diagnóstico: grade do continente inicial + chunks
+  // com conteúdo fora dela (estrada/obra/campo em chunk gerado)
+  let outsideLocals = 0;
+  for (const key of chunkLocals.keys()) {
+    const [kx, ky] = key.split(",").map(Number);
+    if (kx === undefined || ky === undefined
+      || kx < 0 || ky < 0 || kx >= NAV_COLS || ky >= NAV_ROWS) outsideLocals += 1;
+  }
   const roadLines = locals.roads.map((d) => d.points);
+  // outro mundo (seed/tamanho) ou outro chão (lama/neve): custo
+  // calculado antes não vale mais, nem o de chunk sem conteúdo
+  const reuse = previous
+    && previous.state.worldSeed === s.worldSeed
+    && previous.state.worldSize === s.worldSize
+    && previous.ground === locals.ground
+    ? previous : undefined;
   const grid: NavGrid = {
-    cost: sameShape ? previous.cost : new Float32Array(COLS * ROWS),
+    costChunks: reuse ? reuse.costChunks : new Map(),
     signature: navSignature(s),
     roadSignature: roadSignature(s),
     roadLines,
-    chunkSignatures: new Array(totalChunks).fill(""),
-    chunkLocals: buildChunkLocals(s, locals, NAV_COLS, NAV_ROWS),
+    chunkSignatures: new Map(),
+    chunkLocals,
     roadIndex: buildSegmentIndex(roadLines),
     fenceIndex: buildSegmentIndex(locals.fences.map((d) => d.points)),
     ground: locals.ground,
     centralR: locals.centralR,
     rebuiltChunks: 0,
-    totalChunks,
-    built: sameShape ? previous.built : new Uint8Array(totalChunks),
+    totalChunks: NAV_COLS * NAV_ROWS + outsideLocals,
+    built: reuse ? reuse.built : new Set(),
     state: s,
   };
-  // Só assinaturas (baratas) para todos; cálculo de célula só onde já
-  // estava construído e mudou, ou ao redor da Casa Central na estreia.
-  // Chunk distante e nunca visitado continua sem existir.
+  // Assinatura só dos chunks com conteúdo + entorno da Casa Central:
+  // chunk calculado que mudou (ou perdeu o conteúdo) é invalidado e
+  // recalcula sob demanda; o resto do infinito nem é olhado.
   const homeChunk = worldToCell(CAPITAL.x, CAPITAL.y);
   const homeCx = Math.floor(homeChunk.cx / NAV_CHUNK_CELLS);
   const homeCy = Math.floor(homeChunk.cy / NAV_CHUNK_CELLS);
-  for (let chunkY = 0; chunkY < NAV_ROWS; chunkY++) {
-    for (let chunkX = 0; chunkX < NAV_COLS; chunkX++) {
-      const chunkIdx = chunkY * NAV_COLS + chunkX;
-      const signature = chunkSignature(
-        s, locals, grid.chunkLocals[chunkIdx]!, chunkX, chunkY,
-      );
-      grid.chunkSignatures[chunkIdx] = signature;
-      const wasBuilt = sameShape && previous.built[chunkIdx] === 1;
-      const changed = !sameShape || previous.chunkSignatures[chunkIdx] !== signature;
-      const nearHome = Math.abs(chunkX - homeCx) <= 1 && Math.abs(chunkY - homeCy) <= 1;
-      if (wasBuilt && changed) grid.built[chunkIdx] = 0; // recalcula sob demanda
-      // só o entorno da Casa Central nasce pronto; chunk mudado longe
-      // espera um NPC/rota pedir (antes todos os construídos que
-      // mudavam eram refeitos no mesmo quadro — o engasgo clássico)
-      if (!grid.built[chunkIdx] && nearHome) {
-        buildNavChunk(grid, chunkX, chunkY);
+  const signed = new Set<string>();
+  const signChunk = (chunkX: number, chunkY: number) => {
+    const key = navChunkKey(chunkX, chunkY);
+    if (signed.has(key)) return;
+    signed.add(key);
+    const bucket = chunkLocals.get(key) ?? emptyNavLocals();
+    const signature = chunkSignature(s, locals, bucket, chunkX, chunkY);
+    grid.chunkSignatures.set(key, signature);
+    if (reuse && grid.built.has(key)
+      && reuse.chunkSignatures.get(key) !== signature) {
+      grid.built.delete(key);
+      grid.costChunks.delete(key);
+    }
+  };
+  for (const key of chunkLocals.keys()) {
+    const [kx, ky] = key.split(",").map(Number);
+    if (kx !== undefined && ky !== undefined) signChunk(kx, ky);
+  }
+  for (let dy = -1; dy <= 1; dy++)
+    for (let dx = -1; dx <= 1; dx++) signChunk(homeCx + dx, homeCy + dy);
+  if (reuse) {
+    // chunk calculado sem conteúdo agora: se o chão/clima mudou, a
+    // assinatura global já trocou a grade; aqui só cai o que perdeu
+    // obra/estrada/campo (conteúdo removido não pode continuar bloqueando)
+    for (const key of [...grid.built]) {
+      if (!signed.has(key) && reuse.chunkLocals.has(key)) {
+        grid.built.delete(key);
+        grid.costChunks.delete(key);
+      }
+    }
+  }
+  // só o entorno da Casa Central nasce pronto; chunk mudado longe
+  // espera um NPC/rota pedir (antes todos os construídos que
+  // mudavam eram refeitos no mesmo quadro — o engasgo clássico)
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (!grid.built.has(navChunkKey(homeCx + dx, homeCy + dy))) {
+        buildNavChunk(grid, homeCx + dx, homeCy + dy);
       }
     }
   }
@@ -472,7 +545,7 @@ function nearSegmentIndex(index: SegmentIndex, x: number, y: number, reach: numb
   if (index.segments.length === 0) return false;
   const bx = Math.floor((x + WORLD_OX) / ROAD_BUCKET);
   const by = Math.floor((y + WORLD_OY) / ROAD_BUCKET);
-  const bucket = index.buckets.get((bx + 512) * 4096 + (by + 512));
+  const bucket = index.buckets.get(`${bx},${by}`);
   if (!bucket) return false;
   index.querySeq += 1;
   if (index.querySeq >= 2_000_000_000) {
@@ -518,7 +591,6 @@ function nearestWalkable(grid: NavGrid, cx: number, cy: number): { cx: number; c
       for (let dx = -r; dx <= r; dx++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
         const nx = cx + dx, ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= cols() || ny >= rows()) continue;
         if (navCostAt(grid, nx, ny) <= 0) continue;
         const d = dx * dx + dy * dy;
         if (d < bestD) { bestD = d; best = { cx: nx, cy: ny }; }
@@ -536,12 +608,10 @@ function clearLine(grid: NavGrid, a: PathPoint, b: PathPoint): boolean {
   // meia célula por amostra: fino o bastante para não cortar margem,
   // sem pagar o dobro de consultas da amostragem antiga
   const steps = Math.max(1, Math.ceil(dist / 9));
-  const COLS = cols(), ROWS = rows();
   for (let i = 0; i <= steps; i++) {
     const x = a.x + ((b.x - a.x) * i) / steps;
     const y = a.y + ((b.y - a.y) * i) / steps;
-    const cx = Math.max(0, Math.min(COLS - 1, Math.floor((x + WORLD_OX) / CELL)));
-    const cy = Math.max(0, Math.min(ROWS - 1, Math.floor((y + WORLD_OY) / CELL)));
+    const { cx, cy } = worldToCell(x, y);
     if (navCostAt(grid, cx, cy) <= 0) return false;
     // água exata no caminho só passa sobre o tabuleiro da ponte: sem isto
     // o atalho cortava a curva do rio e o NPC andava sobre a água ao lado
@@ -552,29 +622,24 @@ function clearLine(grid: NavGrid, a: PathPoint, b: PathPoint): boolean {
 }
 
 const MAX_NODES = 2600;
-// Memória de trabalho do A* reaproveitada entre rotas: sem alocar três
-// arrays do mundo inteiro a cada NPC que pede caminho (GC era um dos
-// engasgos). Só os nós tocados são limpos ao fim da busca. O scratch
-// cresce uma vez se o mundo ativo for maior (Grande).
-let astarG = new Float32Array(0);
-let astarFrom = new Int32Array(0);
-let astarClosed = new Uint8Array(0);
-let astarTouched = new Int32Array(0);
-let astarHeapF = new Float32Array(32768);
-let astarHeapI = new Int32Array(32768);
-function ensureAstarScratch(n: number): void {
-  if (astarG.length >= n) return;
-  astarG = new Float32Array(n).fill(Infinity);
-  astarFrom = new Int32Array(n).fill(-1);
-  astarClosed = new Uint8Array(n);
-  astarTouched = new Int32Array(n);
-}
+// A* esparso: célula global (negativa/enorme) empacotada num número
+// exato — cx/cy em ±524288 células (±9,4 milhões de unidades, ~29 mil
+// chunks para cada lado: teto prático honesto, muito além do jogável).
+// Mapas por rota têm teto de nós (MAX_NODES), então o custo não cresce
+// com a distância explorada; rota longa de verdade vai pelo grafo de
+// estradas (hierárquica, abaixo).
+const CELL_PACK = 1048576;
+const CELL_OFFSET = 524288;
+const packCell = (cx: number, cy: number) =>
+  (cx + CELL_OFFSET) * CELL_PACK + (cy + CELL_OFFSET);
+const unpackCx = (key: number) => Math.floor(key / CELL_PACK) - CELL_OFFSET;
+const unpackCy = (key: number) => (key % CELL_PACK) - CELL_OFFSET;
+let astarHeapF = new Float64Array(32768);
+let astarHeapI = new Float64Array(32768);
 
 // A* local com heap binário simples. Devolve pontos do mundo já
 // suavizados (atalho por linha de visão), sem o ponto de partida.
 function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint[] {
-  const COLS = cols(), ROWS = rows();
-  ensureAstarScratch(COLS * ROWS);
   const startRaw = worldToCell(from.x, from.y);
   const goalRaw = worldToCell(to.x, to.y);
   const start = nearestWalkable(grid, startRaw.cx, startRaw.cy);
@@ -589,19 +654,12 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
   // perto e com vista livre: nem chama o A*
   if (goalExactOk && Math.hypot(to.x - from.x, to.y - from.y) < 150 && clearLine(grid, from, to)) return [to];
 
-  const gScore = astarG;
-  const cameFrom = astarFrom;
-  const closed = astarClosed;
-  let touched = 0;
-  const touch = (idx: number) => {
-    if (gScore[idx] === Infinity && cameFrom[idx] === -1 && !closed[idx]) {
-      astarTouched[touched++] = idx;
-    }
-  };
-  const startIdx = cellIndex(start.cx, start.cy);
-  const goalIdx = cellIndex(goal.cx, goal.cy);
-  touch(startIdx);
-  gScore[startIdx] = 0;
+  const gScore = new Map<number, number>();
+  const cameFrom = new Map<number, number>();
+  const closed = new Set<number>();
+  const startIdx = packCell(start.cx, start.cy);
+  const goalIdx = packCell(goal.cx, goal.cy);
+  gScore.set(startIdx, 0);
   const heuristic = (cx: number, cy: number) => {
     // octile * custo mínimo (estrada) — admissível, não superestima
     const dx = Math.abs(cx - goal.cx), dy = Math.abs(cy - goal.cy);
@@ -611,8 +669,8 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
   let heapSize = 0;
   const push = (f: number, idx: number) => {
     if (heapSize >= astarHeapF.length) {
-      const nextF = new Float32Array(astarHeapF.length * 2);
-      const nextI = new Int32Array(astarHeapI.length * 2);
+      const nextF = new Float64Array(astarHeapF.length * 2);
+      const nextI = new Float64Array(astarHeapI.length * 2);
       nextF.set(astarHeapF); nextI.set(astarHeapI);
       astarHeapF = nextF; astarHeapI = nextI;
     }
@@ -666,10 +724,10 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
   let bestH = heuristic(start.cx, start.cy);
   while (heapSize > 0 && expanded < MAX_NODES) {
     const cur = pop();
-    if (cur < 0 || closed[cur]) continue;
-    closed[cur] = 1;
+    if (cur < 0 || closed.has(cur)) continue;
+    closed.add(cur);
     expanded += 1;
-    const cx = cur % COLS, cy = Math.floor(cur / COLS);
+    const cx = unpackCx(cur), cy = unpackCy(cur);
     const hCur = heuristic(cx, cy);
     if (hCur < bestH) { bestH = hCur; bestIdx = cur; }
     if (cur === goalIdx) { found = true; break; }
@@ -677,9 +735,8 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
         const nx = cx + dx, ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
-        const nIdx = cellIndex(nx, ny);
-        if (closed[nIdx]) continue;
+        const nIdx = packCell(nx, ny);
+        if (closed.has(nIdx)) continue;
         const cellCost = navCostAt(grid, nx, ny);
         if (cellCost <= 0) continue;
         // diagonal não corta quina de obstáculo
@@ -688,40 +745,32 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
           if (navCostAt(grid, cx, cy + dy) <= 0) continue;
         }
         const step = CELL * (dx !== 0 && dy !== 0 ? 1.4142 : 1) * cellCost;
-        const tentative = (gScore[cur] ?? Infinity) + step;
-        if (tentative < (gScore[nIdx] ?? Infinity)) {
-          touch(nIdx);
-          gScore[nIdx] = tentative;
-          cameFrom[nIdx] = cur;
+        const tentative = (gScore.get(cur) ?? Infinity) + step;
+        if (tentative < (gScore.get(nIdx) ?? Infinity)) {
+          gScore.set(nIdx, tentative);
+          cameFrom.set(nIdx, cur);
           push(tentative + heuristic(nx, ny), nIdx);
         }
       }
     }
   }
-  const reachedGoal = found || (gScore[goalIdx] ?? Infinity) !== Infinity;
+  const reachedGoal = found || gScore.has(goalIdx);
   // sem caminho (ilha cercada, outro lado do rio sem ponte): anda só até a
   // célula alcançável mais perto do destino e para ali — rio, cerca e casa
   // continuam intransponíveis; quando o mapa mudar, a rota recalcula
   const targetIdx = reachedGoal ? goalIdx : bestIdx;
-  const resetScratch = () => {
-    for (let i = 0; i < touched; i++) {
-      const idx = astarTouched[i]!;
-      gScore[idx] = Infinity;
-      cameFrom[idx] = -1;
-      closed[idx] = 0;
-    }
-    heapSize = 0;
-  };
-  if (targetIdx === startIdx) { resetScratch(); return [{ ...from }]; }
+  if (targetIdx === startIdx) return [{ ...from }];
   // reconstrói
   const cells: number[] = [];
   let cur = targetIdx;
-  while (cur !== -1 && cur !== startIdx) {
+  while (cur !== startIdx) {
     cells.push(cur);
-    cur = cameFrom[cur] ?? -1;
+    const prev = cameFrom.get(cur);
+    if (prev === undefined) break;
+    cur = prev;
   }
   cells.reverse();
-  const raw: PathPoint[] = cells.map((idx) => cellCenter(idx % COLS, Math.floor(idx / COLS)));
+  const raw: PathPoint[] = cells.map((idx) => cellCenter(unpackCx(idx), unpackCy(idx)));
   if (reachedGoal) raw.push(finalPoint);
   // suaviza: de cada ponto, pula para o mais distante visível
   const smooth: PathPoint[] = [];
@@ -745,9 +794,7 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
     anchor = next;
     i = j + 1;
   }
-  const result = smooth.length > 0 ? smooth : [finalPoint];
-  resetScratch();
-  return result;
+  return smooth.length > 0 ? smooth : [finalPoint];
 }
 
 
@@ -899,9 +946,9 @@ export function findPath(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoi
 // Cache de caminhos por grade: mesma origem/destino (arredondados a 2
 // células) reaproveita a rota — a fila da manhã inteira usa a mesma estrada.
 export class PathCache {
-  private map = new Map<number, PathPoint[]>();
+  private map = new Map<string, PathPoint[]>();
   private signature = "";
-  private keyFor(grid: NavGrid, from: PathPoint, to: PathPoint): number {
+  private keyFor(grid: NavGrid, from: PathPoint, to: PathPoint): string {
     if (grid.signature !== this.signature) {
       this.signature = grid.signature;
       this.map.clear();
@@ -909,7 +956,7 @@ export class PathCache {
     // chave numérica por célula da grade: arredondar a 36 juntava
     // origens dos dois lados de um rio estreito na mesma rota cacheada
     const a = worldToCell(from.x, from.y), b = worldToCell(to.x, to.y);
-    return ((a.cy * 512 + a.cx) * 512 + b.cy) * 512 + b.cx;
+    return `${a.cx},${a.cy}->${b.cx},${b.cy}`;
   }
   // Só consulta, sem calcular: quem chama decide se pede a rota ao
   // Worker (caminho normal dos aldeões) ou calcula aqui (fallback).

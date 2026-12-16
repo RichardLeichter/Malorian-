@@ -165,3 +165,61 @@ export function paintTileAtlas(
 // quebram lote; atlas/chunk = 1 por grupo.
 export const estimateDrawCalls = (sprites: number, distinctTextures: number, graphicsLayers = 14) =>
   Math.min(sprites, Math.max(1, distinctTextures)) + graphicsLayers;
+
+// LOD do chunk assado por scale de tela, com histerese. O limiar do
+// LOD longe acompanha o LOD de entidade (0,62): no zoom-out máximo do
+// celular (scale ~0,51, 760 un. visíveis) o chunk assava em LOD1
+// (SS 1,8 = canvas 576px para 328px físicos na tela, 3,1x os pixels
+// necessários, 18-28 chunks/camada). Em LOD0 o SS é 1,05 (336px,
+// ~1:1 com a tela) e a miudeza do decor some — subpixel nesse zoom.
+export function chunkLodForScale(scale: number, prev = 1): 0 | 1 | 2 {
+  if (prev === 0 && scale < 0.67) return 0;
+  if (prev === 2 && scale >= 0.8) return 2;
+  if (prev === 1 && scale >= 0.57 && scale < 0.9) return 1;
+  return scale < 0.62 ? 0 : scale < 0.85 ? 1 : 2;
+}
+
+// Orçamento GLOBAL de bake/upload por quadro (scheduler único).
+// Antes cada sistema tinha o seu teto e eles empilhavam no mesmo
+// quadro: terreno <=6ms + overlay <=6ms (chunk novo SEM teto: até 28
+// bakes de overlay num quadro ao revelar área nova) + entidade <=7ms
+// + cena sem orçamento + uploads de entidade sem teto. Agora todos
+// debitam do mesmo orçamento: quem chega depois espera o próximo
+// quadro sobre o stale/backdrop, e o total de bake do quadro tem
+// teto conhecido. Progresso garantido: o primeiro job do quadro
+// sempre pode assar (senão área nova nunca carregaria).
+export class FrameBakeBudget {
+  private budgetMs = 0;
+  private uploadCap = 0;
+  spentMs = 0;
+  uploads = 0;
+  jobs = 0;
+  begin(budgetMs: number, uploadCap: number): void {
+    this.budgetMs = Math.max(0, budgetMs);
+    this.uploadCap = Math.max(0, Math.floor(uploadCap));
+    this.spentMs = 0;
+    this.uploads = 0;
+    this.jobs = 0;
+  }
+  remainingMs(): number {
+    return Math.max(0, this.budgetMs - this.spentMs);
+  }
+  // Pode assar mais um job? Primeiro job sempre pode (progresso).
+  canBake(): boolean {
+    return this.jobs === 0 || this.spentMs < this.budgetMs;
+  }
+  charge(ms: number): void {
+    if (ms > 0) this.spentMs += ms;
+    this.jobs += 1;
+  }
+  // Upload de textura (GPU + mipmap): teto por quadro entre chunk,
+  // entidade e cena. Prioridade (ghost/seleção) fura o teto.
+  claimUpload(priority = false): boolean {
+    if (!priority && this.uploads >= this.uploadCap) return false;
+    this.uploads += 1;
+    return true;
+  }
+  get exhausted(): boolean {
+    return this.jobs > 0 && this.spentMs >= this.budgetMs;
+  }
+}

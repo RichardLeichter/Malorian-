@@ -58,6 +58,7 @@ import {
   type SceneSprite,
 } from "./render";
 import { spriteResolutionForZoom } from "./parchment";
+import { zoomOutPolicy } from "./chunk-world";
 import { ZONE_LABELS, supplySources, type ZoneKind } from "./engine";
 
 const clamp = (v: number, lo: number, hi: number) =>
@@ -361,6 +362,7 @@ function ellipseTexture(): Texture {
 class SpritePool {
   private sprites: Sprite[] = [];
   private index = 0;
+  private lastActive = 0;
   constructor(private parent: Container) {}
   begin() { this.index = 0; }
   next(texture: Texture): Sprite {
@@ -381,9 +383,12 @@ class SpritePool {
     return sprite;
   }
   end() {
-    for (let i = this.index; i < this.sprites.length; i++) {
+    // só esconde quem estava ativo no quadro passado: varrer o pool
+    // inteiro (pico histórico) todo quadro era O(pico), não O(ativo)
+    for (let i = this.index; i < this.lastActive; i++) {
       this.sprites[i]!.visible = false;
     }
+    this.lastActive = this.index;
   }
   get active(): number { return this.index; }
   get total(): number { return this.sprites.length; }
@@ -398,6 +403,9 @@ export class PixiRenderer {
   private app: Application;
   private world = new Container();
   private backdropSprite: Sprite | null = null;
+  private fogSprite: Sprite | null = null;
+  private fogCanvas: HTMLCanvasElement | null = null;
+  private fogLayer = new Container();
   private backdropCanvas: HTMLCanvasElement | null = null;
   private terrainLayer = new Container();
   private overlayLayer = new Container();
@@ -450,8 +458,6 @@ export class PixiRenderer {
   private glowTexture: Texture;
   private dotTexture: Texture;
   private frameCount = 0;
-  private bakeSpentMs = 0;
-  private chunkUploads = 0;
   // Fase integrada da correnteza por faixa (ver drawWater): nasce na
   // fase do Canvas e avança por dt*speed*speedK, sem salto quando
   // cheia/gelo/clima mudam o speedK.
@@ -486,6 +492,7 @@ export class PixiRenderer {
       this.lifeGfx,
       this.dynamicGfx,
       this.labelLayer,
+      this.fogLayer,
       this.weatherGfx,
       this.nightGfx,
       this.borderGfx,
@@ -709,17 +716,24 @@ export class PixiRenderer {
     const cached = this.textureCache.get(key);
     if (cached) {
       if (cached.used !== this.frameCount) {
+        const stale = this.frameCount - cached.used > 60;
         cached.used = this.frameCount;
-        this.textureCache.delete(key);
-        this.textureCache.set(key, cached);
+        // reordenar o Map (LRU) por entidade/quadro era mutação
+        // quente; a ordem aproxima bem reordenando a cada ~1s de uso
+        if (stale) {
+          this.textureCache.delete(key);
+          this.textureCache.set(key, cached);
+        }
       }
       return cached.texture;
     }
-    if (!priority && this.bakeSpentMs > q.bakeBudgetMs) return null;
+    const budget = this.renderer.bakeBudget();
+    if (!priority && !budget.canBake()) return null;
+    if (!budget.claimUpload(priority)) return null;
     const t0 = performance.now();
     const canvas = this.renderer.bakeEnt(ent, ss);
     const texture = canvasTexture(canvas, true);
-    this.bakeSpentMs += performance.now() - t0;
+    budget.charge(performance.now() - t0);
     const bytes = Math.ceil(canvas.width * canvas.height * 4 * 1.34);
     this.textureCache.set(key, { texture, used: this.frameCount, bytes });
     this.textureBytes += bytes;
@@ -744,19 +758,17 @@ export class PixiRenderer {
     for (const chunk of chunks) {
       seen.add(chunk.id);
       let entry = map.get(chunk.id);
-      // teto de uploads de textura de chunk por quadro (upload +
-      // geração de mipmap na GPU): o resto entra no próximo quadro
-      // sobre o backdrop/chunk velho, sem pico de memória/banda
-      const uploadRoom = this.chunkUploads < 3;
+      // teto GLOBAL de uploads/quadro (chunk+entidade+cena, upload
+      // + mipmap na GPU): o resto entra no próximo quadro sobre o
+      // backdrop/chunk velho, sem pico de memória/banda
+      const budget = this.renderer.bakeBudget();
       if (!entry) {
-        if (!uploadRoom) continue;
-        this.chunkUploads += 1;
+        if (!budget.claimUpload()) continue;
         const sprite = new Sprite(canvasTexture(chunk.canvas, true));
         layer.addChild(sprite);
         entry = { sprite, canvas: chunk.canvas };
         map.set(chunk.id, entry);
-      } else if (entry.canvas !== chunk.canvas && uploadRoom) {
-        this.chunkUploads += 1;
+      } else if (entry.canvas !== chunk.canvas && budget.claimUpload()) {
         const old = entry.sprite.texture;
         entry.sprite.texture = canvasTexture(chunk.canvas, true);
         entry.canvas = chunk.canvas;
@@ -790,8 +802,9 @@ export class PixiRenderer {
     const workT0 = performance.now();
     const r = this.renderer;
     this.frameCount += 1;
-    this.bakeSpentMs = 0;
-    this.chunkUploads = 0;
+    // orçamento global aberto no updateFrame (terreno/overlay já
+    // debitaram); entidade/cena/upload debitam do mesmo teto aqui
+    const budget = r.bakeBudget();
     const quality = r.adaptiveQuality();
     this.frameQuality = quality;
     this.frameView = r.viewportWorld();
@@ -894,6 +907,7 @@ export class PixiRenderer {
       if (fxFrame) this.drawLife(s);
       this.drawDynamic(s, selected);
       this.drawLabels(s);
+      this.syncFog(s);
       this.drawFloaters();
       if (fxFrame) this.drawWeather(s);
       this.drawParticles();
@@ -907,13 +921,11 @@ export class PixiRenderer {
       this.borderCacheKey = veilCss;
       this.borderGfx.clear();
       const veil = cssColor(veilCss);
+      // mundo aberto: véu cobre a vista onde a câmera estiver, sem
+      // moldura retangular do continente inicial (seria borda falsa)
       this.borderGfx
-        .rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
+        .rect(-2_000_000, -2_000_000, 4_000_000, 4_000_000)
         .fill({ color: veil.color, alpha: veil.alpha * PIXI_SEASON_VEIL_ALPHA_K });
-      // moldura de pergaminho do original: filete único
-      this.borderGfx
-        .rect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3)
-        .stroke({ width: 3, color: 0x5a4026, alpha: 0.65 });
     }
 
     this.spritesDrawn =
@@ -944,6 +956,8 @@ export class PixiRenderer {
     this.frameQuality = null;
     this.frameView = null;
     this.frameScenes = null;
+    void budget;
+    r.disarmBakeBudget();
     r.noteFrameWork(performance.now() - workT0);
   }
 
@@ -1114,14 +1128,24 @@ export class PixiRenderer {
       const ss = sceneBakeScale(r.scale, this.resolution, region.w, region.h)
         * quality.bakeK;
       // arrastar a câmera NÃO reassava a cena: a textura velha
-      // acompanha a região até o próximo balde de fps
+      // acompanha a região até o próximo balde de fps. Rebake debita
+      // do orçamento global: sem folga, serve a textura velha (ou
+      // espera um quadro, se ainda não há nenhuma).
       if (!cached || cached.bucket !== bucket
         || Math.abs(cached.ss - ss) > 0.35) {
-        const canvas = r.bakeRegion(region, ss, scene.draw);
-        const texture = canvasTexture(canvas, true);
-        if (cached) cached.texture.destroy(true);
-        this.sceneCache.set(scene.key, { texture, bucket, ss });
-        sprite.texture = texture;
+        const budget = r.bakeBudget();
+        if (budget.canBake() && budget.claimUpload()) {
+          const bakeT0 = performance.now();
+          const canvas = r.bakeRegion(region, ss, scene.draw);
+          const texture = canvasTexture(canvas, true);
+          budget.charge(performance.now() - bakeT0);
+          if (cached) cached.texture.destroy(true);
+          this.sceneCache.set(scene.key, { texture, bucket, ss });
+          sprite.texture = texture;
+        } else if (!cached) {
+          sprite.visible = false;
+          continue;
+        }
       }
       sprite.visible = true;
       sprite.position.set(region.x, region.y);
@@ -1173,6 +1197,7 @@ export class PixiRenderer {
     const bridges = rv.flood > 0.04 ? r.bridgeCrossings(s) : [];
     const waterPasses = Math.min(
       WATER_PASSES.length, this.quality().waterPasses,
+      zoomOutPolicy(r.scale).waterPasses,
     );
     const nearBridge = (x: number, y: number) =>
       bridges.some((b) => Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 30);
@@ -1542,6 +1567,31 @@ export class PixiRenderer {
     }
   }
 
+  // Névoa: o MESMO canvas assado do Canvas vira sprite (paridade
+  // literal), trocado só quando a camada muda de verdade.
+  private syncFog(s: GameState) {
+    const layer = this.renderer.fogLayer(s);
+    if (!layer) {
+      if (this.fogSprite) this.fogSprite.visible = false;
+      this.fogCanvas = null;
+      return;
+    }
+    if (!this.fogSprite) {
+      this.fogSprite = new Sprite(canvasTexture(layer.canvas, true));
+      this.fogLayer.addChild(this.fogSprite);
+      this.fogCanvas = layer.canvas;
+    } else if (layer.canvas !== this.fogCanvas) {
+      const old = this.fogSprite.texture;
+      this.fogSprite.texture = canvasTexture(layer.canvas, true);
+      old.destroy(true);
+      this.fogCanvas = layer.canvas;
+    }
+    this.fogSprite.visible = true;
+    this.fogSprite.position.set(layer.x, layer.y);
+    this.fogSprite.width = layer.w;
+    this.fogSprite.height = layer.h;
+  }
+
   private drawLabels(s: GameState) {
     const r = this.renderer;
     if (r.hideLabels) {
@@ -1796,7 +1846,10 @@ export class PixiRenderer {
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
     };
     let drawn = 0;
-    const drawnCap = Math.round(300 * this.quality().particleMul);
+    const drawnCap = Math.min(
+      Math.round(300 * this.quality().particleMul),
+      zoomOutPolicy(r.scale).particleCap,
+    );
     for (let i = 0; lod > 0 && i < pool.count; i++) {
       if (drawn >= drawnCap) break;
       if (lod === 1 && i % 2 === 1) continue;

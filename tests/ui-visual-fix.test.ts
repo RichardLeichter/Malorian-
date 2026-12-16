@@ -158,7 +158,7 @@ describe("tela inicial original: ordem, tábuas e sem manual/Valdora", () => {
 
 describe("HUD original panel-leather, sem truncar", () => {
   it("barra superior panel-leather; estação inteira com ano/era em sublinha", () => {
-    expect(app).toContain('<header className={`panel-leather relative z-30 px-2 pb-1.5 pt-safe md:px-4 md:pb-2.5 xl:px-5');
+    expect(app).toContain('<header className={`panel-leather relative z-30 pb-1.5 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-safe md:px-4 md:pb-2.5 xl:px-5');
     expect(app).toContain('className="hud-season font-display font-bold"');
     expect(app).toContain('<span className="hud-season-sub">ano {snap.year} · {tierName(snap)}</span>');
     expect(rule(".hud-season")).toContain("white-space: nowrap");
@@ -191,8 +191,8 @@ describe("HUD original panel-leather, sem truncar", () => {
 
   it("Ritmo do reino: pausa redonda + velocidade no trilho original, ativo dourado", () => {
     expect(app).toContain('className="speed-plate-group flex items-center gap-1 p-1 md:gap-1.5"');
-    expect(app).toContain("speed-btn btn-iron-round grid h-10 min-w-10 place-items-center rounded-full");
-    expect(app).toContain("speed-btn btn-speed-plate flex h-10 min-w-12");
+    expect(app).toContain("speed-btn btn-iron-round grid h-11 min-w-11 place-items-center rounded-full");
+    expect(app).toContain("speed-btn btn-speed-plate flex h-11 min-w-12");
     expect(rule(".speed-plate-group")).toContain("background: rgba(0, 0, 0, 0.3)");
     expect(rule(".btn-iron-round.speed-btn-active")).toContain("background: var(--accent)");
     expect(rule(".btn-speed-plate.speed-btn-active")).toContain("background: var(--accent)");
@@ -203,7 +203,7 @@ describe("HUD original panel-leather, sem truncar", () => {
   });
 
   it("sino e ações do HUD são btn-ghost redondos comuns", () => {
-    expect(app).toContain('className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11"');
+    expect(app).toContain('className="btn-ghost relative grid h-11 w-11 shrink-0 place-items-center rounded-full md:h-11 md:w-11"');
     expect(rule(".btn-ghost")).toContain("border: 1px solid rgba(201, 151, 63, 0.45)");
     expect(css).toContain('.btn-ghost[aria-pressed="true"]');
   });
@@ -212,18 +212,19 @@ describe("HUD original panel-leather, sem truncar", () => {
 describe("doca e abas btn-ghost comuns, sem oval deformado", () => {
   it("doca panel-leather com destinos btn-ghost e Cartas comum (sem cor própria)", () => {
     const dock = slice('aria-label="Atalhos do governo"', "{/* mapa grande estilo JourneyMap */}");
-    expect(app).toContain('<nav className={`dock-nav panel-leather z-20 flex pb-safe md:hidden');
+    expect(app).toContain('<nav className={`dock-nav panel-leather z-20 flex pb-safe pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:hidden');
     expect(dock).toContain('className="btn-ghost relative flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-0 px-0 py-2 text-[11px] font-bold"');
     expect(dock).toContain('className="btn-ghost relative flex min-h-12 border-0 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0 py-2 text-[11px] font-bold"');
     expect(dock).toContain("Cartas");
     expect(rule(".dock-nav button")).toContain("border-radius: 12px");
-    // Cartas da doca é o mesmo btn-ghost dos vizinhos: nada de placa colorida
+    // Cartas da doca é o mesmo btn-ghost dos vizinhos: nada de placa colorida;
+    // o destino ativo ganha só o fio dourado no topo (estado claro)
     expect(dock).not.toContain("btn-leather");
-    expect(css).not.toContain(".dock-nav button[aria-pressed");
+    expect(css).toContain('.dock-nav button[aria-pressed="true"]');
   });
 
   it("abas de governo btn-ghost em pílula proporcionada (min-h-11)", () => {
-    expect(app).toContain('<nav className="tab-nav gov-tabs scroll-thin flex shrink-0 gap-1 overflow-x-auto p-2 pb-1.5" aria-label="Seções do governo">');
+    expect(app).toContain('<nav ref={navRef} className="tab-nav gov-tabs scroll-thin flex min-w-0 flex-1 gap-1 overflow-x-auto" aria-label="Seções do governo">');
     expect(app).toContain('className="btn-ghost flex min-h-11 shrink-0 items-center gap-1.5 px-3 py-2.5 text-[12.5px] font-bold"');
     expect(rule(".tab-nav button")).toContain("border-radius: 999px");
   });
@@ -258,11 +259,11 @@ describe("doca e abas btn-ghost comuns, sem oval deformado", () => {
 
 describe("Central de Cartas comum no vocabulário original", () => {
   it("gaveta panel-leather; pedido no cartão rosé original; Entregar btn-royal", () => {
-    expect(app).toContain('className="inbox-drawer modal-in panel-leather relative flex h-full w-[min(430px,100vw)] flex-col sm:w-[min(430px,94vw)]"');
+    expect(app).toContain('className="inbox-drawer modal-in panel-leather relative flex h-full w-[min(430px,100dvw)] flex-col sm:w-[min(430px,94dvw)]"');
     expect(app).toContain('className="letter-card letter-card--request p-3.5"');
     expect(rule(".letter-card--request")).toContain("background: rgba(58, 36, 48, 0.8)");
     expect(app).toContain('className="btn-royal rounded-xl flex min-h-12 flex-1 items-center justify-center gap-1.5 px-3 py-3 text-[13px]"');
-    expect(rule(".btn-royal")).toContain("rgba(216, 172, 92, 0.92)");
+    expect(rule(".btn-royal")).toContain("rgba(216, 172, 92, 0.95)");
   });
 
   it("cartas comuns escuras translúcidas, não lida com fio dourado", () => {
@@ -322,7 +323,8 @@ describe("menus sempre fecham (nunca presos sobrepostos)", () => {
 
   it("Cartas, Construir e doca alternam fechar no próprio botão", () => {
     const inbox = slice("function InboxPanel", "const MAP_OUTLINE");
-    expect(inbox).toContain('if (e.key === "Escape") props.onClose();');
+    expect(inbox).toContain('e.stopPropagation();');
+    expect(inbox).toContain('window.addEventListener("keydown", onKey, true);');
     expect(inbox).toContain('aria-label="Fechar central de cartas" onClick={props.onClose} className="absolute inset-0 cursor-default"');
     expect(app).toContain("if (buildMenuOpen) setBuildMenuOpen(false);");
     expect(app).toContain("if (props.panelOpen && props.tab === id) props.setPanelOpen(false);");
@@ -354,7 +356,7 @@ describe("minimapa e mapa grande originais: névoa escura, sem pergaminho", () =
     expect(app).toContain('const MAP_WATER = "#4da3b8";');
     // terreno vem do raster de biomas (cache), sem tingimento por cima
     expect(app).toContain("paintWorldMap(off, WORLD, { season, scale: 2 })");
-    expect(app).toContain("buildJourneyTile(level, tx, ty, snap.season)");
+    expect(app).toContain("buildJourneyTile(level, tx, ty, snap.season, worldBounds.x0, worldBounds.y0)");
   });
 
   it("minimapa legível: container, moldura de vidro, rótulo Mapa, capital e câmera", () => {

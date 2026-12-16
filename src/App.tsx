@@ -69,7 +69,8 @@ import * as engineFase2 from "./game/engine";
 import { Renderer, FISHING_SPOTS, type AgentInfo, type MapLayer, type QualityMode } from "./game/render";
 import { advanceGameDays, isSimTickPending, runPlayerCommand, simDiagnostics, warmSimWorker } from "./game/sim-client";
 import { AmbientSound } from "./game/sound";
-import { clampPopoverPosition, classifyFeedback, popoverWidth } from "./ui-menus";
+import { territoryPaint } from "./game/open-world";
+import { clampPopoverPosition, classifyFeedback, popoverWidth, type SafeInsets } from "./ui-menus";
 
 // Ritmo de senhorio de verdade: 1 dia completo (madrugada, amanhecer,
 // manhã, tarde, entardecer e noite) = 10 minutos reais no 1x — a estação
@@ -651,13 +652,30 @@ const clampPct = (v: number) => Math.max(0, Math.min(100, v * 100));
 // ------------------------------------------------- menus flutuantes (padrão único)
 // Todo popover ancorado num botão do HUD/mapa passa por aqui: posição
 // fixed calculada do retângulo REAL do botão + tamanho real do painel,
-// clampada nas 4 bordas (src/ui-menus.ts) — nunca cortado, nunca ancorado
-// num contêiner deslocado. Fecha com toque fora (backdrop), Esc e X (de
-// quem chama); escolher uma opção fecha no onClick da opção. Um menu
-// flutuante por vez é garantido pelo closeFloating do GameScreen: abrir
-// Ritmo fecha Construir/Mapa/Despensa/seleção/gaveta e vice-versa.
+// clampada nas 4 bordas + safe-area (src/ui-menus.ts) — nunca cortado,
+// nunca ancorado num contêiner deslocado, nunca embaixo do notch/home
+// indicator. Fecha com toque fora (backdrop), Esc e X (de quem chama);
+// escolher uma opção fecha no onClick da opção. Um menu flutuante por
+// vez é garantido pelo closeFloating do GameScreen: abrir Ritmo fecha
+// Construir/Mapa/Despensa/seleção/gaveta e vice-versa.
+// O cartão é flex-col overflow-hidden: quem chama põe o cabeçalho com o
+// X como shrink-0 e o resto numa área overflow-y-auto irmã — o X nunca
+// rola para fora (regra do X em src/ui-menus.ts).
 // Renderize FORA de contêineres com transform/filter/z-index (header,
 // coluna do minimapa) para a escala de z do theme.css valer de verdade.
+function readSafeInsets(): SafeInsets {
+  if (typeof document === "undefined") return { top: 0, right: 0, bottom: 0, left: 0 };
+  const cs = getComputedStyle(document.documentElement);
+  const px = (name: string) => {
+    const v = parseFloat(cs.getPropertyValue(name));
+    return Number.isFinite(v) ? v : 0;
+  };
+  return {
+    top: px("--safe-top"), right: px("--safe-right"),
+    bottom: px("--safe-bottom"), left: px("--safe-left"),
+  };
+}
+
 function AnchoredPopover(props: {
   anchorRef: React.RefObject<HTMLElement | null>;
   width: number;
@@ -669,7 +687,7 @@ function AnchoredPopover(props: {
   const panelRef = useRef<HTMLElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const width = typeof window !== "undefined"
-    ? popoverWidth(props.width, window.innerWidth)
+    ? popoverWidth(props.width, window.innerWidth, 8, readSafeInsets())
     : props.width;
   useLayoutEffect(() => {
     const place = () => {
@@ -683,6 +701,7 @@ function AnchoredPopover(props: {
         { left: a.left, right: a.right, top: a.top, bottom: a.bottom },
         { width: panel.offsetWidth, height: panel.offsetHeight },
         { width: window.innerWidth, height: window.innerHeight },
+        8, 8, readSafeInsets(),
       ));
     };
     place();
@@ -705,18 +724,68 @@ function AnchoredPopover(props: {
       <section
         ref={panelRef}
         role="dialog" aria-label={props.label}
-        className={`floating-popover glass-panel modal-in fixed z-40 ${props.className ?? ""}`}
+        className={`floating-popover glass-panel modal-in fixed z-40 flex flex-col overflow-hidden ${props.className ?? ""}`}
         style={{
           left: pos?.left ?? 8,
           top: pos?.top ?? 8,
           width,
-          maxHeight: "calc(100dvh - 16px)",
+          maxHeight: "calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom))",
           visibility: pos ? "visible" : "hidden",
         }}
       >
         {props.children}
       </section>
     </>
+  );
+}
+
+// Barra de abas da gaveta de governo. O X mora FORA da fileira rolável
+// das abas (irmão shrink-0): antes ele vinha depois das 9 abas dentro do
+// overflow-x-auto e nascia fora da tela no celular — a gaveta Reino
+// ocupava a tela sem fechar visível (print do Richard). A aba ativa é
+// trazida para a vista ao abrir/trocar, para "Mais" não abrir mostrando
+// a fileira parada no Reino com o conteúdo do Menu.
+function GovTabNav(props: {
+  tabs: { id: Tab; label: string; icon: typeof Crown }[];
+  tab: Tab;
+  panelOpen: boolean;
+  decreePoints: number;
+  hasReport: boolean;
+  onPick: (id: Tab) => void;
+  onClose: () => void;
+}) {
+  const navRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!props.panelOpen) return;
+    const nav = navRef.current;
+    if (!nav || nav.offsetParent === null) return; // instância escondida (outro breakpoint)
+    nav.querySelector<HTMLElement>('[aria-pressed="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [props.panelOpen, props.tab]);
+  return (
+    <div className="flex shrink-0 items-start gap-1 p-2 pb-1.5">
+      <nav ref={navRef} className="tab-nav gov-tabs scroll-thin flex min-w-0 flex-1 gap-1 overflow-x-auto" aria-label="Seções do governo">
+        {props.tabs.map((t) => (
+          <button
+            key={t.id} type="button" aria-pressed={props.tab === t.id}
+            onClick={() => props.onPick(t.id)}
+            className="btn-ghost flex min-h-11 shrink-0 items-center gap-1.5 px-3 py-2.5 text-[12.5px] font-bold"
+          >
+            <t.icon className="h-4 w-4" aria-hidden /> {t.label}
+            {t.id === "decretos" && props.decreePoints > 0 && (
+              <span className="rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-[var(--on-accent)]">{props.decreePoints}</span>
+            )}
+            {t.id === "cronica" && props.hasReport && (
+              <span className="h-2 w-2 rounded-full bg-[var(--accent-bright)]" aria-label="Relatório novo" />
+            )}
+          </button>
+        ))}
+      </nav>
+      <button type="button" aria-label="Fechar painel de governo" onClick={props.onClose}
+        className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
+        <X className="h-5 w-5" aria-hidden />
+      </button>
+    </div>
   );
 }
 
@@ -1625,15 +1694,22 @@ function OpenErrorPanel(props: {
   onClose: () => void; onExport: () => void;
   onRestored: () => void; onToast: (texts: string[]) => void;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props]);
   return (
     <div className="modal-safe fixed inset-0 z-[66] flex items-end justify-center bg-black/65 backdrop-blur-[2px] sm:items-center"
       role="dialog" aria-modal="true" aria-label={`Recuperar o mundo ${props.name}`}>
-      <div className="modal-in panel-leather max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto p-4 scroll-thin">
-        <div className="flex items-start justify-between gap-3">
-          <h2 className="font-display text-lg font-bold">Não consegui abrir {props.name}</h2>
-          <button type="button" aria-label="Fechar" onClick={props.onClose}
-            className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-lg"><X className="h-5 w-5" aria-hidden /></button>
-        </div>
+      <button type="button" aria-label="Fechar" onClick={props.onClose}
+        className="absolute inset-0 cursor-default" />
+      <div className="modal-in panel-leather relative flex max-h-full w-full max-w-lg flex-col overflow-hidden">
+        {/* X fixo sobre o cartão, fora da área que rola */}
+        <button type="button" aria-label="Fechar" onClick={props.onClose}
+          className="btn-ghost absolute right-3 top-3 z-10 grid h-11 w-11 shrink-0 place-items-center rounded-lg"><X className="h-5 w-5" aria-hidden /></button>
+        <div className="scroll-thin min-h-0 overflow-y-auto p-4">
+        <h2 className="font-display break-words pr-12 text-lg font-bold">Não consegui abrir {props.name}</h2>
         <p className="mt-1.5 text-[14px] font-medium leading-snug text-[var(--parchment-dim)]">
           O arquivo salvo parece incompleto ou corrompido. <strong className="text-[var(--text)]">Nada foi apagado</strong>:
           você pode exportar o arquivo bruto para guardar, ou restaurar um dos backups
@@ -1653,6 +1729,7 @@ function OpenErrorPanel(props: {
           className="btn-block mt-3 w-full px-4 py-3 text-[15px]">
           Voltar à lista de mundos
         </button>
+        </div>
       </div>
     </div>
   );
@@ -2153,9 +2230,15 @@ function InboxPanel(props: {
 }) {
   const { snap } = props;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // captura + stopPropagation: o Esc fecha SÓ as cartas, sem vazar
+    // para o atalho do GameScreen fechar a gaveta/ferramenta atrás
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      props.onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [props]);
   const [filter, setFilter] = useState<NoticeKind | "tudo">("tudo");
   const shown = props.notices.filter((n) => filter === "tudo" || n.kind === filter);
@@ -2164,8 +2247,8 @@ function InboxPanel(props: {
   return (
     <div className="fixed inset-0 z-[60] flex justify-end bg-black/45 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Central de cartas do reino">
       <button type="button" aria-label="Fechar central de cartas" onClick={props.onClose} className="absolute inset-0 cursor-default" />
-      <section className="inbox-drawer modal-in panel-leather relative flex h-full w-[min(430px,100vw)] flex-col sm:w-[min(430px,94vw)]">
-        <header className="inbox-head shrink-0 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+      <section className="inbox-drawer modal-in panel-leather relative flex h-full w-[min(430px,100dvw)] flex-col sm:w-[min(430px,94dvw)]">
+        <header className="inbox-head shrink-0 pb-3 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.75rem,env(safe-area-inset-top))]">
           <div className="flex items-center gap-2.5">
           <span className="relative grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[rgba(217,164,65,0.22)]">
             <Bell className="h-6 w-6 text-[var(--accent-bright)]" aria-hidden />
@@ -2198,7 +2281,7 @@ function InboxPanel(props: {
           </button>
         </header>
 
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-3">
           {/* pedidos abertos: o coração da central */}
           {(snap.requests ?? []).length > 0 && (
             <section aria-label="Pedidos dos moradores" className="mb-4">
@@ -2474,8 +2557,39 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const W = canvas.width, H = canvas.height;
-  const sx = W / WORLD_W, sy = H / WORLD_H;
-  const ox = WORLD_OX * sx, oy = WORLD_OY * sy;
+  // minimapa é reflexo: enquadra continente inicial + o que o jogador
+  // já alcançou fora dele (território/estradas/obras), sem gerar nada
+  let minX = -WORLD_OX, minY = -WORLD_OY;
+  let maxX = WORLD_W - WORLD_OX, maxY = WORLD_H - WORLD_OY;
+  const grow = (x: number, y: number) => {
+    minX = Math.min(minX, x); minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+  };
+  if (g) {
+    for (const key of Object.keys(g.geo?.claims ?? {})) {
+      const [cx, cy] = key.split(",").map(Number);
+      if (cx !== undefined && cy !== undefined) {
+        grow(cx * 320 - WORLD_OX, cy * 320 - WORLD_OY);
+        grow((cx + 1) * 320 - WORLD_OX, (cy + 1) * 320 - WORLD_OY);
+      }
+    }
+    for (const b of g.buildings) grow(b.x, b.y);
+    for (const d of g.drawings ?? []) {
+      for (const [x, y] of d.points) grow(x, y);
+    }
+  }
+  minX -= 160; minY -= 160; maxX += 160; maxY += 160;
+  // mantém a proporção do canvas expandindo o lado curto
+  const aspect = W / H;
+  if ((maxX - minX) / (maxY - minY) < aspect) {
+    const extra = ((maxY - minY) * aspect - (maxX - minX)) / 2;
+    minX -= extra; maxX += extra;
+  } else {
+    const extra = ((maxX - minX) / aspect - (maxY - minY)) / 2;
+    minY -= extra; maxY += extra;
+  }
+  const sx = W / (maxX - minX), sy = H / (maxY - minY);
+  const ox = -minX * sx, oy = -minY * sy;
   const season = g?.season ?? 0;
   const cacheKey = `${WORLD.seedText}|${WORLD.sizeId}|${season}`;
   if (!minimapCache || minimapCache.key !== cacheKey) {
@@ -2491,8 +2605,11 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
       return;
     }
   }
+  ctx.fillStyle = "#10131f";
+  ctx.fillRect(0, 0, W, H);
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(minimapCache.canvas, 0, 0, W, H);
+  ctx.drawImage(minimapCache.canvas,
+    ox - WORLD_OX * sx, oy - WORLD_OY * sy, WORLD_W * sx, WORLD_H * sy);
   if (g) {
     // névoa de exploração em canvas próprio, reconstruída só quando a
     // exploração muda (hash do bitset): o minimapa redesenha a ~5fps
@@ -2516,7 +2633,10 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
         minimapFogCache = { key: fogKey, canvas: fog };
       }
     }
-    if (minimapFogCache) ctx.drawImage(minimapFogCache.canvas, 0, 0);
+    if (minimapFogCache) {
+      ctx.drawImage(minimapFogCache.canvas,
+        ox - WORLD_OX * sx, oy - WORLD_OY * sy, WORLD_W * sx, WORLD_H * sy);
+    }
     // território (tracejado dourado), estradas com contorno escuro
     // (pontes em dourado), obras e aldeias do jogador
     ctx.strokeStyle = "rgba(232,196,118,0.9)";
@@ -2650,14 +2770,14 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
   ctx.strokeStyle = MAP_OUTLINE;
   ctx.lineWidth = 3.6;
   ctx.strokeRect(
-    Math.max(0, view.x * sx), Math.max(0, view.y * sy),
-    Math.min(W, view.w * sx), Math.min(H, view.h * sy),
+    ox + (view.x - WORLD_OX) * sx, oy + (view.y - WORLD_OY) * sy,
+    view.w * sx, view.h * sy,
   );
   ctx.strokeStyle = MAP_GOLD_BRIGHT;
   ctx.lineWidth = 1.7;
   ctx.strokeRect(
-    Math.max(0, view.x * sx), Math.max(0, view.y * sy),
-    Math.min(W, view.w * sx), Math.min(H, view.h * sy),
+    ox + (view.x - WORLD_OX) * sx, oy + (view.y - WORLD_OY) * sy,
+    view.w * sx, view.h * sy,
   );
 }
 
@@ -2677,10 +2797,13 @@ const journeyTiles = new ChunkStreamer<HTMLCanvasElement>(96);
 const journeyFogTiles = new ChunkStreamer<HTMLCanvasElement>(96);
 const TILE_BASE_UPP = 8; // unidades do mundo por pixel no nível 0
 const tileWorldSize = (level: number) => 256 * (TILE_BASE_UPP / 2 ** level);
-function buildJourneyTile(level: number, tx: number, ty: number, season: number): HTMLCanvasElement | null {
+function buildJourneyTile(
+  level: number, tx: number, ty: number, season: number,
+  originX = -WORLD_OX, originY = -WORLD_OY,
+): HTMLCanvasElement | null {
   const tw = tileWorldSize(level);
-  const cellX = Math.floor((tx * tw) / 10);
-  const cellY = Math.floor((ty * tw) / 10);
+  const cellX = Math.floor((originX + tx * tw + WORLD_OX) / 10);
+  const cellY = Math.floor((originY + ty * tw + WORLD_OY) / 10);
   const cells = Math.ceil(tw / 10);
   // raster no máximo na resolução de sempre (5px por célula de 10)
   const rasterScale = Math.max(1, Math.min(5, Math.round(256 / cells)));
@@ -2695,26 +2818,36 @@ function buildJourneyTile(level: number, tx: number, ty: number, season: number)
 }
 function buildJourneyFogTile(
   level: number, tx: number, ty: number, bits: ExploredBitset,
+  knownChunks: Set<string> = new Set(),
+  originX = -WORLD_OX, originY = -WORLD_OY,
 ): HTMLCanvasElement | null {
   const tw = tileWorldSize(level);
+  const tileX0 = originX + tx * tw + WORLD_OX; // espaço com offset
+  const tileY0 = originY + ty * tw + WORLD_OY;
   const c = document.createElement("canvas");
   c.width = 256; c.height = 256;
   const cctx = c.getContext("2d");
   if (!cctx) return null;
   const pxPerUnit = 256 / tw;
   const cellPx = EXPLORE_CELL * pxPerUnit;
-  const cx0 = Math.floor((tx * tw) / EXPLORE_CELL);
-  const cy0 = Math.floor((ty * tw) / EXPLORE_CELL);
-  const cx1 = Math.ceil(((tx + 1) * tw) / EXPLORE_CELL);
-  const cy1 = Math.ceil(((ty + 1) * tw) / EXPLORE_CELL);
+  const cx0 = Math.floor(tileX0 / EXPLORE_CELL);
+  const cy0 = Math.floor(tileY0 / EXPLORE_CELL);
+  const cx1 = Math.ceil((tileX0 + tw) / EXPLORE_CELL);
+  const cy1 = Math.ceil((tileY0 + tw) / EXPLORE_CELL);
   for (let cy = cy0; cy < cy1; cy++) {
     for (let cx = cx0; cx < cx1; cx++) {
       if (bits.get(cx, cy)) continue;
+      // fora do continente, chunk explorado/reivindicado é conhecido:
+      // a névoa do mapa grande reflete a do mapa do jogo
+      const gx = cx * EXPLORE_CELL - WORLD_OX + EXPLORE_CELL / 2;
+      const gy = cy * EXPLORE_CELL - WORLD_OY + EXPLORE_CELL / 2;
+      const chunkKey = `${Math.floor((gx + WORLD_OX) / 320)},${Math.floor((gy + WORLD_OY) / 320)}`;
+      if (knownChunks.has(chunkKey)) continue;
       // névoa escura azul-noite sobre o não explorado
       cctx.fillStyle = (cx + cy) % 2 === 0 ? MAP_FOG_A : MAP_FOG_B;
       cctx.fillRect(
-        (cx * EXPLORE_CELL - tx * tw) * pxPerUnit,
-        (cy * EXPLORE_CELL - ty * tw) * pxPerUnit,
+        (cx * EXPLORE_CELL - tileX0) * pxPerUnit,
+        (cy * EXPLORE_CELL - tileY0) * pxPerUnit,
         cellPx + 0.7, cellPx + 0.7,
       );
     }
@@ -2772,8 +2905,10 @@ function JourneyMap(props: {
     const scale = Math.max(fit, Math.min(journeyMaxScale(size.w), c.scale));
     return {
       scale,
-      cx: Math.max(-WORLD_OX - 200, Math.min(WORLD_W - WORLD_OX + 200, c.cx)),
-      cy: Math.max(-WORLD_OY - 200, Math.min(WORLD_H - WORLD_OY + 200, c.cy)),
+      // centro livre: o mapa grande acompanha a expansão para fora do
+      // continente (teto só de sanidade numérica)
+      cx: Math.max(-8_000_000, Math.min(8_000_000, c.cx)),
+      cy: Math.max(-8_000_000, Math.min(8_000_000, c.cy)),
     };
   }, [size]);
 
@@ -2800,25 +2935,36 @@ function JourneyMap(props: {
       x0: cam.cx - size.w / 2 / scale, y0: cam.cy - size.h / 2 / scale,
       x1: cam.cx + size.w / 2 / scale, y1: cam.cy + size.h / 2 / scale,
     };
-    const worldBounds = { x0: -WORLD_OX, y0: -WORLD_OY, x1: WORLD_W - WORLD_OX, y1: WORLD_H - WORLD_OY };
+    // origem alinhada em chunk, longe o bastante para qualquer
+    // expansão real; tile fora do continente rasteriza o gerado
+    const worldBounds = {
+      x0: -WORLD_OX - 320 * 4096, y0: -WORLD_OY - 320 * 4096,
+      x1: WORLD_W - WORLD_OX + 320 * 4096, y1: WORLD_H - WORLD_OY + 320 * 4096,
+    };
     const tiles = visibleTiles(level, tw, viewWorld, worldBounds);
     const bits = new ExploredBitset(exploreCols(), exploreRows(), snap.explored ?? "");
-    const fogHash = bits.hash();
+    const knownChunks = new Set<string>([
+      ...Object.keys(snap.exploredChunks ?? {}),
+      ...Object.entries(snap.geo?.claims ?? {})
+        .filter(([, claim]) => claim.owner === "coroa")
+        .map(([key]) => key),
+    ]);
+    const fogHash = `${bits.hash()}|${knownChunks.size}`;
     let queued = false;
     for (const t of tiles) {
       const tileId = `${WORLD.seedText}|${WORLD.sizeId}|${snap.season}|${t.id}`;
       if (!journeyTiles.has(tileId)) {
         queued = true;
         const { tx, ty } = t;
-        journeyTiles.request(tileId, Math.hypot(tx * tw - cam.cx, ty * tw - cam.cy),
-          () => buildJourneyTile(level, tx, ty, snap.season));
+        journeyTiles.request(tileId, Math.hypot(worldBounds.x0 + tx * tw - cam.cx, worldBounds.y0 + ty * tw - cam.cy),
+          () => buildJourneyTile(level, tx, ty, snap.season, worldBounds.x0, worldBounds.y0));
       }
       const fogId = `${WORLD.sizeId}|${fogHash}|${t.id}`;
       if (!journeyFogTiles.has(fogId)) {
         queued = true;
         const { tx, ty } = t;
-        journeyFogTiles.request(fogId, Math.hypot(tx * tw - cam.cx, ty * tw - cam.cy),
-          () => buildJourneyFogTile(level, tx, ty, bits));
+        journeyFogTiles.request(fogId, Math.hypot(worldBounds.x0 + tx * tw - cam.cx, worldBounds.y0 + ty * tw - cam.cy),
+          () => buildJourneyFogTile(level, tx, ty, bits, knownChunks, worldBounds.x0, worldBounds.y0));
       }
     }
     if (queued) {
@@ -2831,17 +2977,32 @@ function JourneyMap(props: {
     ctx.imageSmoothingEnabled = scale < 0.5;
     for (const t of tiles) {
       const tile = journeyTiles.get(`${WORLD.seedText}|${WORLD.sizeId}|${snap.season}|${t.id}`);
-      const x = px(t.tx * tw - WORLD_OX), y = py(t.ty * tw - WORLD_OY);
+      const x = px(worldBounds.x0 + t.tx * tw), y = py(worldBounds.y0 + t.ty * tw);
       const drawn = tw * scale;
       if (tile) ctx.drawImage(tile, x, y, drawn + 0.7, drawn + 0.7);
     }
     // névoa escura em tiles sobre o não explorado
     for (const t of tiles) {
       const fog = journeyFogTiles.get(`${WORLD.sizeId}|${fogHash}|${t.id}`);
-      const x = px(t.tx * tw - WORLD_OX), y = py(t.ty * tw - WORLD_OY);
+      const x = px(worldBounds.x0 + t.tx * tw), y = py(worldBounds.y0 + t.ty * tw);
       const drawn = tw * scale;
       if (fog) ctx.drawImage(fog, x, y, drawn + 0.7, drawn + 0.7);
       else { ctx.fillStyle = MAP_FOG_A; ctx.fillRect(x, y, drawn + 0.7, drawn + 0.7); }
+    }
+    // território por chunk (reflexo do mapa principal): véu + fronteira
+    for (const cell of territoryPaint(snap.geo, "coroa", viewWorld)) {
+      ctx.fillStyle = cell.color;
+      ctx.globalAlpha = cell.isPlayer ? 0.16 : 0.2;
+      ctx.fillRect(px(cell.x), py(cell.y), cell.w * scale, cell.h * scale);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = cell.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      if (cell.border.n) { ctx.moveTo(px(cell.x), py(cell.y)); ctx.lineTo(px(cell.x + cell.w), py(cell.y)); }
+      if (cell.border.s) { ctx.moveTo(px(cell.x), py(cell.y + cell.h)); ctx.lineTo(px(cell.x + cell.w), py(cell.y + cell.h)); }
+      if (cell.border.w) { ctx.moveTo(px(cell.x), py(cell.y)); ctx.lineTo(px(cell.x), py(cell.y + cell.h)); }
+      if (cell.border.e) { ctx.moveTo(px(cell.x + cell.w), py(cell.y)); ctx.lineTo(px(cell.x + cell.w), py(cell.y + cell.h)); }
+      ctx.stroke();
     }
     // fronteira do conhecido em tracejado dourado: segmentos
     // pré-calculados, só os da tela
@@ -2949,6 +3110,19 @@ function JourneyMap(props: {
         ctx.strokeStyle = MAP_OUTLINE; ctx.lineWidth = 1.2; ctx.stroke();
         label(wp.x, wp.y, wp.name, MAP_TEXT);
       }
+      // assentamentos gerados já descobertos fora do continente
+      for (const [key, entry] of Object.entries(snap.exploredChunks ?? {})) {
+        if (!entry?.settlement) continue;
+        const [ccx, ccy] = key.split(",").map(Number);
+        if (ccx === undefined || ccy === undefined) continue;
+        const x = (ccx + 0.5) * 320 - WORLD_OX;
+        const y = (ccy + 0.5) * 320 - WORLD_OY;
+        ctx.fillStyle = MAP_TEXT;
+        ctx.fillRect(px(x) - 4, py(y) - 4, 8, 8);
+        ctx.strokeStyle = MAP_OUTLINE; ctx.lineWidth = 1.2;
+        ctx.strokeRect(px(x) - 4, py(y) - 4, 8, 8);
+        label(x, y, entry.settlement.split(":").slice(1).join(":"), MAP_TEXT);
+      }
       // capital
       ctx.fillStyle = MAP_GOLD_BRIGHT;
       ctx.beginPath(); ctx.arc(px(CAPITAL.x), py(CAPITAL.y), 6, 0, Math.PI * 2); ctx.fill();
@@ -2956,7 +3130,7 @@ function JourneyMap(props: {
       label(CAPITAL.x, CAPITAL.y, snap.kingdomName, MAP_GOLD_BRIGHT);
       // recursos só do explorado: rocha/veio/mata como quadradinhos
       if (showResources) {
-        for (const node of resourceNodes()) {
+        for (const node of engineFase2.worldResourceNodes(snap)) {
           if (!exploredAt(snap, node.x, node.y)) continue;
           if (node.caveId && !(snap.cavesFound ?? []).includes(node.caveId)) continue;
           const gone = nodeDepleted(snap, node);
@@ -3032,15 +3206,21 @@ function JourneyMap(props: {
 
   return (
     <div className="fixed inset-0 z-[55] flex flex-col bg-[#10131f] pt-safe pb-safe" role="dialog" aria-label="Mapa do mundo">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
+      {/* título + X fixos na primeira linha; ferramentas quebram embaixo,
+          nunca empurram o X para fora da tela no celular */}
+      <div className="flex items-center gap-x-2 py-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
         <MapIcon className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
-        <div className="min-w-[150px] flex-1 leading-tight">
+        <div className="min-w-0 flex-1 leading-tight">
           <p className="font-block break-words text-[14px] leading-tight text-[#f6ead0]">Mapa do mundo</p>
-          <p className="text-[11.5px] font-semibold text-[#a8b0cc]">
+          <p className="break-words text-[11.5px] font-semibold text-[#a8b0cc]">
             {share}% explorado · estradas, caravanas e expedições abrem o escuro
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5 max-sm:w-full max-sm:justify-between" role="toolbar" aria-label="Ferramentas do mapa">
+        <button type="button" className="journey-tool shrink-0" aria-label="Fechar o mapa (Esc)" title="Fechar" onClick={props.onClose}>
+          <X className="h-5 w-5" aria-hidden />
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]" role="toolbar" aria-label="Ferramentas do mapa">
           <button type="button" className="journey-tool" aria-pressed={showGrid}
             aria-label={showGrid ? "Esconder a grade de coordenadas" : "Mostrar a grade de coordenadas"}
             title="Grade" onClick={() => setShowGrid(!showGrid)}>
@@ -3078,13 +3258,9 @@ function JourneyMap(props: {
           <button type="button" className="journey-tool" aria-label="Afastar o mapa" title="Afastar" onClick={() => zoomBy(1 / 1.45)}>
             <ZoomOut className="h-5 w-5" aria-hidden />
           </button>
-          <button type="button" className="journey-tool" aria-label="Fechar o mapa (Esc)" title="Fechar" onClick={props.onClose}>
-            <X className="h-5 w-5" aria-hidden />
-          </button>
-        </div>
       </div>
       {listOpen && (
-        <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto px-3 pb-2 scroll-thin" aria-label="Seus marcos">
+        <div className="scroll-thin flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]" aria-label="Seus marcos">
           {(snap.waypoints ?? []).length === 0 && (
             <p className="text-[12.5px] font-semibold text-[#a8b0cc]">
               Nenhum marco ainda. Toque na bandeira e depois num lugar explorado.
@@ -3108,7 +3284,7 @@ function JourneyMap(props: {
           ))}
         </div>
       )}
-      <div ref={wrapRef} className="journey-frame relative mx-2 min-h-0 flex-1 overflow-hidden rounded-lg">
+      <div ref={wrapRef} className="journey-frame relative mb-2 ml-[max(0.5rem,env(safe-area-inset-left))] mr-[max(0.5rem,env(safe-area-inset-right))] min-h-0 flex-1 overflow-hidden rounded-lg">
         <canvas
           ref={canvasRef}
           className="absolute inset-0 h-full w-full touch-none"
@@ -3370,11 +3546,11 @@ function StockPanel(props: {
     .filter((cat) => cat.rows.length > 0);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
-          <Package className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Despensa da coroa
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+        <h3 className="font-display flex min-w-0 items-center gap-1.5 break-words text-sm font-black">
+          <Package className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden /> Despensa da coroa
         </h3>
-        <span className="flex items-center gap-1 text-[12px] font-bold text-[#8a4a3a]" aria-label={`Amizade do povo: ${friendshipHearts(snap)} de 10 corações`}>
+        <span className="flex shrink-0 items-center gap-1 text-[12px] font-bold text-[#8a4a3a]" aria-label={`Amizade do povo: ${friendshipHearts(snap)} de 10 corações`}>
           <Heart className="h-4 w-4 fill-[#e06a8a] text-[#e06a8a]" aria-hidden /> {friendshipHearts(snap)}/10
         </span>
         <button type="button" aria-label="Fechar o estoque" onClick={props.onClose}
@@ -4253,6 +4429,7 @@ function GameScreen(props: GameScreenProps) {
     setMapMenuOpen(false);
     setResourcesOpen(false);
     setSpeedMenuOpen(false);
+    setForecastOpen(false);
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* o gesto segue sem captura */ }
     const pt = canvasPoint(e);
     pointersRef.current.set(e.pointerId, pt);
@@ -4767,34 +4944,17 @@ function GameScreen(props: GameScreenProps) {
       onOpenBuildMenu={() => { closeFloating("build"); setBuildMenuOpen(true); }} />
   );
   const tabNav = (
-    <nav className="tab-nav gov-tabs scroll-thin flex shrink-0 gap-1 overflow-x-auto p-2 pb-1.5" aria-label="Seções do governo">
-      {tabs.map((t) => (
-        <button
-          key={t.id} type="button" aria-pressed={props.tab === t.id}
-          onClick={() => { props.setTab(t.id); props.setSelected(null); }}
-          className="btn-ghost flex min-h-11 shrink-0 items-center gap-1.5 px-3 py-2.5 text-[12.5px] font-bold"
-        >
-          <t.icon className="h-4 w-4" aria-hidden /> {t.label}
-          {t.id === "decretos" && snap.decreePoints > 0 && (
-            <span className="rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-[var(--on-accent)]">{snap.decreePoints}</span>
-          )}
-          {t.id === "cronica" && snap.report && (
-            <span className="h-2 w-2 rounded-full bg-[var(--accent-bright)]" aria-label="Relatório novo" />
-          )}
-        </button>
-      ))}
-      <button type="button" aria-label="Fechar painel de governo" onClick={() => props.setPanelOpen(false)}
-        className="btn-ghost ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-full">
-        <X className="h-5 w-5" aria-hidden />
-      </button>
-    </nav>
+    <GovTabNav tabs={tabs} tab={props.tab} panelOpen={props.panelOpen}
+      decreePoints={snap.decreePoints} hasReport={Boolean(snap.report)}
+      onPick={(id) => { props.setTab(id); props.setSelected(null); }}
+      onClose={() => props.setPanelOpen(false)} />
   );
 
   return (
     <div className="relative flex h-dvh flex-col bg-[var(--bg)]">
       {/* barra superior enxuta: calendário, essencial e o sino.
           Todo o resto mora no botão de detalhes — o mapa respira. */}
-      <header className={`panel-leather relative z-30 px-2 pb-1.5 pt-safe md:px-4 md:pb-2.5 xl:px-5 ${photo ? "hidden" : ""}`}>
+      <header className={`panel-leather relative z-30 pb-1.5 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-safe md:px-4 md:pb-2.5 xl:px-5 ${photo ? "hidden" : ""}`}>
         <div className="flex items-center gap-1.5 md:gap-3">
           <span className="font-block hidden shrink-0 text-[13px] font-bold tracking-[0.08em] text-[var(--accent-bright)] [text-shadow:0_2px_0_rgba(94,62,24,0.9)] lg:block" aria-hidden="true">
             MALORIA
@@ -4841,7 +5001,7 @@ function GameScreen(props: GameScreenProps) {
                   title={speed === 0 ? "Retomar (espaço)" : "Pausar (espaço)"}
                   aria-pressed={speed === 0}
                   onClick={() => { if (speed === 0) props.resumeSpeed(); else props.setSpeed(0); setSpeedMenuOpen(false); }}
-                  className={`speed-btn btn-iron-round grid h-10 min-w-10 place-items-center rounded-full px-1.5 md:h-11 md:min-w-11 ${speed === 0 ? "speed-btn-active" : ""}`}>
+                  className={`speed-btn btn-iron-round grid h-11 min-w-11 place-items-center rounded-full px-1.5 ${speed === 0 ? "speed-btn-active" : ""}`}>
                   {speed === 0 ? <Play className="h-4 w-4" aria-hidden /> : <Pause className="h-4 w-4" aria-hidden />}
                 </button>
                 <button ref={speedAnchorRef} type="button" aria-haspopup="true" aria-expanded={speedMenuOpen}
@@ -4851,7 +5011,7 @@ function GameScreen(props: GameScreenProps) {
                     if (speedMenuOpen) setSpeedMenuOpen(false);
                     else { closeFloating("speed"); setSpeedMenuOpen(true); }
                   }}
-                  className={`speed-btn btn-speed-plate flex h-10 min-w-12 items-center justify-center gap-0.5 px-1.5 text-[12.5px] font-black md:h-11 md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
+                  className={`speed-btn btn-speed-plate flex h-11 min-w-12 items-center justify-center gap-0.5 px-1.5 text-[12.5px] font-black md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
                   {speed === 0 ? "Pausa" : `${speed}x`}
                   <ChevronDown className={`h-3.5 w-3.5 transition-transform ${speedMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
@@ -4860,7 +5020,7 @@ function GameScreen(props: GameScreenProps) {
             <button type="button" onClick={openInbox}
               aria-label={`Central de cartas: ${props.unreadCount} não lida${props.unreadCount === 1 ? "" : "s"}${(snap.requests ?? []).length ? `, ${(snap.requests ?? []).length} pedido${(snap.requests ?? []).length > 1 ? "s" : ""} do povo` : ""} (tecla N)`}
               title="Central de cartas (tecla N)"
-              className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
+              className="btn-ghost relative grid h-11 w-11 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
               <Bell className={`h-4.5 w-4.5 ${props.unreadCount > 0 ? "bell-wiggle text-[var(--accent-bright)]" : ""}`} aria-hidden />
               {props.unreadCount > 0 && (
                 <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#c0392b] px-1 text-[10.5px] font-black text-white ring-2 ring-[#2b2118]">
@@ -4874,7 +5034,7 @@ function GameScreen(props: GameScreenProps) {
                 void saveWithThumb().then((ok) =>
                   props.pushToasts([ok ? "Progresso salvo." : "Save não confirmado; a cópia de emergência deste aparelho guarda o progresso."]));
               }}
-              className="btn-ghost relative hidden h-10 w-10 shrink-0 place-items-center rounded-full min-[420px]:grid md:h-11 md:w-11">
+              className="btn-ghost relative hidden h-11 w-11 shrink-0 place-items-center rounded-full min-[420px]:grid md:h-11 md:w-11">
               <Save key={`${props.saveNote}|${props.feedbackPulse}`}
                 className={`h-4.5 w-4.5 ${props.saveNote.startsWith("Salvando") ? "save-saving" : props.saveNote ? "save-done" : ""}`}
                 aria-hidden />
@@ -4886,7 +5046,7 @@ function GameScreen(props: GameScreenProps) {
                 if (props.panelOpen) props.setPanelOpen(false);
                 else { closeFloating("panel"); props.setPanelOpen(true); }
               }}
-              className="btn-ghost hidden h-10 w-10 shrink-0 place-items-center rounded-full md:grid md:h-11 md:w-11">
+              className="btn-ghost hidden h-11 w-11 shrink-0 place-items-center rounded-full md:grid md:h-11 md:w-11">
               {props.panelOpen
                 ? <PanelRightClose className="h-4.5 w-4.5" aria-hidden />
                 : <PanelRightOpen className="h-4.5 w-4.5" aria-hidden />}
@@ -4894,7 +5054,7 @@ function GameScreen(props: GameScreenProps) {
             <button type="button" aria-label="Voltar à tela inicial (salva antes)"
               title="Voltar à tela inicial (salva antes)"
               onClick={exitWithThumb}
-              className="btn-ghost grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
+              className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
               <Home className="h-4.5 w-4.5" aria-hidden />
             </button>
           </div>
@@ -4920,8 +5080,8 @@ function GameScreen(props: GameScreenProps) {
         <AnchoredPopover anchorRef={speedAnchorRef} width={320}
           label="Escolher a velocidade do tempo"
           onClose={() => setSpeedMenuOpen(false)}
-          className="speed-popover scroll-thin overflow-y-auto p-3">
-                    <div className="mb-2 flex items-center justify-between gap-2">
+          className="speed-popover p-3">
+                    <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
                       <h3 className="flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
                         <Gauge className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Ritmo do reino
                       </h3>
@@ -4930,6 +5090,7 @@ function GameScreen(props: GameScreenProps) {
                         <X className="h-5 w-5" aria-hidden />
                       </button>
                     </div>
+                    <div className="scroll-thin min-h-0 overflow-y-auto">
                     <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Velocidades do tempo">
                       {SPEED_OPTIONS.map((opt) => (
                         <button key={opt.value} type="button" aria-label={opt.aria} title={opt.title}
@@ -4946,13 +5107,14 @@ function GameScreen(props: GameScreenProps) {
                     <p className="mt-2 px-0.5 text-[11.5px] font-medium leading-snug text-[var(--dim)]">
                       12x e 30x atravessam a espera: o reino avança de verdade, dia após dia.
                     </p>
+                    </div>
                           </AnchoredPopover>
       )}
       {forecastOpen && (
         <AnchoredPopover anchorRef={forecastAnchorRef} width={340}
           label="Previsão de 3 dias e nível do rio"
           onClose={() => setForecastOpen(false)}
-          className="scroll-thin overflow-y-auto p-3">
+          className="p-3">
           <ForecastDetail snap={snap} onClose={() => setForecastOpen(false)} />
         </AnchoredPopover>
       )}
@@ -4960,7 +5122,7 @@ function GameScreen(props: GameScreenProps) {
         <AnchoredPopover anchorRef={resourcesAnchorRef} width={460}
           label="Estoque do reino por categorias"
           onClose={() => setResourcesOpen(false)}
-          className="flex flex-col overflow-hidden p-3">
+          className="p-3">
           <StockPanel
           snap={snap}
           saveNote={props.saveNote}
@@ -4975,8 +5137,8 @@ function GameScreen(props: GameScreenProps) {
         <AnchoredPopover anchorRef={mapAnchorRef} width={288}
           label="Menu do mapa"
           onClose={() => setMapMenuOpen(false)}
-          className="scroll-thin overflow-y-auto p-3">
-                  <div className="mb-2 flex items-center justify-between">
+          className="p-3">
+                  <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
                       <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
                         <Compass className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Mapa
                       </h3>
@@ -4985,6 +5147,7 @@ function GameScreen(props: GameScreenProps) {
                         <X className="h-5 w-5" aria-hidden />
                       </button>
                     </div>
+                    <div className="scroll-thin min-h-0 overflow-y-auto">
                     <div className="flex items-center gap-1.5" role="group" aria-label="Zoom do mapa">
                       <button type="button" aria-label="Afastar mapa" disabled={zoomPct <= minZoomPct + 1} onClick={() => zoomStep(1 / 1.4)}
                         className="btn-ghost flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
@@ -5079,6 +5242,7 @@ function GameScreen(props: GameScreenProps) {
                       Zoom é de construção; o mundo inteiro mora no mapa (toque no minimapa ou tecla J).
                       Pinça aproxima · G gira a grade · N abre o sino.
                     </p>
+                    </div>
                           </AnchoredPopover>
       )}
 
@@ -5132,7 +5296,7 @@ function GameScreen(props: GameScreenProps) {
                       ? `${phase.name} no reino. Tocar para avançar até o amanhecer`
                       : `${phase.name} no reino. O dia completo leva 10 minutos reais no 1x`}
                     title={isNightPhase ? `${phase.name} · tocar para amanhecer` : `${phase.name} · dia de 10 minutos no 1x`}
-                    className="grid h-11 w-10 place-items-center rounded-[7px]"
+                    className="grid h-11 w-11 place-items-center rounded-[7px]"
                   >
                     <PhaseIcon
                       className={`h-5.5 w-5.5 ${phase.icon === "moon" ? "text-[#cfdaf2]" : phase.icon === "sun" ? "text-[#f7c948]" : "text-[#f0a35e]"}`}
@@ -5145,7 +5309,7 @@ function GameScreen(props: GameScreenProps) {
                     onClick={() => showEmblemNote(`${seasonName} · dia ${snap.day + 1}/${SEASON_DAYS} · faltam ${SEASON_DAYS - snap.day}d p/ ${(SEASONS[(snap.season + 1) % 4] ?? "").toLowerCase()}`)}
                     aria-label={`Estação atual: ${seasonName.toLowerCase()}, dia ${snap.day + 1} de ${SEASON_DAYS}. Tocar para detalhes da estação`}
                     title={seasonName}
-                    className="grid h-11 w-10 place-items-center rounded-[7px]"
+                    className="grid h-11 w-11 place-items-center rounded-[7px]"
                   >
                     <SeasonEmblemIcon
                       className="h-4.5 w-4.5"
@@ -5407,24 +5571,24 @@ function GameScreen(props: GameScreenProps) {
             </>
           )}
           {photo && (
-            <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-2 px-3 pb-safe pt-2">
+            <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-2 pb-safe pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-2">
               <div className="mb-3 flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-center gap-2 rounded-2xl border border-[rgba(199,154,63,0.5)] bg-[#2e2114]/70 p-2 backdrop-blur-md">
                 {photoNote && (
                   <span className="w-full text-center text-[12px] font-bold text-[#ffe9b8]" role="status">{photoNote}</span>
                 )}
                 <button type="button" onClick={capturePhoto}
-                  className="btn-royal flex items-center gap-2 rounded-xl px-4 py-2.5 font-bold"
+                  className="btn-royal flex min-h-11 items-center gap-2 rounded-xl px-4 py-2.5 font-bold"
                   aria-label="Capturar foto do reino em PNG">
                   <Camera className="h-5 w-5" aria-hidden /> Capturar PNG
                 </button>
                 <button type="button" aria-pressed={photoLabels} onClick={() => setPhotoLabels((v) => !v)}
-                  className="btn-ghost flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold"
+                  className="btn-ghost flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold"
                   aria-label={photoLabels ? "Esconder nomes dos lugares" : "Mostrar nomes dos lugares"}>
                   {photoLabels ? <Eye className="h-4.5 w-4.5" aria-hidden /> : <EyeOff className="h-4.5 w-4.5" aria-hidden />}
                   Nomes
                 </button>
                 <button type="button" onClick={() => setPhoto(false)}
-                  className="btn-ghost flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold"
+                  className="btn-ghost flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold"
                   aria-label="Sair do modo foto (Esc)">
                   <X className="h-4.5 w-4.5" aria-hidden /> Sair da foto
                 </button>
@@ -5456,15 +5620,21 @@ function GameScreen(props: GameScreenProps) {
         )}
       </div>
 
-      {/* gaveta de governo (celular): folha sobre o mapa, acima da doca */}
+      {/* gaveta de governo (celular): folha sobre o mapa, acima da doca.
+          Toque fora (no mapa visível) fecha; a doca continua tocável
+          embaixo — nunca coberta sem saída. X fixo na barra de abas. */}
       {props.panelOpen && !photo && (
-        <section className="gov-drawer panel-leather modal-in absolute inset-x-2 bottom-[calc(62px+env(safe-area-inset-bottom))] z-50 flex max-h-[min(64dvh,calc(100dvh-176px))] flex-col md:hidden" aria-label="Painel de governo">
-          {tabNav}
-          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-1">{panel}</div>
-        </section>
+        <>
+          <button type="button" aria-label="Fechar painel de governo" onClick={() => props.setPanelOpen(false)}
+            className="absolute inset-x-0 top-0 bottom-[calc(62px+env(safe-area-inset-bottom))] z-40 cursor-default md:hidden" />
+          <section className="gov-drawer panel-leather modal-in absolute bottom-[calc(62px+env(safe-area-inset-bottom))] left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] z-50 flex max-h-[min(60dvh,calc(100dvh-176px))] flex-col md:hidden" aria-label="Painel de governo">
+            {tabNav}
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-1">{panel}</div>
+          </section>
+        </>
       )}
       {/* doca enxuta do celular: cinco destinos, o resto vive na gaveta */}
-      <nav className={`dock-nav panel-leather z-20 flex pb-safe md:hidden ${photo ? "hidden" : ""}`} aria-label="Atalhos do governo">
+      <nav className={`dock-nav panel-leather z-20 flex pb-safe pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:hidden ${photo ? "hidden" : ""}`} aria-label="Atalhos do governo">
         {([
           ["reino", "Reino", Crown],
           ["terra", "Terra", Beef],
@@ -5529,7 +5699,10 @@ function GameScreen(props: GameScreenProps) {
           onClose={() => setCaveOpenId(null)} />
       )}
       {(() => {
-        const autoSummary = !photo && !snap.pendingEvent && !caveOpenId
+        const menuAberto = props.panelOpen || buildMenuOpen || mapMenuOpen
+          || speedMenuOpen || forecastOpen || resourcesOpen || journeyOpen
+          || Boolean(props.selected) || Boolean(fishing) || Boolean(pendingDraw);
+        const autoSummary = !photo && !snap.pendingEvent && !caveOpenId && !menuAberto
           ? seasonSummaryUI(snap) : null;
         const summary = seasonCardManual ? seasonSummaryUI(snap, true) : autoSummary;
         const show = summary !== null && (seasonCardManual
@@ -5600,17 +5773,18 @@ function BuildMenu(props: {
       || requiredTier(a) - requiredTier(b));
   return (
     <section
-      className="floating-popover glass-panel modal-in absolute inset-x-2 bottom-2 z-40 max-h-[min(76%,calc(100dvh-190px))] overflow-y-auto p-3 scroll-thin md:inset-x-auto md:left-2 md:max-h-[74%] md:w-[500px] xl:w-[560px]"
+      className="floating-popover glass-panel modal-in absolute bottom-2 left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] z-40 flex max-h-[min(76%,calc(100dvh-190px))] flex-col overflow-hidden p-3 md:inset-x-auto md:left-2 md:max-h-[74%] md:w-[500px] xl:w-[560px]"
       aria-label="Menu de construção"
     >
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="font-display flex items-center gap-2 font-bold">
-          <Hammer className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden /> Construir onde quiser
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+        <h3 className="font-display flex min-w-0 items-center gap-2 break-words font-bold">
+          <Hammer className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden /> Construir onde quiser
         </h3>
         <button type="button" aria-label="Fechar menu de construção" onClick={props.onClose} className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-lg">
           <X className="h-5 w-5" aria-hidden />
         </button>
       </div>
+      <div className="scroll-thin min-h-0 overflow-y-auto">
       <p className="mb-2 text-[12.5px] text-[var(--dim)]">
         Madeira {fmt(snap.wood)} · pedra {fmt(snap.stone)} · ferro {fmt(snap.iron)} · ouro {fmt(snap.gold)} ·
         construtores {snap.jobs.construtores}. Escolha e toque no mapa onde a obra sobe.
@@ -5730,6 +5904,7 @@ function BuildMenu(props: {
         F plantar mata · X demolir · L camadas do mapa · espaço pausa · 1–5 velocidade · Ctrl+S salva · clique direito cancela a ferramenta.
         O começo da estrada encaixa na Casa Central e em estradas existentes.
       </p>
+      </div>
     </section>
   );
 }
@@ -5875,16 +6050,17 @@ function ForecastDetail(props: { snap: GameState; onClose: () => void }) {
   const days = forecastUI(snap);
   const river = riverUI(snap);
   return (
-    <div>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
-          <CloudSun className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Previsão de 3 dias
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+        <h3 className="flex min-w-0 items-center gap-1.5 break-words px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
+          <CloudSun className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden /> Previsão de 3 dias
         </h3>
         <button type="button" aria-label="Fechar a previsão" onClick={props.onClose}
           className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
           <X className="h-5 w-5" aria-hidden />
         </button>
       </div>
+      <div className="scroll-thin min-h-0 overflow-y-auto">
       <div className="grid grid-cols-3 gap-1.5" role="list" aria-label="Céu dos próximos três dias">
         {days.map((d) => (
           <div key={d.when} role="listitem" className="rounded-2xl bg-black/25 px-2 py-2.5 text-center">
@@ -5913,6 +6089,7 @@ function ForecastDetail(props: { snap: GameState; onClose: () => void }) {
             Aviso discreto da coroa: sem popup, só esta previsão e uma carta no sino se a cheia apertar.
           </p>
         )}
+      </div>
       </div>
     </div>
   );
@@ -5971,10 +6148,14 @@ function CaveInterior(props: {
   };
   const batPath = "M2 10 Q7 2 12 8 Q15 4 18 8 Q23 2 28 10 Q22 9 19 13 Q15 10 11 13 Q8 9 2 10 Z";
   return (
-    <div className="fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={`Interior de ${cave.name}`}>
+    <div className="modal-safe fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={`Interior de ${cave.name}`}>
       <button type="button" aria-label="Sair da caverna" onClick={props.onClose}
         className="absolute inset-0 cursor-default bg-[#1c120a]/70 backdrop-blur-[2px]" />
-      <section className="cave-panel panel-leather modal-in relative flex max-h-[calc(100dvh-1rem)] w-[min(560px,calc(100vw-1rem))] flex-col overflow-hidden">
+      <section className="cave-panel panel-leather modal-in relative flex max-h-full w-full max-w-[560px] flex-col overflow-hidden">
+        <button type="button" aria-label="Sair da caverna" onClick={props.onClose}
+          className="btn-ghost absolute right-3 top-3 z-10 grid h-11 w-11 shrink-0 place-items-center rounded-full">
+          <X className="h-5 w-5" aria-hidden />
+        </button>
         <div className="cave-scene" aria-hidden>
           <span className="cave-stalactite" style={{ left: "6%", height: 54 }} />
           <span className="cave-stalactite" style={{ left: "22%", height: 34 }} />
@@ -6001,19 +6182,13 @@ function CaveInterior(props: {
           <span className="cave-floor" />
         </div>
         <div className="scroll-thin min-h-0 overflow-y-auto p-4">
-          <div className="flex items-start gap-2">
-            <div className="min-w-0 flex-1">
-              <h3 className="font-display flex items-center gap-2 text-lg font-black leading-tight">
-                <Mountain className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden /> {cave.name}
-              </h3>
-              <p className="mt-0.5 text-[12.5px] leading-snug text-[var(--dim)]">
-                {cave.note ?? "Ar frio, eco fundo e o brilho das pedras na parede. A tocha manda até onde a coroa enxerga."}
-              </p>
-            </div>
-            <button type="button" aria-label="Sair da caverna" onClick={props.onClose}
-              className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
-              <X className="h-5 w-5" aria-hidden />
-            </button>
+          <div className="min-w-0 pr-12">
+            <h3 className="font-display flex items-center gap-2 break-words text-lg font-black leading-tight">
+              <Mountain className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden /> {cave.name}
+            </h3>
+            <p className="mt-0.5 text-[12.5px] leading-snug text-[var(--dim)]">
+              {cave.note ?? "Ar frio, eco fundo e o brilho das pedras na parede. A tocha manda até onde a coroa enxerga."}
+            </p>
           </div>
           {(cave.cooldownDaysLeft > 0 || cave.extracted > 0) && (
             <p className="mt-2 rounded-xl bg-black/25 px-3 py-2 text-[12.5px] font-semibold leading-snug" role="status">
@@ -6078,25 +6253,37 @@ function SeasonSummaryCard(props: {
 }) {
   const [dontShow, setDontShow] = useState(false);
   const SeasonIcon = SEASON_ICONS[props.snap.season] ?? Flower2;
+  useEffect(() => {
+    // Esc fecha só o cartão (respeitando "não mostrar de novo"), sem
+    // vazar para o atalho do GameScreen fechar o que está atrás
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      props.onDismiss(dontShow);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [props, dontShow]);
   return (
-    <div className="fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-label={props.summary.title}>
+    <div className="modal-safe fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-label={props.summary.title}>
       <button type="button" aria-label="Fechar o resumo da estação" onClick={() => props.onDismiss(dontShow)}
         className="absolute inset-0 cursor-default bg-black/45" />
-      <section className="season-card panel-leather modal-in relative max-h-[calc(100dvh-1rem)] w-[min(520px,calc(100vw-1rem))] overflow-y-auto p-4 scroll-thin">
-        <div className="flex items-start gap-3">
+      <section className="season-card panel-leather modal-in relative flex max-h-full w-full max-w-[520px] flex-col overflow-hidden">
+        <button type="button" aria-label="Fechar o resumo da estação" onClick={() => props.onDismiss(dontShow)}
+          className="btn-ghost absolute right-3 top-3 z-10 grid h-11 w-11 shrink-0 place-items-center rounded-full">
+          <X className="h-5 w-5" aria-hidden />
+        </button>
+        <div className="scroll-thin min-h-0 overflow-y-auto p-4">
+        <div className="flex items-start gap-3 pr-12">
           <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-black/30">
             <SeasonIcon className="h-6 w-6" style={{ color: SEASON_ICON_COLORS[props.snap.season] ?? "#e8c476" }} aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="font-display text-lg font-black leading-tight">{props.summary.title}</h3>
+            <h3 className="font-display break-words text-lg font-black leading-tight">{props.summary.title}</h3>
             {props.summary.subtitle && (
-              <p className="text-[12.5px] font-semibold text-[var(--parchment-dim)]">{props.summary.subtitle}</p>
+              <p className="break-words text-[12.5px] font-semibold text-[var(--parchment-dim)]">{props.summary.subtitle}</p>
             )}
           </div>
-          <button type="button" aria-label="Fechar o resumo da estação" onClick={() => props.onDismiss(dontShow)}
-            className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
-            <X className="h-5 w-5" aria-hidden />
-          </button>
         </div>
         <ul className="mt-3 space-y-1.5">
           {props.summary.lines.map((line, i) => (
@@ -6113,6 +6300,7 @@ function SeasonSummaryCard(props: {
           className="btn-royal rounded-xl mt-2.5 flex min-h-11 w-full items-center justify-center gap-2 px-4 py-3 text-[14px]">
           <Check className="h-5 w-5" aria-hidden /> Continuar governando
         </button>
+        </div>
       </section>
     </div>
   );
@@ -6332,15 +6520,17 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
 
   return (
     <section
-      className="floating-popover panel-leather absolute inset-x-2 bottom-2 z-40 max-h-[min(60%,calc(100dvh-220px))] overflow-y-auto p-3 scroll-thin [&_h3]:pr-12 md:inset-x-auto md:left-3 md:max-h-[70%] md:w-[430px]"
+      className="floating-popover panel-leather absolute bottom-2 left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] z-40 flex max-h-[min(60%,calc(100dvh-220px))] flex-col overflow-hidden [&_h3]:pr-12 md:inset-x-auto md:left-3 md:max-h-[70%] md:w-[430px]"
       aria-label="Detalhes da seleção"
     >
+      {/* X irmão da área rolável: nunca rola para fora com o conteúdo */}
       <button
         type="button" aria-label="Fechar detalhes" onClick={() => setSelected(null)}
         className="btn-ghost absolute right-2 top-2 z-10 grid h-11 w-11 place-items-center rounded-lg"
       >
         <X className="h-5 w-5" aria-hidden />
       </button>
+      <div className="scroll-thin min-h-0 overflow-y-auto p-3">
 
       {selected?.startsWith("npc:") && (
         <div>
@@ -7039,6 +7229,7 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
           {nextStep}
         </span>
       </button>
+      </div>
     </section>
   );
 }
@@ -8954,8 +9145,10 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
 function ModalShell(props: { children: React.ReactNode; label: string }) {
   return (
     <div className="modal-safe fixed inset-0 z-[60] flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center" role="dialog" aria-modal="true" aria-label={props.label}>
-      <div className="modal-in panel-parchment max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto p-4 scroll-thin sm:p-5">
-        {props.children}
+      <div className="modal-in panel-parchment flex max-h-full w-full max-w-lg flex-col overflow-hidden">
+        <div className="scroll-thin min-h-0 overflow-y-auto p-4 sm:p-5">
+          {props.children}
+        </div>
       </div>
     </div>
   );
@@ -9024,7 +9217,7 @@ function EventModal(props: GameScreenProps & { snap: GameState }) {
           <button
             key={i} type="button"
             onClick={() => choose(i)}
-            className="btn-ghost w-full p-3 text-left"
+            className="btn-ghost min-h-11 w-full rounded-xl p-3 text-left"
             aria-label={choice.label}
           >
             <span className="font-display font-bold">{choice.label}</span>

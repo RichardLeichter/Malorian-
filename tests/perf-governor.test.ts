@@ -156,10 +156,10 @@ describe("contratos de custo", () => {
     // overlay orçamentado + stale, nunca rebake total num quadro
     expect(renderSource).toContain("bakeOverlayChunk");
     expect(renderSource).toContain("Orçamento de rebake");
-    // Pixi: orçamento de bake/upload e reuso
-    expect(pixiSource).toContain("bakeBudgetMs");
+    // Pixi: orçamento GLOBAL de bake/upload (FrameBakeBudget) e reuso
+    expect(pixiSource).toContain("bakeBudget()");
+    expect(pixiSource).toContain("claimUpload");
     expect(pixiSource).toContain("bakeReuseStep");
-    expect(pixiSource).toContain("chunkUploads < 3");
     // correnteza com culling por segmento e passadas por degrau
     expect(pixiSource).toContain("waterPasses");
     expect(pixiSource).toContain("culling por segmento");

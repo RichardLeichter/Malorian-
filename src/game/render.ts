@@ -21,12 +21,17 @@
 // sem salto (a matemática de fase vem de parchment.ts; a paleta e
 // as formas NÃO — moram aqui, nas tabelas ORIGINAIS abaixo).
 
-import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, resourceNodes, RESOURCE_NODE_LABELS, caves, oreDef, type OreId, type ResourceNode } from "./data";
-import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, riverState as engineRiverState, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
-import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
+import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, RESOURCE_NODE_LABELS, caves, oreDef, type OreId, type ResourceNode } from "./data";
+import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, riverState as engineRiverState, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, worldResourceNodes, PLAYER_KINGDOM, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
+import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navCostAtPoint, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
 import { navSnapshotOf } from "./sim-core";
-import { keepByHash, tileHash, zoomOutPolicy } from "./chunk-world";
-export { zoomOutPolicy, DirtyChunks, ByteLru, TILE_KINDS, tilePixel, atlasUv } from "./chunk-world";
+import { FrameBakeBudget, chunkLodForScale, keepByHash, tileHash, zoomOutPolicy } from "./chunk-world";
+import {
+  chunkRevealedByFog, fogAlphaAt, fogSources, generatedChunkPlan,
+  isGeneratedChunk, territoryPaint,
+  type FogSource, type GeneratedFeature,
+} from "./open-world";
+export { zoomOutPolicy, DirtyChunks, ByteLru, TILE_KINDS, tilePixel, atlasUv, FrameBakeBudget, chunkLodForScale } from "./chunk-world";
 import { requestRoutes } from "./sim-client";
 import {
 BUILD_GRID_STEP, ChunkStreamer, LOD_NAMES, ParticlePool,
@@ -821,16 +826,20 @@ export interface AdaptiveQuality {
   sceneFps: number; // rebake das cenas episódicas
   bakeBudgetMs: number; // teto de bake de entidade novo por quadro
   fxStride: number; // 1 = efeitos todo quadro, 2 = quadro sim/não
+  // teto GLOBAL de bake do quadro (terreno+overlay+entidade+cena
+  // debitam do mesmo orçamento; antes os tetos empilhavam)
+  frameBakeBudgetMs: number;
+  uploadCap: number; // uploads de textura/quadro (chunk+entidade+cena)
 }
 const ADAPTIVE_LEVELS: (Omit<AdaptiveQuality, "level" | "backingCap">
   & { capCoarse: number; capFine: number })[] = [
-  { name: "emergência", capCoarse: 1.0, capFine: 1.0, detail: 0, particleMul: 0.18, chunkBudgetMs: 2.5, ringPad: 0, cacheCap: 24, bakeK: 0.55, lodScaleK: 0.78, waterPasses: 1, sceneFps: 3, bakeBudgetMs: 3, fxStride: 2 },
-  { name: "baixo", capCoarse: 1.15, capFine: 1.25, detail: 0, particleMul: 0.3, chunkBudgetMs: 3, ringPad: 0, cacheCap: 28, bakeK: 0.65, lodScaleK: 0.85, waterPasses: 1, sceneFps: 4, bakeBudgetMs: 3.5, fxStride: 2 },
-  { name: "econômico", capCoarse: 1.3, capFine: 1.5, detail: 1, particleMul: 0.45, chunkBudgetMs: 3.5, ringPad: 80, cacheCap: 32, bakeK: 0.75, lodScaleK: 0.92, waterPasses: 2, sceneFps: 4, bakeBudgetMs: 4, fxStride: 2 },
-  { name: "equilibrado-", capCoarse: 1.5, capFine: 1.75, detail: 1, particleMul: 0.6, chunkBudgetMs: 4, ringPad: 120, cacheCap: 36, bakeK: 0.85, lodScaleK: 1, waterPasses: 2, sceneFps: 5, bakeBudgetMs: 5, fxStride: 1 },
-  { name: "equilibrado", capCoarse: 1.75, capFine: 2.0, detail: 2, particleMul: 0.8, chunkBudgetMs: 5, ringPad: 160, cacheCap: 40, bakeK: 0.92, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 6, fxStride: 1 },
-  { name: "alto", capCoarse: 2.0, capFine: 2.25, detail: 2, particleMul: 1, chunkBudgetMs: 6, ringPad: 240, cacheCap: 44, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 7, fxStride: 1 },
-  { name: "máximo", capCoarse: 2.25, capFine: 2.5, detail: 2, particleMul: 1, chunkBudgetMs: 8, ringPad: 320, cacheCap: 48, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 8, fxStride: 1 },
+  { name: "emergência", capCoarse: 1.0, capFine: 1.0, detail: 0, particleMul: 0.18, chunkBudgetMs: 2.5, ringPad: 0, cacheCap: 24, bakeK: 0.55, lodScaleK: 0.78, waterPasses: 1, sceneFps: 3, bakeBudgetMs: 3, fxStride: 2, frameBakeBudgetMs: 3, uploadCap: 3 },
+  { name: "baixo", capCoarse: 1.15, capFine: 1.25, detail: 0, particleMul: 0.3, chunkBudgetMs: 3, ringPad: 0, cacheCap: 28, bakeK: 0.65, lodScaleK: 0.85, waterPasses: 1, sceneFps: 4, bakeBudgetMs: 3.5, fxStride: 2, frameBakeBudgetMs: 3.5, uploadCap: 3 },
+  { name: "econômico", capCoarse: 1.3, capFine: 1.5, detail: 1, particleMul: 0.45, chunkBudgetMs: 3.5, ringPad: 80, cacheCap: 32, bakeK: 0.75, lodScaleK: 0.92, waterPasses: 2, sceneFps: 4, bakeBudgetMs: 4, fxStride: 2, frameBakeBudgetMs: 4, uploadCap: 4 },
+  { name: "equilibrado-", capCoarse: 1.5, capFine: 1.75, detail: 1, particleMul: 0.6, chunkBudgetMs: 4, ringPad: 120, cacheCap: 36, bakeK: 0.85, lodScaleK: 1, waterPasses: 2, sceneFps: 5, bakeBudgetMs: 5, fxStride: 1, frameBakeBudgetMs: 4.5, uploadCap: 4 },
+  { name: "equilibrado", capCoarse: 1.75, capFine: 2.0, detail: 2, particleMul: 0.8, chunkBudgetMs: 5, ringPad: 160, cacheCap: 40, bakeK: 0.92, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 6, fxStride: 1, frameBakeBudgetMs: 5.5, uploadCap: 5 },
+  { name: "alto", capCoarse: 2.0, capFine: 2.25, detail: 2, particleMul: 1, chunkBudgetMs: 6, ringPad: 240, cacheCap: 44, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 7, fxStride: 1, frameBakeBudgetMs: 6.5, uploadCap: 6 },
+  { name: "máximo", capCoarse: 2.25, capFine: 2.5, detail: 2, particleMul: 1, chunkBudgetMs: 8, ringPad: 320, cacheCap: 48, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 8, fxStride: 1, frameBakeBudgetMs: 8, uploadCap: 8 },
 ];
 export const ADAPTIVE_START_LEVEL = 5; // alto: backing 2,0 no celular
 export class AdaptiveQualityGovernor {
@@ -843,6 +852,8 @@ export class AdaptiveQualityGovernor {
   private goodTime = 0;
   private cooldown = 0;
   private seen = 0;
+  private minFrameMs = 16.7; // menor intervalo visto (estimativa de vsync)
+  private stateCache: { level: number; coarse: boolean; state: AdaptiveQuality } | null = null;
   setMode(mode: QualityMode): void {
     this.mode = mode;
     this.badTime = 0;
@@ -859,9 +870,21 @@ export class AdaptiveQualityGovernor {
   get worstFrameMs(): number { return this.worstMs; }
   get workEma(): number { return this.workEmaMs; }
   get fpsAvg(): number { return this.emaMs > 0 ? 1000 / this.emaMs : 0; }
+  // Hz do painel estimado pelo menor intervalo de rAF (120 no POCO,
+  // 60 no comum): só diagnóstico — a decisão usa trabalho de CPU,
+  // que é o que o degrau controla em qualquer painel.
+  get refreshHz(): number {
+    return Math.round(1000 / Math.max(4, this.minFrameMs));
+  }
   state(coarsePointer: boolean): AdaptiveQuality {
+    // cache: adaptiveQuality() era chamado dezenas de vezes/quadro e
+    // alocava um objeto novo em cada uma; o degrau muda raramente.
+    const hit = this.stateCache;
+    if (hit && hit.level === this.level && hit.coarse === coarsePointer) {
+      return hit.state;
+    }
     const l = ADAPTIVE_LEVELS[this.level]!;
-    return {
+    const state: AdaptiveQuality = {
       level: this.level, name: l.name,
       backingCap: coarsePointer ? l.capCoarse : l.capFine,
       detail: l.detail, particleMul: l.particleMul,
@@ -869,7 +892,10 @@ export class AdaptiveQualityGovernor {
       cacheCap: l.cacheCap, bakeK: l.bakeK, lodScaleK: l.lodScaleK,
       waterPasses: l.waterPasses, sceneFps: l.sceneFps,
       bakeBudgetMs: l.bakeBudgetMs, fxStride: l.fxStride,
+      frameBakeBudgetMs: l.frameBakeBudgetMs, uploadCap: l.uploadCap,
     };
+    this.stateCache = { level: this.level, coarse: coarsePointer, state };
+    return state;
   }
   // Alimenta com o intervalo real do rAF e o trabalho de CPU do
   // desenho do quadro anterior; devolve true se trocou de degrau.
@@ -877,6 +903,8 @@ export class AdaptiveQualityGovernor {
     if (!(frameMs > 0) || frameMs > 250) return false; // aba oculta
     const dt = frameMs / 1000;
     this.seen += 1;
+    if (frameMs < this.minFrameMs) this.minFrameMs = frameMs;
+    else this.minFrameMs += (frameMs - this.minFrameMs) * 0.001;
     // alpha fixo por quadro: alpha por dt fazia um hitch de 90ms
     // pesar 1/3 da EMA e derrubar o degrau sozinho
     const alpha = 0.08;
@@ -892,8 +920,12 @@ export class AdaptiveQualityGovernor {
     }
     if (this.mode !== "auto" || this.seen < 8) return false;
     this.cooldown -= dt;
+    // trabalho sustentado alto desce mesmo com EMA "boa": a 120Hz um
+    // quadro de 16,7ms (vsync perdido) com 10-12ms de trabalho caía
+    // numa zona morta (nem bad nem good) e o degrau nunca descia.
     const bad = this.emaMs > 19.5
-      || (this.emaMs > 18 && this.workEmaMs > 13.5);
+      || (this.emaMs > 18 && this.workEmaMs > 13.5)
+      || this.workEmaMs > 11.5;
     const good = this.emaMs < 17.4 && this.worstMs < 27
       && this.workEmaMs < 9.5;
     this.badTime = bad ? this.badTime + dt : Math.max(0, this.badTime - dt * 2);
@@ -1266,7 +1298,7 @@ const isFree = (x: number, y: number, pad = 6) =>
 // Decoração do mundo da seed: árvores nascem onde a mata da seed está,
 // dunas no deserto dela, pedras no sopé dela. Mesma seed, mesma mata —
 // e nenhuma árvore invade campo, capital, rio ou estrada do jogador.
-interface Tree { x: number; y: number; r: number; v: number; pine: boolean; inForest: boolean }
+interface Tree { x: number; y: number; r: number; v: number; pine: boolean; inForest: boolean; bakeKey?: string; bakeKeySeason?: number }
 let TREES: Tree[] = [];
 let TUFTS: { x: number; y: number; v: number }[] = [];
 let FLOWERS: { x: number; y: number; v: number }[] = [];
@@ -1292,11 +1324,13 @@ export const chunkRows = () => Math.ceil(WORLD_H / CHUNK_SIZE);
 export const CHUNK_COLS = 9; // compatibilidade (Médio)
 export const CHUNK_ROWS = 6;
 export interface ChunkBounds { x0: number; y0: number; x1: number; y1: number }
+// Bounds sem prender no continente inicial: chunk gerado fora dele
+// (cx/cy negativo ou além da grade) tem o mesmo tamanho de sempre.
 export const chunkBounds = (chunkX: number, chunkY: number): ChunkBounds => ({
   x0: chunkX * CHUNK_SIZE - WORLD_OX,
   y0: chunkY * CHUNK_SIZE - WORLD_OY,
-  x1: Math.min(WORLD_W, (chunkX + 1) * CHUNK_SIZE) - WORLD_OX,
-  y1: Math.min(WORLD_H, (chunkY + 1) * CHUNK_SIZE) - WORLD_OY,
+  x1: (chunkX + 1) * CHUNK_SIZE - WORLD_OX,
+  y1: (chunkY + 1) * CHUNK_SIZE - WORLD_OY,
 });
 const boundsHit = (b: ChunkBounds, x0: number, y0: number, x1: number, y1: number, pad = 0) =>
   x1 >= b.x0 - pad && x0 <= b.x1 + pad && y1 >= b.y0 - pad && y0 <= b.y1 + pad;
@@ -1500,6 +1534,17 @@ export class Renderer {
   // de verdade mora no estado (felledTrees/saplings), isto é só o tombo
   private fallingTrees: { x: number; y: number; r: number; pine: boolean; v: number; dir: number; t: number }[] = [];
   private adaptive = new AdaptiveQualityGovernor();
+  // orçamento global de bake/upload do quadro (scheduler único):
+  // terreno, overlay, entidade (Pixi) e cena debitam daqui.
+  private frameBudget = new FrameBakeBudget();
+  private budgetArmed = false;
+  private qualityCache: { level: number; value: { scale: number; detail: 0 | 1 | 2; dprCap: number; chunkBudgetMs: number; ringPad: number; particleMul: number; cacheCap: number } } | null = null;
+  private viewCache: { scale: number; offX: number; offY: number; viewW: number; viewH: number; view: { x: number; y: number; w: number; h: number } } | null = null;
+  private bucketsCache: { key: string; buckets: DecorBucket[] } | null = null;
+  private felledCache: { src: string[] | undefined; len: number; set: Set<string> } | null = null;
+  private cavesFoundCache: { src: string[] | undefined; len: number; set: Set<string> } | null = null;
+  private wantedCache = new Map<string, { cx: number; cy: number; id: string; dist: number }[]>();
+  private exploredHashCache: { src: string; hash: number } | null = null;
   private lastWorkMs = 6;
   private pixiStats = {
     backingW: 0, backingH: 0, texturesCached: 0,
@@ -1549,6 +1594,14 @@ export class Renderer {
   private staticChunkKey = "";
   private sampleCache = new Map<string, { x: number; y: number; nx: number; ny: number; t: number }[]>();
   private backdropCache: { key: string; canvas: HTMLCanvasElement } | null = null;
+  // névoa do mundo aberto: fontes cacheadas + camada assada única
+  // (gradiente) compartilhada Canvas/Pixi, refeita só quando a câmera
+  // anda de verdade ou o conhecido cresce (era/estrada/território)
+  private fogCache: { key: string; sources: FogSource[] } | null = null;
+  private fogCanvasCache: {
+    key: string; canvas: HTMLCanvasElement;
+    x: number; y: number; w: number; h: number;
+  } | null = null;
   // Arquitetura em camadas com tempo por seção (diagnóstico): terreno
   // em chunks, objetos, povo, efeitos e luz medidos separadamente.
   private sectionMs: Record<string, number> = {};
@@ -1631,6 +1684,8 @@ export class Renderer {
     this.cameraInit = false;
     this.sampleCache.clear();
     this.backdropCache = null;
+    this.fogCache = null;
+    this.fogCanvasCache = null;
     this.pendingFells = [];
     this.bridgeCache = null;
     this.thiefPos = null;
@@ -1787,12 +1842,30 @@ export class Renderer {
   }
   private quality() {
     const q = this.adaptiveQuality();
-    return {
+    const hit = this.qualityCache;
+    if (hit && hit.level === q.level) return hit.value;
+    const value = {
       scale: 1, detail: q.detail, dprCap: q.backingCap,
       chunkBudgetMs: q.chunkBudgetMs, ringPad: q.ringPad,
       particleMul: q.particleMul, cacheCap: q.cacheCap,
     };
+    this.qualityCache = { level: q.level, value };
+    return value;
   }
+  // Abre o orçamento global do quadro (updateFrame chama; o Pixi
+  // consome o mesmo objeto via bakeBudget()).
+  beginFrameBakeBudget(): void {
+    const q = this.adaptiveQuality();
+    this.frameBudget.begin(q.frameBakeBudgetMs, q.uploadCap);
+    this.budgetArmed = true;
+  }
+  bakeBudget(): FrameBakeBudget {
+    // Pixi chamado sem updateFrame antes (teste/atalho): abre um
+    // orçamento novo em vez de herdar o esgotado do quadro passado.
+    if (!this.budgetArmed) this.beginFrameBakeBudget();
+    return this.frameBudget;
+  }
+  disarmBakeBudget(): void { this.budgetArmed = false; }
 
   resize() {
     const parent = this.canvas.parentElement;
@@ -1829,11 +1902,12 @@ export class Renderer {
     if (w <= 0 || h <= 0) return;
     this.camera.zoom = clampZoom(this.camera.zoom, this.zoomLimits());
     this.scale = this.baseScale() * this.camera.zoom;
-    // nunca arrastar para o vazio
-    const maxPanX = Math.max(0, (WORLD_W * this.scale - w) / 2);
-    const maxPanY = Math.max(0, (WORLD_H * this.scale - h) / 2);
-    this.camera.panX = clamp(this.camera.panX, -maxPanX, maxPanX);
-    this.camera.panY = clamp(this.camera.panY, -maxPanY, maxPanY);
+    // câmera livre: pode sair do continente inicial e andar pelo mundo
+    // gerado (a névoa esconde o não conhecido, não uma parede). Teto
+    // só de sanidade numérica, muito além de qualquer exploração real.
+    const maxPan = 8_000_000 * this.scale;
+    this.camera.panX = clamp(this.camera.panX, -maxPan, maxPan);
+    this.camera.panY = clamp(this.camera.panY, -maxPan, maxPan);
     this.offX = (w - WORLD_W * this.scale) / 2 + this.camera.panX;
     this.offY = (h - WORLD_H * this.scale) / 2 + this.camera.panY;
   }
@@ -1911,8 +1985,22 @@ export class Renderer {
   }
   // retângulo do mundo visível (para o minimapa)
   viewportWorld(): { x: number; y: number; w: number; h: number } {
+    // cache por câmera: era um objeto novo por chamada (~15/quadro
+    // entre coleta, chunks, rótulos, tochas e Pixi). Quem lê não muta.
+    const c = this.viewCache;
+    if (c && c.scale === this.scale && c.offX === this.offX
+      && c.offY === this.offY && c.viewW === this.viewW
+      && c.viewH === this.viewH) return c.view;
     const tl = this.worldFromScreen(0, 0);
-    return { x: tl.x + WORLD_OX, y: tl.y + WORLD_OY, w: this.viewW / this.scale, h: this.viewH / this.scale };
+    const view = {
+      x: tl.x + WORLD_OX, y: tl.y + WORLD_OY,
+      w: this.viewW / this.scale, h: this.viewH / this.scale,
+    };
+    this.viewCache = {
+      scale: this.scale, offX: this.offX, offY: this.offY,
+      viewW: this.viewW, viewH: this.viewH, view,
+    };
+    return view;
   }
   // rótulos mantêm tamanho legível em qualquer zoom
   labelScale(): number {
@@ -3124,11 +3212,13 @@ export class Renderer {
         // marcados e zona de mineração primeiro, preservação intocada
         const inZoneM = (kind: ZoneKind, x: number, y: number) =>
           (s.zones ?? []).some((z) => z.kind === kind && x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h);
-        const nodeSpots = resourceNodes()
+        const nodeSpots = worldResourceNodes(s)
           .filter((n) => n.kind === "rocha" || n.kind.startsWith("veio-"))
           .filter((n) => !nodeHiddenByCave(s, n))
-          .filter((n) => Math.hypot(n.x - capX(), n.y - capY()) < 1500
-            && !nodeDepleted(s, n) && !inZoneM("preservacao", n.x, n.y) && isSupplied(s, n.x, n.y))
+          .filter((n) => !nodeDepleted(s, n) && !inZoneM("preservacao", n.x, n.y)
+            && (isSupplied(s, n.x, n.y)
+              || (s.markedNodes ?? []).includes(n.id)
+              || s.geo?.claims[`${Math.floor((n.x + WORLD_OX) / 320)},${Math.floor((n.y + WORLD_OY) / 320)}`]?.owner === PLAYER_KINGDOM))
           .sort((n1, n2) => Math.hypot(n1.x - a.x, n1.y - a.y) - Math.hypot(n2.x - a.x, n2.y - a.y))
           .slice(0, 14);
         for (const n of nodeSpots) {
@@ -3524,12 +3614,7 @@ export class Renderer {
             if (a.mode === "work" && a.role === "construtor") { a.carry = false; a.carryKind = null; }
           }
         } else {
-          const cellCost = (() => {
-            const cols = Math.ceil(WORLD_W / 18), rows = Math.ceil(WORLD_H / 18);
-            const cx = Math.max(0, Math.min(cols - 1, Math.floor((a.x + WORLD_OX) / 18)));
-            const cy = Math.max(0, Math.min(rows - 1, Math.floor((a.y + WORLD_OY) / 18)));
-            return grid.cost[cy * cols + cx] ?? 1;
-          })();
+          const cellCost = navCostAtPoint(grid, a.x, a.y) || 1;
           // estrada/praça acelera e carrega mais (carroça); trilha ajuda;
           // lama/neve fora de estrada pesa, ainda mais carregando tora
           const onRoadCell = cellCost <= 0.5;
@@ -3667,8 +3752,9 @@ export class Renderer {
           this.sendTo(s, a, t.x, t.y, t.work, t.label, t.enter);
         }
       }
-      a.x = clamp(a.x, -WORLD_OX + 14, WORLD_W - WORLD_OX - 14);
-      a.y = clamp(a.y, -WORLD_OY + 16, WORLD_H - WORLD_OY - 16);
+      // sem parede na borda do continente: NPC trabalha em chunk
+      // gerado alcançado por estrada (pathfinding esparso cuida do resto)
+      if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) { a.x = capX(); a.y = capY() + 60; }
     }
     // separação suave só entre quem está perto da câmera, via spatial
     // hash reutilizável (baldes reaproveitados, sem chave de texto nem
@@ -3873,6 +3959,7 @@ export class Renderer {
       this.staticChunks.setCapacity(this.quality().cacheCap);
       this.resize();
     }
+    this.beginFrameBakeBudget();
     // dt nunca negativo (primeiro quadro/relógio do aparelho): tempo
     // andando para trás quebrava raios de animação (módulo negativo)
     dt = Math.max(0, dt);
@@ -4056,12 +4143,14 @@ export class Renderer {
       if (s.shipments && s.shipments.length > 0) section("shipments", () => this.drawShipments(s));
       section("life", () => this.drawLife(s));
       if (!this.hideLabels) section("labels", () => this.drawLabels(s));
+      section("fog", () => this.drawFog(s));
       section("floaters", () => this.drawFloaters(dt));
       section("weather", () => this.drawWeather(s, dt));
 
       section("daynight", () => this.drawDayNight(s));
       ctx.fillStyle = pal.overlay;
-      ctx.fillRect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H);
+      const vb = this.viewBounds(4);
+      ctx.fillRect(vb.x0, vb.y0, vb.x1 - vb.x0, vb.y1 - vb.y0);
       // sem vinheta/moldura: cor até a
       // borda (e um fill translúcido de mundo inteiro a menos
       // por quadro)
@@ -4086,21 +4175,28 @@ export class Renderer {
     const x0 = view.x - pad, y0 = view.y - pad;
     const x1 = view.x + view.w + pad, y1 = view.y + view.h + pad;
     return {
-      cx0: Math.max(0, Math.min(chunkCols() - 1, Math.floor(x0 / CHUNK_SIZE))),
-      cy0: Math.max(0, Math.min(chunkRows() - 1, Math.floor(y0 / CHUNK_SIZE))),
-      cx1: Math.max(0, Math.min(chunkCols() - 1, Math.floor(x1 / CHUNK_SIZE))),
-      cy1: Math.max(0, Math.min(chunkRows() - 1, Math.floor(y1 / CHUNK_SIZE))),
+      cx0: Math.floor(x0 / CHUNK_SIZE),
+      cy0: Math.floor(y0 / CHUNK_SIZE),
+      cx1: Math.floor(x1 / CHUNK_SIZE),
+      cy1: Math.floor(y1 / CHUNK_SIZE),
     };
   }
   private visibleBuckets(pad = 0): DecorBucket[] {
+    // cache por faixa de chunks: coleta de árvores/picos/sombras
+    // pedia a mesma lista 3x/quadro (array novo em cada uma).
     const r = this.visibleChunkRange(pad);
+    const key = `${r.cx0},${r.cy0},${r.cx1},${r.cy1}`;
+    const hit = this.bucketsCache;
+    if (hit && hit.key === key) return hit.buckets;
     const out: DecorBucket[] = [];
     for (let cy = r.cy0; cy <= r.cy1; cy++) {
       for (let cx = r.cx0; cx <= r.cx1; cx++) {
+        if (isGeneratedChunk(cx, cy)) continue;
         const bucket = DECOR_CHUNKS[cy * chunkCols() + cx];
         if (bucket) out.push(bucket);
       }
     }
+    this.bucketsCache = { key, buckets: out };
     return out;
   }
   private viewBounds(pad = 0): ChunkBounds {
@@ -4113,12 +4209,10 @@ export class Renderer {
   // LOD pelo tamanho na tela: longe, chunk menor e sem miudeza;
   // perto, detalhe cheio. Trocar de nível reconstrói aos poucos.
   private lodTier(): number {
-    // histerese ±0,05: zoom parado na fronteira não reassava chunk
-    const prev = this.chunkLodPrev;
-    const lod = prev === 0 && this.scale < 0.5 ? 0
-      : prev === 2 && this.scale >= 0.8 ? 2
-      : prev === 1 && this.scale >= 0.4 && this.scale < 0.9 ? 1
-      : this.scale < 0.45 ? 0 : this.scale < 0.85 ? 1 : 2;
+    // limiar longe = LOD de entidade (0,62, histerese em
+    // chunkLodForScale): zoom-out do celular assa chunk 336px
+    // (~1:1 com a tela), não 576px para 328px físicos.
+    const lod = chunkLodForScale(this.scale, this.chunkLodPrev);
     this.chunkLodPrev = lod;
     return lod;
   }
@@ -4188,31 +4282,79 @@ export class Renderer {
     const data = ictx.createImageData(pw, ph);
     const px = data.data;
     const smooth = (t: number) => t * t * (3 - 2 * t);
+    // Kernel em typed arrays, saída idêntica pixel a pixel:
+    // - tx/i0/célula/bloco só dependem da coluna (idem linha): tabelas
+    //   por coluna/linha em vez de recalcular por pixel;
+    // - o tom blocado (blockShade x pixShade) é constante no bloco de
+    //   2,5un (~3,5px): grade de tons com NaN = ainda não calculado,
+    //   tileHash roda 1x/bloco, não 1x/pixel (201k -> ~16k hashes);
+    // - terra (mask<=0,3, a maioria) não paga o bilinear RGB que o
+    //   código antigo calculava e descartava; só a máscara de água.
+    const colTx = new Float32Array(pw);
+    const colI0 = new Int32Array(pw);
+    const colCi = new Int32Array(pw);
+    const colBlock = new Int32Array(pw);
+    const colCell = new Int32Array(pw);
+    let blockMinX = Infinity, blockMaxX = -Infinity;
+    for (let i = 0; i < pw; i++) {
+      const wx = bounds.x0 + (i + 0.5) / pxK;
+      const fx = (wx - sx0) / step;
+      const i0 = Math.max(0, Math.min(cols - 2, Math.floor(fx)));
+      colI0[i] = i0;
+      colTx[i] = smooth(Math.max(0, Math.min(1, fx - i0)));
+      colCi[i] = Math.max(0, Math.min(cols - 1, Math.round(fx)));
+      colCell[i] = Math.floor((wx + WORLD_OX) / step);
+      const bx = Math.floor(wx / 2.5);
+      colBlock[i] = bx;
+      if (bx < blockMinX) blockMinX = bx;
+      if (bx > blockMaxX) blockMaxX = bx;
+    }
+    const blockCols = Math.max(1, blockMaxX - blockMinX + 1);
+    // grade de tons só quando ela é menor que a imagem (chunk); no
+    // backdrop (pxK ~0,12) bloco >> pixel e um Map esparso serve.
+    const estBlockRows = Math.ceil(ph / (pxK * 2.5)) + 2;
+    const shadeMap = blockCols * estBlockRows > pw * ph * 1.5
+      ? new Map<number, number>() : null;
+    let shadeGrid = new Float32Array(blockCols * 160).fill(NaN);
+    let shadeRows = 160;
+    let blockMinY = 0;
+    let shadeInit = false;
     for (let j = 0; j < ph; j++) {
       const wy = bounds.y0 + (j + 0.5) / pxK;
       const fy = (wy - sy0) / step;
       const j0 = Math.max(0, Math.min(rows - 2, Math.floor(fy)));
       const ty = smooth(Math.max(0, Math.min(1, fy - j0)));
+      const cj = Math.max(0, Math.min(rows - 1, Math.round(fy)));
+      const cellY = Math.floor((wy + WORLD_OY) / step);
+      const blockY = Math.floor(wy / 2.5);
+      if (!shadeInit) { blockMinY = blockY; shadeInit = true; }
+      const shadeRow = blockY - blockMinY;
+      if (!shadeMap && shadeRow >= shadeRows) {
+        const grown = new Float32Array(blockCols * shadeRows * 2).fill(NaN);
+        grown.set(shadeGrid);
+        shadeGrid = grown;
+        shadeRows *= 2;
+      }
+      const rowBase = j0 * cols;
+      const rowBase1 = rowBase + cols;
+      const cellRowBase = cj * cols;
+      const shadeBase = shadeRow * blockCols - blockMinX;
       for (let i = 0; i < pw; i++) {
-        const wx = bounds.x0 + (i + 0.5) / pxK;
-        const fx = (wx - sx0) / step;
-        const i0 = Math.max(0, Math.min(cols - 2, Math.floor(fx)));
-        const tx = smooth(Math.max(0, Math.min(1, fx - i0)));
-        const o00 = j0 * cols + i0, o10 = o00 + 1;
-        const o01 = o00 + cols, o11 = o01 + 1;
-        // bilin inline (mesma saída, sem closure por pixel)
+        const i0 = colI0[i]!;
+        const tx = colTx[i]!;
+        const o00 = rowBase + i0, o10 = o00 + 1;
+        const o01 = rowBase1 + i0, o11 = o01 + 1;
         const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty);
         const w01 = (1 - tx) * ty, w11 = tx * ty;
-        let r = sr[o00]! * w00 + sr[o10]! * w10 + sr[o01]! * w01 + sr[o11]! * w11;
-        let g = sg[o00]! * w00 + sg[o10]! * w10 + sg[o01]! * w01 + sg[o11]! * w11;
-        let b = sb[o00]! * w00 + sb[o10]! * w10 + sb[o01]! * w01 + sb[o11]! * w11;
         const mask = sw[o00]! * w00 + sw[o10]! * w10
           + sw[o01]! * w01 + sw[o11]! * w11;
+        let r: number, g: number, b: number;
         // terra em célula quadrada: cor da célula mais próxima com
-        // o tom de bloco original (hash inteiro da célula, barato e
-        // igual em qualquer chunk — sem emenda nem cintilação);
-        // água em bandas suaves da costa ao fundo, sem fio de tinta.
+        // o tom de bloco original; água em bandas suaves da costa.
         if (mask > 0.3) {
+          r = sr[o00]! * w00 + sr[o10]! * w10 + sr[o01]! * w01 + sr[o11]! * w11;
+          g = sg[o00]! * w00 + sg[o10]! * w10 + sg[o01]! * w01 + sg[o11]! * w11;
+          b = sb[o00]! * w00 + sb[o10]! * w10 + sb[o01]! * w01 + sb[o11]! * w11;
           const c = mask < 0.42 ? sand
             : mask < 0.5 ? wet
             : mask < 0.56 ? [246, 242, 230] as const // espuma da margem
@@ -4224,19 +4366,25 @@ export class Renderer {
           g = c[1] * (1 - mixK) + g * mixK;
           b = c[2] * (1 - mixK) + b * mixK;
         } else {
-          const ci = Math.max(0, Math.min(cols - 1, Math.round(fx)));
-          const cj = Math.max(0, Math.min(rows - 1, Math.round(fy)));
-          const co = cj * cols + ci;
-          const cellX = Math.floor((wx + WORLD_OX) / step);
-          const cellY = Math.floor((wy + WORLD_OY) / step);
-          const blockHash = ((Math.imul(cellX + 1, 374761393)
-            + Math.imul(cellY + 1, 668265263)) >>> 9) % 100 / 100;
-          const blockShade = 0.93 + blockHash * 0.13
-            + ((cellX + cellY) % 2 === 0 ? 0.012 : -0.012);
-          // textura blocada Minecraft/Terraria: pixel de 2,5un com
-          // 4 tons determinísticos sobre a célula (atlas tilePixel)
-          const pxHash = tileHash(Math.floor(wx / 2.5), Math.floor(wy / 2.5), 41);
-          const pixShade = blockShade * (0.9 + Math.floor(pxHash * 4) * 0.055);
+          const shadeIdx = shadeMap
+            ? (blockY - blockMinY) * blockCols + (colBlock[i]! - blockMinX)
+            : shadeBase + colBlock[i]!;
+          let pixShade = shadeMap
+            ? shadeMap.get(shadeIdx) ?? NaN
+            : shadeGrid[shadeIdx]!;
+          if (Number.isNaN(pixShade)) {
+            const cellX = colCell[i]!;
+            const blockHash = ((Math.imul(cellX + 1, 374761393)
+              + Math.imul(cellY + 1, 668265263)) >>> 9) % 100 / 100;
+            const blockShade = 0.93 + blockHash * 0.13
+              + ((cellX + cellY) % 2 === 0 ? 0.012 : -0.012);
+            // textura blocada: pixel de 2,5un com 4 tons (tilePixel)
+            const pxHash = tileHash(colBlock[i]!, blockY, 41);
+            pixShade = blockShade * (0.9 + Math.floor(pxHash * 4) * 0.055);
+            if (shadeMap) shadeMap.set(shadeIdx, pixShade);
+            else shadeGrid[shadeIdx] = pixShade;
+          }
+          const co = cellRowBase + colCi[i]!;
           r = sr[co]! * pixShade;
           g = sg[co]! * pixShade;
           b = sb[co]! * pixShade;
@@ -4274,7 +4422,8 @@ export class Renderer {
       // terreno/água pintados na resolução do bake (sem raster
       // esticado do Worker, sem esperar entrega: nasce no quadro)
       this.paintTerrain(cctx, bounds, s.season, lod, SS);
-      const bucket = DECOR_CHUNKS[chunkY * chunkCols() + chunkX] ?? emptyBucket();
+      const bucket = isGeneratedChunk(chunkX, chunkY) ? emptyBucket()
+        : DECOR_CHUNKS[chunkY * chunkCols() + chunkX] ?? emptyBucket();
       this.drawStaticDecor(s, pal, bucket, bounds, lod);
       if (boundsHit(bounds, capX() - 190, capY() - 180, capX() + 190, capY() + 190)) {
         this.drawPlaza(s, pal);
@@ -4288,6 +4437,121 @@ export class Renderer {
   // Fundo de baixa resolução do mundo inteiro (um drawImage só): cobre
   // os chunks que ainda estão carregando, então expandir/arrastar nunca
   // mostra buraco nem trava esperando o detalhe — ele refina por cima.
+  // Fontes que furam a névoa (capital por era, estradas, território,
+  // obras): cache por assinatura barata — recalcular por quadro varria
+  // claims/estradas à toa.
+  fogSourcesFor(s: GameState): FogSource[] {
+    const key = [
+      s.tier ?? 0,
+      Object.keys(s.geo?.claims ?? {}).length,
+      Object.keys(s.exploredChunks ?? {}).length,
+      (s.drawings ?? []).length,
+      (s.drawings ?? []).reduce((n, d) => n + d.points.length, 0),
+      s.buildings.length, s.fields.length,
+    ].join("|");
+    if (!this.fogCache || this.fogCache.key !== key) {
+      this.fogCache = { key, sources: fogSources(s, PLAYER_KINGDOM) };
+    }
+    return this.fogCache.sources;
+  }
+  // Chunk vale gerar/assar? Além da névoa, não: nem bake, nem feature,
+  // nem entidade — a camada de névoa cobre e o custo some junto.
+  private chunkRevealed(s: GameState, cx: number, cy: number): boolean {
+    return chunkRevealedByFog(cx, cy, this.fogSourcesFor(s));
+  }
+  // Camada única de névoa densa (Silent Hill): canvas da vista com
+  // gradiente vertical azul-noite e furos radiais suaves sobre o
+  // conhecido. Sem partícula: 1 drawImage (Canvas) / 1 sprite (Pixi).
+  fogLayer(s: GameState): {
+    canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number;
+  } | null {
+    if (typeof document === "undefined") return null;
+    const view = this.viewBounds(190);
+    const sources = this.fogSourcesFor(s);
+    // vista inteira dentro do conhecido: nem assa a camada
+    const corners: [number, number][] = [
+      [view.x0, view.y0], [view.x1, view.y0],
+      [view.x0, view.y1], [view.x1, view.y1],
+      [(view.x0 + view.x1) / 2, (view.y0 + view.y1) / 2],
+    ];
+    if (corners.every(([x, y]) => fogAlphaAt(x, y, sources) <= 0.01)) return null;
+    const q = 90; // quantiza a câmera: arrasto curto reusa a camada
+    const qx = Math.floor(view.x0 / q) * q, qy = Math.floor(view.y0 / q) * q;
+    const qw = Math.ceil((view.x1 - qx) / q) * q, qh = Math.ceil((view.y1 - qy) / q) * q;
+    const key = `${this.fogCache?.key}|${qx},${qy},${qw},${qh}|${s.season}`;
+    if (this.fogCanvasCache?.key === key) return this.fogCanvasCache;
+    const pxK = 0.32; // névoa é suave: raster baixo basta e é barato
+    const c = document.createElement("canvas");
+    c.width = Math.max(8, Math.round(qw * pxK));
+    c.height = Math.max(8, Math.round(qh * pxK));
+    const cctx = c.getContext("2d");
+    if (!cctx) return null;
+    cctx.setTransform(pxK, 0, 0, pxK, -qx * pxK, -qy * pxK);
+    const grad = cctx.createLinearGradient(0, qy, 0, qy + qh);
+    grad.addColorStop(0, "rgba(148,164,178,0.97)");
+    grad.addColorStop(0.55, "rgba(126,144,160,0.985)");
+    grad.addColorStop(1, "rgba(104,122,140,0.99)");
+    cctx.fillStyle = grad;
+    cctx.fillRect(qx, qy, qw, qh);
+    // bancos de névoa determinísticos (elipses largas, sem partícula)
+    for (let i = 0; i < 26; i++) {
+      const bx = qx + tileHash(Math.floor(qx / 320) + i, Math.floor(qy / 320), 71) * qw;
+      const by = qy + tileHash(i, Math.floor(qy / 320) + 3, 73) * qh;
+      const br = 130 + tileHash(i, 9, 79) * 240;
+      const bank = cctx.createRadialGradient(bx, by, 0, bx, by, br);
+      bank.addColorStop(0, "rgba(196,208,218,0.20)");
+      bank.addColorStop(1, "rgba(196,208,218,0)");
+      cctx.fillStyle = bank;
+      cctx.beginPath();
+      cctx.ellipse(bx, by, br, br * 0.42, 0, 0, Math.PI * 2);
+      cctx.fill();
+    }
+    // fura o conhecido: destino fora com gradiente radial por fonte
+    // que encosta na vista (o resto nem é tocado)
+    cctx.globalCompositeOperation = "destination-out";
+    for (const src of sources) {
+      const outer = src.r + 170;
+      if (src.x + outer < qx || src.x - outer > qx + qw
+        || src.y + outer < qy || src.y - outer > qy + qh) continue;
+      const hole = cctx.createRadialGradient(src.x, src.y, 0, src.x, src.y, outer);
+      const clearAt = Math.max(0, (src.r - 170) / outer);
+      hole.addColorStop(0, "rgba(0,0,0,1)");
+      hole.addColorStop(clearAt, "rgba(0,0,0,1)");
+      hole.addColorStop(1, "rgba(0,0,0,0)");
+      cctx.fillStyle = hole;
+      cctx.beginPath();
+      cctx.arc(src.x, src.y, outer, 0, Math.PI * 2);
+      cctx.fill();
+    }
+    cctx.globalCompositeOperation = "source-over";
+    this.fogCanvasCache = { key, canvas: c, x: qx, y: qy, w: qw, h: qh };
+    return this.fogCanvasCache;
+  }
+  private drawFog(s: GameState) {
+    const layer = this.fogLayer(s);
+    if (!layer) return;
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.drawImage(layer.canvas, layer.x, layer.y, layer.w, layer.h);
+  }
+  // Assentamentos gerados já descobertos, para rótulo nos dois modos.
+  generatedSettlementLabels(
+    s: GameState, inView: (x: number, y: number) => boolean,
+  ): { x: number; y: number; text: string }[] {
+    const out: { x: number; y: number; text: string }[] = [];
+    for (const [key, entry] of Object.entries(s.exploredChunks ?? {})) {
+      if (!entry?.settlement) continue;
+      const [cx, cy] = key.split(",").map(Number);
+      if (cx === undefined || cy === undefined) continue;
+      const x = (cx + 0.5) * CHUNK_SIZE - WORLD_OX;
+      const y = (cy + 0.5) * CHUNK_SIZE - WORLD_OY;
+      if (!inView(x, y)) continue;
+      const name = entry.settlement.split(":").slice(1).join(":");
+      if (name) out.push({ x, y: y - 74, text: name });
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+
   backdropCanvas(s: GameState): HTMLCanvasElement | null {
     if (typeof document === "undefined") return null;
     const key = `${WORLD.seedText}|${WORLD.sizeId}|${WORLD.start.x},${WORLD.start.y}|${s.season}`;
@@ -4324,6 +4588,37 @@ export class Renderer {
     }
   }
 
+  // Chunks visíveis ordenados do centro para a borda (o que o olho
+  // procura refina primeiro), cacheados por faixa+LOD: arrastar
+  // dentro da mesma faixa não realoca nem reordena a lista/quadro.
+  private wantedChunks(s: GameState, prefix: string, lod: number, ssBucket: number) {
+    const r = this.visibleChunkRange(24);
+    this.fogSourcesFor(s);
+    const key = `${prefix}${r.cx0},${r.cy0},${r.cx1},${r.cy1}@${lod}.${ssBucket}|${this.fogCache?.key}`;
+    const hit = this.wantedCache.get(key);
+    if (hit) return hit;
+    const view = this.viewportWorld();
+    const centerX = view.x - WORLD_OX + view.w / 2;
+    const centerY = view.y - WORLD_OY + view.h / 2;
+    const wanted: { cx: number; cy: number; id: string; dist: number }[] = [];
+    for (let cy = r.cy0; cy <= r.cy1; cy++) {
+      for (let cx = r.cx0; cx <= r.cx1; cx++) {
+        // além da névoa não gera nem assa: a camada de névoa cobre
+        if (!this.chunkRevealed(s, cx, cy)) continue;
+        const b = chunkBounds(cx, cy);
+        wanted.push({
+          cx, cy, id: `${prefix}${cx},${cy}@${lod}.${ssBucket}`,
+          dist: Math.hypot((b.x0 + b.x1) / 2 - centerX,
+            (b.y0 + b.y1) / 2 - centerY),
+        });
+      }
+    }
+    wanted.sort((a, b) => a.dist - b.dist);
+    if (this.wantedCache.size > 8) this.wantedCache.clear();
+    this.wantedCache.set(key, wanted);
+    return wanted;
+  }
+
   // Terreno visível como lista de chunks assados (+ fundo de baixa
   // resolução): o Canvas desenha com drawImage, o Pixi usa os mesmos
   // canvases como textura de sprite. Streaming/LOD/cache idênticos.
@@ -4344,7 +4639,8 @@ export class Renderer {
       const r = this.visibleChunkRange();
       for (let cy = r.cy0; cy <= r.cy1; cy++) {
         for (let cx = r.cx0; cx <= r.cx1; cx++) {
-          const bucket = DECOR_CHUNKS[cy * chunkCols() + cx] ?? emptyBucket();
+          const bucket = isGeneratedChunk(cx, cy) ? emptyBucket()
+            : DECOR_CHUNKS[cy * chunkCols() + cx] ?? emptyBucket();
           this.drawStaticDecor(s, pal, bucket, chunkBounds(cx, cy), 2);
         }
       }
@@ -4354,23 +4650,7 @@ export class Renderer {
     const backdrop = this.backdropCanvas(s);
     const lod = this.lodTier();
     const ssBucket = this.chunkScaleBucket();
-    const r = this.visibleChunkRange(24);
-    const view = this.viewportWorld();
-    const centerX = view.x - WORLD_OX + view.w / 2;
-    const centerY = view.y - WORLD_OY + view.h / 2;
-    // chunks visíveis ordenados do centro para a borda: o que o olho
-    // procura refina primeiro
-    const wanted: { cx: number; cy: number; id: string; dist: number }[] = [];
-    for (let cy = r.cy0; cy <= r.cy1; cy++) {
-      for (let cx = r.cx0; cx <= r.cx1; cx++) {
-        const b = chunkBounds(cx, cy);
-        wanted.push({
-          cx, cy, id: `${cx},${cy}@${lod}.${ssBucket}`,
-          dist: Math.hypot((b.x0 + b.x1) / 2 - centerX, (b.y0 + b.y1) / 2 - centerY),
-        });
-      }
-    }
-    wanted.sort((a, b) => a.dist - b.dist);
+    const wanted = this.wantedChunks(s, "", lod, ssBucket);
     // Streamer de chunks: pede os que faltam (prioridade = distância ao
     // centro da tela) e constrói com orçamento de ~7ms por quadro —
     // pelo menos um, para sempre progredir. O resto nasce nos próximos
@@ -4392,7 +4672,13 @@ export class Renderer {
         && !this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 0 ? 1 : lod - 1}.0`)
         && !this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 2 ? 0 : 2}.0`));
       if (anyBare || this.adaptive.frameEmaMs < 20) {
-        this.staticChunks.pump(this.quality().chunkBudgetMs);
+        // orçamento global: terreno debita do mesmo teto que overlay,
+        // entidade e cena vão usar depois neste quadro
+        const budget = this.bakeBudget();
+        const t0 = performance.now();
+        const built = this.staticChunks.pump(Math.min(
+          this.quality().chunkBudgetMs, budget.remainingMs()));
+        if (built > 0) budget.charge(performance.now() - t0);
       }
     }
     const chunks: ChunkSprite[] = [];
@@ -4425,7 +4711,7 @@ export class Renderer {
       for (let cy = ring.cy0; cy <= ring.cy1; cy++) {
         for (let cx = ring.cx0; cx <= ring.cx1; cx++) {
           const id = `${cx},${cy}@${lod}.${ssBucket}`;
-          if (!this.staticChunks.has(id)) {
+          if (!this.staticChunks.has(id) && this.chunkRevealed(s, cx, cy)) {
             jobs.push({ id, cx, cy, dist: 100000 + Math.hypot(cx - centerCx, cy - centerCy) });
           }
         }
@@ -5506,7 +5792,11 @@ export class Renderer {
     const totalCap = enclosures.reduce((a, e) => a + Math.max(0, e.cap), 0);
     // teto visual por cercado: mesmo cercado enorme não vira multidão
     const VISUAL_CAP_PER_ENCLOSURE = 26;
+    // teto global da política de zoom-out: vários cercados visíveis
+    // no zoom afastado não somam 26 sprites cada um sem limite.
+    const animalCap = zoomOutPolicy(this.scale).animalCap;
     for (const enc of enclosures) {
+      if (out.length >= animalCap) break;
       // culling do cercado inteiro antes de qualquer conta por bicho
       if (!rectInView(enc.x, enc.y, enc.w, enc.h, view)) continue;
       const share = totalCap > 0
@@ -5521,6 +5811,7 @@ export class Renderer {
         const visual = Math.min(
           visualHerdCount(heads, kindCap),
           VISUAL_CAP_PER_ENCLOSURE - drawnHere,
+          animalCap - out.length,
         );
         for (let i = 0; i < visual; i++) {
           // posição determinística dentro do retângulo: hash do cercado+
@@ -6864,6 +7155,16 @@ export class Renderer {
     return this.caveCache.list;
   }
 
+  // Chave de bake da árvore cacheada nela mesma (só muda a estação):
+  // template string nova por árvore/quadro era alocação quente.
+  private treeBakeKey(t: Tree, season: number): string {
+    if (t.bakeKeySeason === season && t.bakeKey) return t.bakeKey;
+    t.bakeKeySeason = season;
+    t.bakeKey = `tree|${season}|${t.pine ? 1 : 0}|${t.v > 0.5 ? 1 : 0}`
+      + `|${Math.round(t.r / 4)}|${Math.round(t.v * 4)}`;
+    return t.bakeKey;
+  }
+
   collectEntities(s: GameState, pal: Palette, selected: string | null): EntSprite[] {
     const ents: EntSprite[] = [];
     const lod = this.entityLod;
@@ -6883,7 +7184,7 @@ export class Renderer {
     const treeEnt = (t: Tree, kind: string): EntSprite => ({
       kind, x: t.x, y: t.y, sortY: t.y + t.r * 0.7,
       w: t.r * 3, h: t.r * 3.2, anchorFx: 0.46, anchorFy: 0.68,
-      key: `tree|${s.season}|${t.pine ? 1 : 0}|${t.v > 0.5 ? 1 : 0}|${Math.round(t.r / 4)}|${Math.round(t.v * 4)}`,
+      key: this.treeBakeKey(t, s.season),
       // balanço e sombra só no LOD perto (longe/médio: sprite parado)
       sway: lod === 2
         ? Math.sin(this.time * 1.15 + t.x * 0.06 + t.y * 0.04) * 0.012 : 0,
@@ -6898,7 +7199,17 @@ export class Renderer {
       draw: () => this.drawTree(s, pal, t),
     });
     const seenTrees = new Set<Tree>();
-    const felled = new Set(s.felledTrees ?? []);
+    // Set de derrubadas cacheado: reconstruir do array todo quadro
+    // alocava O(derrubadas) mesmo com a câmera parada.
+    const felledSrc = s.felledTrees;
+    if (!this.felledCache || this.felledCache.src !== felledSrc
+      || this.felledCache.len !== (felledSrc?.length ?? 0)) {
+      this.felledCache = {
+        src: felledSrc, len: felledSrc?.length ?? 0,
+        set: new Set(felledSrc ?? []),
+      };
+    }
+    const felled = this.felledCache.set;
     // obstáculos só dos arredores da tela: testar cada árvore contra
     // TODOS os campos/obras do reino era o custo escondido do zoom longe
     const nearFields = s.fields.filter((f) => inRect(f.x + f.w / 2, f.y + f.h / 2,
@@ -6977,9 +7288,61 @@ export class Renderer {
         draw: () => this.drawPeak(s, x, y, r),
       });
     }
-    // cavernas descobertas: conjunto montado uma vez por quadro (pequeno)
-    const cavesFound = new Set<string>(s.cavesFound ?? []);
-    for (const node of resourceNodes()) {
+    // mundo gerado fora do continente: features do plano determinístico
+    // do chunk (árvore/pinheiro/pico/rocha/casa de assentamento), só em
+    // chunk que a névoa já soltou — além dela nada é gerado nem coletado
+    {
+      const range = this.visibleChunkRange(90);
+      for (let cy = range.cy0; cy <= range.cy1; cy++) {
+        for (let cx = range.cx0; cx <= range.cx1; cx++) {
+          if (!isGeneratedChunk(cx, cy) || !this.chunkRevealed(s, cx, cy)) continue;
+          const plan = generatedChunkPlan(s.worldSeed, cx, cy);
+          for (const f of plan.features) {
+            considered += 1;
+            if (!inView(f.x, f.y)) continue;
+            if ((f.kind === "arvore" || f.kind === "pinheiro")
+              && !keepByHash(f.x, f.y, policy.treeKeep)) continue;
+            if (lod === 0 && (f.kind === "arbusto" || f.kind === "junco" || f.kind === "duna")) continue;
+            if (nearBuildings.some((b) => Math.hypot(b.x - f.x, b.y - f.y) < 34)) continue;
+            if (nearClearings.some((r) => inRect(f.x, f.y, r, 4))) continue;
+            if (f.kind === "arvore" || f.kind === "pinheiro") {
+              ents.push(treeEnt(
+                { x: f.x, y: f.y, r: f.r, v: f.v, pine: f.kind === "pinheiro", inForest: true },
+                `gen-tree:${f.kind}`));
+            } else if (f.kind === "pico") {
+              ents.push({
+                kind: "gen-peak", x: f.x, y: f.y, sortY: f.y + f.r * 0.55,
+                w: f.r * 2.5, h: f.r * 1.8, anchorFx: 0.5, anchorFy: 0.64,
+                key: `peak|${s.season}|${Math.round(f.r / 8)}|${Math.floor(f.v * 3) % 3}`,
+                shadowRx: lod === 0 ? 0 : f.r * 0.95, shadowRy: lod === 0 ? 0 : f.r * 0.2,
+                shadowAlpha: 0.2,
+                draw: () => this.drawPeak(s, f.x, f.y, f.r),
+              });
+            } else {
+              ents.push({
+                kind: `gen:${f.kind}`, x: f.x, y: f.y, sortY: f.y + f.r * 0.5,
+                w: f.r * 3, h: f.r * 2.6, anchorFx: 0.5, anchorFy: 0.72,
+                key: `gen|${f.kind}|${s.season}|${Math.floor(f.v * 4)}|${Math.round(f.r / 6)}`,
+                shadowRx: lod >= 1 ? f.r * 0.9 : 0, shadowRy: lod >= 1 ? f.r * 0.3 : 0,
+                shadowAlpha: 0.22,
+                draw: () => this.drawGeneratedFeature(s, pal, f),
+              });
+            }
+          }
+        }
+      }
+    }
+    // cavernas descobertas: Set cacheado por identidade do array
+    const cavesSrc = s.cavesFound;
+    if (!this.cavesFoundCache || this.cavesFoundCache.src !== cavesSrc
+      || this.cavesFoundCache.len !== (cavesSrc?.length ?? 0)) {
+      this.cavesFoundCache = {
+        src: cavesSrc, len: cavesSrc?.length ?? 0,
+        set: new Set(cavesSrc ?? []),
+      };
+    }
+    const cavesFound = this.cavesFoundCache.set;
+    for (const node of worldResourceNodes(s)) {
       considered += 1;
       if (nodeHiddenByCave(s, node, cavesFound)) continue; // diamante invisível até descobrir
       if (!inView(node.x, node.y)) continue;
@@ -7219,7 +7582,7 @@ export class Renderer {
       }
     }
     if (selected?.startsWith("node:")) {
-      const node = resourceNodes().find((n) => n.id === selected.slice(5));
+      const node = worldResourceNodes(s).find((n) => n.id === selected.slice(5));
       if (node && !nodeHiddenByCave(s, node)) {
         const ctx = this.ctx;
         ctx.strokeStyle = "#e8b84a";
@@ -7455,6 +7818,62 @@ export class Renderer {
     if (s.season === 3) {
       ctx.fillStyle = "rgba(248,250,252,0.65)";
       ctx.fillRect(cx - t.r * 0.56, t.y - t.r * 2.02, t.r * 1.12, 5);
+    }
+  }
+
+  // Feature de chunk gerado: bloco quadrado como o resto do atlas —
+  // rocha, arbusto, junco, duna e casa de assentamento (parede+telhado
+  // em degraus, janela acesa à noite via drawHouse).
+  private drawGeneratedFeature(s: GameState, pal: Palette, f: GeneratedFeature) {
+    const ctx = this.ctx;
+    if (f.kind === "casa-assentamento") {
+      this.drawHouse({
+        x: f.x, y: f.y, w: f.r * 2.1, v: f.v,
+        roof: f.v > 0.66 ? "#8a4a34" : f.v > 0.33 ? "#6e5a44" : "#7a3f30",
+      });
+      return;
+    }
+    if (f.kind === "rocha") {
+      this.box(f.x - f.r * 0.8, f.y - f.r * 0.7, f.r * 1.6, f.r * 1.1,
+        f.v > 0.5 ? "#8d8578" : "#7c7466", 4);
+      this.box(f.x - f.r * 0.45, f.y - f.r * 1.15, f.r * 0.9, f.r * 0.6, "#9a9284", 3);
+      return;
+    }
+    if (f.kind === "duna") {
+      ctx.fillStyle = "rgba(226,196,138,0.85)";
+      ctx.beginPath();
+      ctx.ellipse(f.x, f.y, f.r * 1.5, f.r * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(190,154,92,0.7)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(f.x, f.y - 2, f.r * 1.1, f.r * 0.3, 0, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.stroke();
+      return;
+    }
+    if (f.kind === "junco") {
+      ctx.strokeStyle = "#5a7a44";
+      ctx.lineWidth = 2.4;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(f.x + i * 4, f.y + 4);
+        ctx.quadraticCurveTo(f.x + i * 5, f.y - f.r * 0.7,
+          f.x + i * 6.5, f.y - f.r * 1.25);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#8a6a3c";
+      ctx.fillRect(f.x - 2, f.y - f.r * 1.3, 4, 9);
+      return;
+    }
+    // arbusto: cubos de folha como a copa, em miniatura
+    const base = f.v > 0.5 ? pal.tree : pal.tree2;
+    this.box(f.x - f.r * 0.85, f.y - f.r * 0.75, f.r * 1.7, f.r * 0.95,
+      mixColor(base, "#1e4020", 0.3), 3);
+    this.box(f.x - f.r * 0.55, f.y - f.r * 1.1, f.r * 1.1, f.r * 0.65, base, 3);
+    if (s.season === 1 && f.v > 0.6) {
+      ctx.fillStyle = "#c94f5e";
+      ctx.fillRect(f.x - f.r * 0.4, f.y - f.r * 0.8, 4, 4);
+      ctx.fillRect(f.x + f.r * 0.25, f.y - f.r * 0.55, 4, 4);
     }
   }
 
@@ -11383,6 +11802,9 @@ export class Renderer {
       if (!exploredAt(s, l.x, l.y)) continue; // nome só onde o mapa conhece
       label(l.x, l.y, l.name, 12.5, l.kind === "agua" ? "#2e5a66" : "#4a3826");
     }
+    for (const l of this.generatedSettlementLabels(s, inView)) {
+      label(l.x, l.y, l.text, 12.5, ORIG.ink);
+    }
     // caverna só ganha nome depois de descoberta
     for (const cave of this.cavesCached()) {
       if (!(s.cavesFound ?? []).includes(cave.id)) continue;
@@ -12292,7 +12714,7 @@ export class Renderer {
       };
       const k = Math.max(0.8, this.labelScale());
       const cavesFound = new Set<string>(s.cavesFound ?? []);
-      for (const node of resourceNodes()) {
+      for (const node of worldResourceNodes(s)) {
         if (node.x < vx0 || node.x > vx1 || node.y < vy0 || node.y > vy1) continue;
         if (nodeHiddenByCave(s, node, cavesFound)) continue; // nem na camada
         if (!exploredAt(s, node.x, node.y)) continue;
@@ -12403,6 +12825,30 @@ export class Renderer {
   // reivindicadas. Região disputada por vizinho ganha marca vermelha.
   private drawTerritory(s: GameState) {
     const ctx = this.ctx;
+    // território de verdade no mapa principal: cada chunk reivindicado
+    // (inclusive fora do continente inicial) ganha véu da cor do reino
+    // e fronteira forte só no lado que divide com outro dono/ninguém.
+    // Minimapa/mapa grande só refletem isto.
+    if (s.geo) {
+      const view = this.viewBounds(330);
+      for (const cell of territoryPaint(s.geo, PLAYER_KINGDOM, view)) {
+        ctx.fillStyle = cell.color;
+        ctx.globalAlpha = cell.isPlayer ? 0.13 : 0.16;
+        ctx.fillRect(cell.x, cell.y, cell.w, cell.h);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = cell.color;
+        ctx.lineWidth = cell.isPlayer ? 3.2 : 2.6;
+        ctx.setLineDash([11, 7]);
+        ctx.lineDashOffset = -this.time * 14;
+        ctx.beginPath();
+        if (cell.border.n) { ctx.moveTo(cell.x, cell.y); ctx.lineTo(cell.x + cell.w, cell.y); }
+        if (cell.border.s) { ctx.moveTo(cell.x, cell.y + cell.h); ctx.lineTo(cell.x + cell.w, cell.y + cell.h); }
+        if (cell.border.w) { ctx.moveTo(cell.x, cell.y); ctx.lineTo(cell.x, cell.y + cell.h); }
+        if (cell.border.e) { ctx.moveTo(cell.x + cell.w, cell.y); ctx.lineTo(cell.x + cell.w, cell.y + cell.h); }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     const radius = 190 + (s.tier ?? 0) * 95 + s.villages.length * 40;
     const paint = (x: number, y: number, r: number, fill: string, stroke: string) => {
       ctx.save();
@@ -13503,7 +13949,20 @@ export class Renderer {
     for (const n of s.neighbors) { mix(n.relation); mix(n.conquered ? 1 : 0); }
     const explored = s.explored ?? "";
     mix(explored.length);
-    for (let i = 0; i < explored.length; i += 97) mix(explored.charCodeAt(i));
+    // string de exploração pode ter 269k chars (Grande): o hash
+    // amostrado era ~2,8k iterações/quadro. Mesma string (identidade)
+    // = mesmo hash; troca só quando o estado muda de verdade.
+    if (this.exploredHashCache?.src === explored) {
+      mix(this.exploredHashCache.hash);
+    } else {
+      let eh = 2166136261;
+      for (let i = 0; i < explored.length; i += 97) {
+        eh ^= explored.charCodeAt(i);
+        eh = Math.imul(eh, 16777619);
+      }
+      this.exploredHashCache = { src: explored, hash: eh };
+      mix(eh);
+    }
     // selecionar qualquer coisa NÃO reassava o overlay inteiro:
     // só campo selecionado muda o desenho assado (contorno do campo)
     const selField = selected && s.fields.some((f) => f.id === selected)
@@ -13526,44 +13985,32 @@ export class Renderer {
     const sig = this.overlaySignature(s, selected, lod);
     const ssBucket = this.chunkScaleBucket();
     const SS = this.chunkSS(lod, ssBucket);
-    const r = this.visibleChunkRange(24);
-    const view = this.viewportWorld();
-    const centerX = view.x - WORLD_OX + view.w / 2;
-    const centerY = view.y - WORLD_OY + view.h / 2;
-    // Orçamento de rebake: assinatura mudou (dia, obra, seleção de
-    // campo) NÃO reassava os ~15 chunks visíveis num quadro só — era
-    // o engasgo de centenas de ms. Serve o canvas velho (stale) e
-    // reassava do centro para a borda até o orçamento do degrau;
-    // chunk sem canvas nenhum tem prioridade (buraco não pode).
-    const wanted: { cx: number; cy: number; id: string; dist: number }[] = [];
-    for (let cy = r.cy0; cy <= r.cy1; cy++) {
-      for (let cx = r.cx0; cx <= r.cx1; cx++) {
-        const b = chunkBounds(cx, cy);
-        wanted.push({
-          cx, cy, id: `ov:${cx},${cy}@${lod}.${ssBucket}`,
-          dist: Math.hypot((b.x0 + b.x1) / 2 - centerX,
-            (b.y0 + b.y1) / 2 - centerY),
-        });
-      }
-    }
-    wanted.sort((a, b) => a.dist - b.dist);
+    // Orçamento de rebake GLOBAL (FrameBakeBudget): assinatura mudou
+    // ou área nova revelada NÃO reassava todos os chunks num quadro
+    // só — chunk sem canvas nenhum tinha bypass sem teto (até 28
+    // bakes + 35MB de canvas num quadro no zoom-out do celular).
+    // Agora: no máximo 2 chunks novos/quadro e tudo debita do mesmo
+    // orçamento do terreno/entidade; o resto entra nos próximos
+    // quadros do centro para a borda sobre terreno/backdrop.
+    const wanted = this.wantedChunks(s, "ov:", lod, ssBucket);
     const out: ChunkSprite[] = [];
     const prevPreview = this.preview;
     this.preview = null;
-    const budgetMs = this.adaptiveQuality().chunkBudgetMs;
-    const t0 = performance.now();
-    let baked = 0;
+    const budget = this.bakeBudget();
+    let bakedNew = 0;
     try {
       for (const w of wanted) {
         const b = chunkBounds(w.cx, w.cy);
         const cached = this.overlayCache.get(w.id);
         const fresh = cached && cached.sig === sig;
         const mustBake = !cached;
-        if (!fresh && (mustBake || baked === 0
-          || performance.now() - t0 < budgetMs)) {
+        if (!fresh && budget.canBake()
+          && (!mustBake || bakedNew < 2)) {
+          const bakeT0 = performance.now();
           const c = this.bakeOverlayChunk(s, pal, b, SS, selected);
+          budget.charge(performance.now() - bakeT0);
           if (c) {
-            baked += 1;
+            if (mustBake) bakedNew += 1;
             this.overlayCache.delete(w.id);
             this.overlayCache.set(w.id, { sig, canvas: c });
             out.push({ id: w.id, canvas: c, x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
@@ -13832,6 +14279,12 @@ export class Renderer {
       text: ["Cabana da coroa", "Casa da aldeia", "Prefeitura da vila", "Prefeitura da cidade", "Palácio da capital", "Prefeitura real"][s.tier ?? 0] ?? "Casa Central",
       size: 12.5, color: "#6e4a1e", font: "Cinzel, Georgia, serif", weight: 700,
     });
+    for (const l of this.generatedSettlementLabels(s, inView)) {
+      out.push({
+        x: l.x, y: l.y, text: l.text, size: 12.5,
+        color: "#4a3826", font: "Cinzel, Georgia, serif", weight: 700,
+      });
+    }
     for (const cave of this.cavesCached()) {
       if (!(s.cavesFound ?? []).includes(cave.id) || !inView(cave.x, cave.y)) continue;
       out.push({

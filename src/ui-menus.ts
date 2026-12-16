@@ -15,6 +15,15 @@
 // - gavetas (Reino/Terra/Mundo/Mais) e Cartas fecham os popovers;
 // - rolagem interna contida (overscroll-behavior) e safe-area respeitada
 //   pela margem mínima; z-index segue a escala documentada no theme.css.
+//
+// REGRA DO X (print do Richard, gaveta Reino sem fechar visível): o botão
+// de fechar NUNCA mora dentro da área rolável nem no fim de uma fileira
+// rolável — era assim que ele sumia (abas do governo: X depois das 9 abas
+// numa nav overflow-x-auto; Construir/seleção/popovers: cabeçalho dentro
+// do overflow-y-auto, rolava para fora). Todo menu/gaveta/diálogo tem o
+// X ≥44px fixo no topo, irmão da área que rola (cabeçalho shrink-0 ou
+// absolute sobre o cartão), altura máxima com rolagem interna e saída
+// por toque fora/Esc/X/escolher. Contrato em tests/ui-menus-contract.
 
 export interface PopoverAnchor {
   left: number;
@@ -38,9 +47,24 @@ export interface PopoverPosition {
   top: number;
 }
 
-/** Largura útil do popover: a preferida, sem passar da viewport − margens. */
-export function popoverWidth(preferred: number, viewportWidth: number, margin = 8): number {
-  return Math.max(0, Math.min(preferred, viewportWidth - margin * 2));
+/** Recuos da safe-area (notch/home indicator), lidos das vars do theme.css. */
+export interface SafeInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export const NO_INSETS: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+/** Largura útil do popover: a preferida, sem passar da viewport − margens − safe-area lateral. */
+export function popoverWidth(
+  preferred: number,
+  viewportWidth: number,
+  margin = 8,
+  insets: SafeInsets = NO_INSETS,
+): number {
+  return Math.max(0, Math.min(preferred, viewportWidth - margin * 2 - insets.left - insets.right));
 }
 
 /**
@@ -59,17 +83,22 @@ export function clampPopoverPosition(
   viewport: PopoverViewport,
   margin = 8,
   gap = 8,
+  insets: SafeInsets = NO_INSETS,
 ): PopoverPosition {
-  const maxLeft = Math.max(margin, viewport.width - size.width - margin);
-  const left = Math.min(Math.max(anchor.right - size.width, margin), maxLeft);
+  // bordas úteis: margem + safe-area de cada lado (notch em paisagem,
+  // home indicator embaixo) — o popover nunca nasce embaixo deles
+  const minLeft = margin + insets.left;
+  const minTop = margin + insets.top;
+  const maxLeft = Math.max(minLeft, viewport.width - size.width - margin - insets.right);
+  const left = Math.min(Math.max(anchor.right - size.width, minLeft), maxLeft);
 
   const below = anchor.bottom + gap;
   const above = anchor.top - gap - size.height;
-  const fitsBelow = below + size.height <= viewport.height - margin;
-  const fitsAbove = above >= margin;
+  const fitsBelow = below + size.height <= viewport.height - margin - insets.bottom;
+  const fitsAbove = above >= minTop;
   const preferredTop = fitsBelow || !fitsAbove ? below : above;
-  const maxTop = Math.max(margin, viewport.height - size.height - margin);
-  const top = Math.min(Math.max(preferredTop, margin), maxTop);
+  const maxTop = Math.max(minTop, viewport.height - size.height - margin - insets.bottom);
+  const top = Math.min(Math.max(preferredTop, minTop), maxTop);
 
   return { left, top };
 }
