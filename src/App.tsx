@@ -13,7 +13,8 @@ TrendingUp, BellRing, Eye, EyeOff, LocateFixed, ChevronDown, Volume2, VolumeX,
 Flame, PartyPopper, Flag, Undo2, Upload, Layers, ThumbsUp,
 Mail, MailOpen, CheckCheck, Compass, Sparkles, PanelRightClose, PanelRightOpen, Check, Dices, MapPin,
 Grid3x3, Moon, Sunrise, Sunset, Lock, Map as MapIcon, Minimize2, Navigation, Pencil, Copy,
-History, Gauge, ArchiveRestore, Gem, Anvil
+History, Gauge, ArchiveRestore, Gem, Anvil,
+Cloud, CloudSnow, Waves, Footprints, DoorOpen, Music, Baby
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -22,7 +23,7 @@ OBJECTIVES, REGIONS, RESOURCES, SEASONS, SEASON_DAYS, TECHS, TERRAIN_LABELS, WOR
 CAPITAL, generateWorld, randomSeedText, worldRaster, worldRasterRegion, buildingById, pathRuns,
 continentById, cropById, lawById, regionById, resourceById, techById, threatById,
 WORLD_SIZES, worldSizeDef, POI_LABELS, activeNeighbors, activeRegions, resourceNodes,
-RESOURCE_NODE_LABELS, ORE_DEFS, oreDef, type WorldSizeId
+RESOURCE_NODE_LABELS, ORE_DEFS, oreDef, caves, type WorldSizeId
 } from "./game/data";
 import {
 BUILD_GRID_STEP, ChunkStreamer, ExploredBitset, snapToBuildGrid, tileLevelForScale, visibleTiles,
@@ -63,10 +64,11 @@ addZone, removeZone, toggleMarkNode, prospectNode, nodeDepleted,
 resourceForecast, ZONE_LABELS, progressionState, sellOre, suggestKingdomName, suggestKingName,
 type GameState, type JobId, type ToolKind, type ZoneKind,
 } from "./game/engine";
+import * as engineFase2 from "./game/engine";
 import { Renderer, FISHING_SPOTS, type AgentInfo, type MapLayer, type QualityMode } from "./game/render";
 import { advanceGameDays, isSimTickPending, runPlayerCommand, simDiagnostics, warmSimWorker } from "./game/sim-client";
 import { AmbientSound } from "./game/sound";
-import { clampPopoverPosition, popoverWidth } from "./ui-menus";
+import { clampPopoverPosition, classifyFeedback, popoverWidth } from "./ui-menus";
 
 // Ritmo de senhorio de verdade: 1 dia completo (madrugada, amanhecer,
 // manhã, tarde, entardecer e noite) = 10 minutos reais no 1x — a estação
@@ -74,8 +76,8 @@ import { clampPopoverPosition, popoverWidth } from "./ui-menus";
 // e 30x (dia de 20s, estação de ~10min) atravessa a estação inteira.
 const DAY_SECONDS = 600;
 type Speed = 0 | 1 | 2 | 4 | 12 | 30;
-// Todas as velocidades num lugar só: HUD (fileira no desktop, popover
-// no celular) e aba Menu leem daqui — nenhuma opção some por largura.
+// Todas as velocidades num lugar só: o popover "Ritmo do reino"
+// (igual em celular, tablet e PC) lê daqui — nenhuma opção some.
 const SPEED_OPTIONS: { value: Speed; label: string; hint: string; aria: string; title: string }[] = [
   { value: 0, label: "Pausa", hint: "tempo parado", aria: "Pausar o tempo", title: "Pausar (espaço)" },
   { value: 1, label: "1x", hint: "dia de 10min", aria: "Velocidade normal: um dia a cada 10 minutos reais, estação de cerca de 5 horas", title: "1x · dia = 10min, estação ≈ 5h (tecla 1)" },
@@ -192,7 +194,7 @@ type NoticeKind = "urgente" | "pedido" | "colheita" | "obra" | "mercado" | "rein
 interface Notice { id: number; text: string; kind: NoticeKind; when: string; read: boolean }
 function classifyNotice(text: string): NoticeKind {
   const low = text.toLowerCase();
-  if (/🔥|🤒|🌊|batedores|ameaça|incêndio|doença|enchente|morreu|revolta|fome|inimigo|assaltad/.test(low)) return "urgente";
+  if (/🔥|🤒|🌊|batedores|ameaça|incêndio|doença|enchente|morreu|revolta|fome|inimigo|assaltad|ladr|roub|furt|saque/.test(low)) return "urgente";
   if (/carta no sino|pedido|entrega/.test(low)) return "pedido";
   if (/colheita|semeado|pronto para colher|coleta|pesc/.test(low)) return "colheita";
   if (/obra pronta|casa central|constru|ponte|estrada/.test(low)) return "obra";
@@ -208,6 +210,438 @@ function loadNotices(): Notice[] {
     }
   } catch { /* caixa ilegível começa vazia */ }
   return [];
+}
+
+
+// =====================================================================
+// Fase 2 (UI/SOM) — consumo DEFENSIVO das APIs novas do engine (v19).
+// A outra frente adiciona weatherForecast, riverState, people,
+// personById, familyOf, ruinExpedition, soldierRanks, patrolStrength,
+// recruitSoldiers, dispatchScout, caveInterior, caveExpedition,
+// seasonSummary e dismissSeasonSummary. Importar esses nomes direto
+// quebraria o typecheck enquanto eles não existem; por isso o acesso é
+// via namespace (engineFase2) com normalização tolerante de formato:
+// quando a API existe, ela manda; quando ainda não existe (ou devolve
+// formato inesperado), a UI cai num fallback honesto a partir do estado
+// atual (clima/frente, veios da caverna, soldados/defesa, relatório da
+// estação) e as ações explicam que a expedição ainda não partiu —
+// nunca inventam recompensa nem travam a tela.
+// =====================================================================
+const fase2 = engineFase2 as unknown as Record<string, unknown>;
+type Fase2Record = Record<string, unknown>;
+const asRecord = (v: unknown): Fase2Record | null =>
+  v !== null && typeof v === "object" && !Array.isArray(v) ? v as Fase2Record : null;
+const asArray = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
+const fase2Str = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() ? v.trim() : undefined;
+const fase2Num = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+function fase2Fn(name: string): ((...args: unknown[]) => unknown) | null {
+  const fn = fase2[name];
+  return typeof fn === "function" ? fn as (...args: unknown[]) => unknown : null;
+}
+function callFase2(name: string, ...args: unknown[]): unknown {
+  const fn = fase2Fn(name);
+  if (!fn) return null;
+  try { return fn(...args); } catch { return null; }
+}
+const fase2Has = (name: string): boolean => fase2Fn(name) !== null;
+// constante numérica exportada (ex.: custo do batedor), se existir
+function fase2Const(pattern: RegExp): number | undefined {
+  for (const [key, value] of Object.entries(fase2)) {
+    if (pattern.test(key) && typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+// mensagem de retorno de uma ação da fase 2 (string ou {message/text})
+function fase2Message(result: unknown, fallback: string): string {
+  if (typeof result === "string" && result.trim()) return result;
+  const rec = asRecord(result);
+  const msg = fase2Str(rec?.message) ?? fase2Str(rec?.text) ?? fase2Str(rec?.result);
+  return msg ?? fallback;
+}
+
+// ------------------------------------------------------- previsão e rio
+type WeatherKind = "sol" | "chuva" | "neve" | "neblina" | "vento" | "calor" | "nublado" | "muda";
+const WEATHER_SHORT: Record<WeatherKind, string> = {
+  sol: "Sol", chuva: "Chuva", neve: "Neve", neblina: "Neblina",
+  vento: "Vento", calor: "Calor", nublado: "Nublado", muda: "Mudando",
+};
+function weatherKind(raw: unknown): WeatherKind {
+  const t = String(raw ?? "").toLowerCase();
+  if (/chuva|rain|temporal|aguaceiro/.test(t)) return "chuva";
+  if (/neve|nevasca|snow|geada|frost|gelo/.test(t)) return "neve";
+  if (/neblina|fog|névoa|nevoa|bruma/.test(t)) return "neblina";
+  if (/vento|wind|tempestade|areia/.test(t)) return "vento";
+  if (/calor|heat|quente/.test(t)) return "calor";
+  if (/nublado|cloud|encoberto/.test(t)) return "nublado";
+  if (/sol|sun|limpo|claro/.test(t)) return "sol";
+  return "muda";
+}
+interface ForecastDayUI { kind: WeatherKind; label: string; when: string; effect?: string }
+function forecastUI(s: GameState): ForecastDayUI[] {
+  const whens = ["Hoje", "Amanhã", "+2 dias"];
+  const raw = callFase2("weatherForecast", s, 3);
+  const list = asArray(raw).length ? asArray(raw)
+    : asArray(asRecord(raw)?.days).length ? asArray(asRecord(raw)?.days)
+    : asArray(asRecord(raw)?.forecast);
+  const days: ForecastDayUI[] = list.slice(0, 3).map((entry, i) => {
+    if (typeof entry === "string") {
+      const kind = weatherKind(entry);
+      return { kind, label: WEATHER_SHORT[kind], when: whens[i] ?? `+${i} dias` };
+    }
+    const rec = asRecord(entry) ?? {};
+    const kind = weatherKind(rec.weather ?? rec.kind ?? rec.id ?? rec.label ?? rec.name);
+    const offset = fase2Num(rec.inDays) ?? fase2Num(rec.dayOffset) ?? fase2Num(rec.offset) ?? i;
+    return {
+      kind,
+      label: fase2Str(rec.shortLabel) ?? WEATHER_SHORT[kind],
+      when: fase2Str(rec.when) ?? whens[offset] ?? `+${offset} dias`,
+      effect: fase2Str(rec.effect) ?? fase2Str(rec.desc) ?? fase2Str(rec.hint),
+    };
+  });
+  if (days.length >= 3) return days;
+  // Fallback sem a API: a frente atual dura weatherDaysLeft; depois
+  // disso o céu "muda" — a UI não finge saber o que vem.
+  const left = Math.max(1, s.weatherDaysLeft ?? 1);
+  const cur = weatherKind(s.season === 3 && s.weather === "chuva" ? "neve" : s.weather);
+  return whens.map((when, i) => i < left
+    ? { kind: cur, label: WEATHER_SHORT[cur], when, effect: WEATHER_LABELS[s.weather]?.effect }
+    : { kind: "muda" as WeatherKind, label: WEATHER_SHORT.muda, when, effect: "A frente atual termina: o céu pode virar." });
+}
+interface RiverUI { level: number; label: string; alert: boolean; flood: boolean; note: string }
+function riverUI(s: GameState): RiverUI {
+  const raw = callFase2("riverState", s);
+  const rec = asRecord(raw);
+  if (rec || typeof raw === "number" || typeof raw === "string") {
+    const rawLevel = fase2Num(rec?.level) ?? fase2Num(rec?.nivel) ?? fase2Num(rec?.height)
+      ?? (typeof raw === "number" ? raw : undefined) ?? 0.72;
+    const flood = rec?.flood === true || rec?.cheia === true || rec?.flooding === true || rawLevel >= 1.28;
+    const level = Math.max(0, Math.min(1, rawLevel / 1.6));
+    const risk = fase2Num(rec?.floodRisk) ?? fase2Num(rec?.riscoCheia) ?? 0;
+    const label = fase2Str(rec?.label) ?? fase2Str(rec?.name) ?? fase2Str(rec?.status)
+      ?? (typeof raw === "string" ? raw : undefined)
+      ?? (flood ? "Cheia do rio" : rawLevel >= 1.05 ? "Rio cheio" : rawLevel <= 0.45 ? "Rio baixo" : "Rio normal");
+    return {
+      level,
+      label: label.charAt(0).toUpperCase() + label.slice(1),
+      flood,
+      alert: flood || rawLevel >= 1.22 || risk >= 0.6,
+      note: fase2Str(rec?.note) ?? fase2Str(rec?.desc) ?? fase2Str(rec?.hint)
+        ?? (flood
+          ? "Cheia no rio: pesca e moinho rendem, mas margem e ponte pedem cuidado."
+          : rawLevel >= 1.05
+            ? "Rio cheio: peixe sobe e o moinho gira forte; de olho na margem."
+            : rawLevel <= 0.45
+              ? "Rio baixo: pesca magra e moinho preguiçoso até a próxima chuva."
+              : "Nível tranquilo para pesca, moinho e travessia."),
+    };
+  }
+  // Fallback heurístico do clima atual (documentado, sem fingir medição)
+  const raining = s.weather === "chuva";
+  const level = raining && s.season === 0 ? 0.74 : raining ? 0.62
+    : (s.dryDays ?? 0) > 10 ? 0.26 : 0.45;
+  return {
+    level, flood: false, alert: level >= 0.78,
+    label: level >= 0.72 ? "Rio cheio" : level <= 0.3 ? "Rio baixo" : raining ? "Rio subindo" : "Rio calmo",
+    note: raining
+      ? "Chuva alimenta o rio: peixe e moinho agradecem; margem baixa pede olho."
+      : level <= 0.3
+        ? "Seca longa baixou o rio: pesca magra até chover de novo."
+        : "Nível tranquilo para pesca, moinho e travessia.",
+  };
+}
+
+// ------------------------------------------------- pessoas e famílias
+interface PersonUI {
+  id: string; name: string; age?: number; job?: string; mood?: string;
+  family?: string; spouse?: string; children: string[]; memory?: string;
+}
+function personNameOf(v: unknown): string | undefined {
+  if (typeof v === "string") return v.trim() || undefined;
+  const rec = asRecord(v);
+  return fase2Str(rec?.name) ?? fase2Str(rec?.nome);
+}
+function normalizePerson(raw: unknown, peopleById: Map<string, Fase2Record>): PersonUI | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const name = fase2Str(rec.name) ?? fase2Str(rec.nome);
+  if (!name) return null;
+  const resolve = (v: unknown): string | undefined => {
+    const direct = personNameOf(v);
+    if (direct && !peopleById.has(direct)) return direct;
+    const byId = typeof v === "string" ? peopleById.get(v) : undefined;
+    return byId ? fase2Str(byId.name) ?? fase2Str(byId.nome) : direct;
+  };
+  const childRaw = asArray(rec.children).length ? asArray(rec.children)
+    : asArray(rec.filhos).length ? asArray(rec.filhos) : asArray(rec.childrenIds);
+  const memoryRaw = rec.memory ?? rec.memoria ?? rec.memories ?? rec.lastEvent ?? rec.lembranca;
+  const memory = typeof memoryRaw === "string" ? memoryRaw
+    : asArray(memoryRaw).map((m) => personNameOf(m) ?? fase2Str(asRecord(m)?.text)).filter(Boolean).join(" · ") || undefined;
+  const moodNum = fase2Num(rec.mood) ?? fase2Num(rec.happiness);
+  const jobRaw = fase2Str(rec.jobLabel) ?? fase2Str(rec.job) ?? fase2Str(rec.trade)
+    ?? fase2Str(rec.oficio) ?? fase2Str(rec.role);
+  const jobSpecial: Record<string, string> = {
+    crianca: "criança", aposentado: "aposentado(a)", ocioso: "sem ofício fixo",
+    soldado: "soldado da guarda", batedor: "batedor da coroa",
+  };
+  return {
+    id: String(rec.id ?? name),
+    name,
+    age: fase2Num(rec.ageYears) ?? fase2Num(rec.age) ?? fase2Num(rec.idade),
+    job: jobRaw ? (JOB_LABELS[jobRaw as JobId] ?? jobSpecial[jobRaw] ?? jobRaw) : undefined,
+    mood: fase2Str(rec.humor)
+      ?? (moodNum !== undefined
+        ? `${moodNum >= 70 ? "radiante" : moodNum >= 50 ? "tranquilo(a)" : moodNum >= 32 ? "cansado(a)" : "abatido(a)"} (${Math.round(moodNum)}/100)`
+        : undefined),
+    family: fase2Str(rec.familyName) ?? fase2Str(rec.surname) ?? fase2Str(rec.familia) ?? fase2Str(rec.family),
+    spouse: resolve(rec.spouse ?? rec.spouseId ?? rec.partner ?? rec.partnerId ?? rec.conjuge),
+    children: childRaw.map(resolve).filter((c): c is string => Boolean(c)),
+    memory,
+  };
+}
+function peopleRecords(s: GameState): Fase2Record[] {
+  const fromFn = callFase2("people", s);
+  const list = asArray(fromFn).length ? asArray(fromFn)
+    : asArray((s as unknown as Fase2Record).people);
+  return list.map(asRecord).filter((r): r is Fase2Record => r !== null);
+}
+// Resolve o aldeão tocado (agente do render) para a pessoa do engine:
+// personById pelo id/nome, depois people() por id/nome, e familyOf
+// completa cônjuge/filhos quando a ficha vem enxuta.
+function resolvePersonUI(s: GameState, agentId: string, agentName: string, agentRole?: string): PersonUI | null {
+  const records = peopleRecords(s);
+  const byId = new Map(records.map((r) => [String(r.id ?? ""), r]));
+  let raw: unknown = callFase2("personById", s, agentId)
+    ?? callFase2("personById", s, agentName);
+  if (!asRecord(raw)) {
+    // o agente do render não carrega personId: casa pelo primeiro nome
+    // ("Ana · Agricultor(a)") preferindo quem tem o mesmo ofício
+    const firstName = agentName.split("·")[0]?.trim() ?? agentName;
+    const roleJob: Record<string, string> = {
+      agricultor: "agricultores", lenhador: "lenhadores", mineiro: "mineiros",
+      construtor: "construtores", ferreiro: "ferreiros", escriba: "escribas",
+      sacerdote: "sacerdotes", comerciante: "comerciantes", vaqueiro: "vaqueiros",
+      pescador: "pescadores", soldado: "soldado", crianca: "crianca",
+    };
+    const wantedJob = agentRole ? roleJob[agentRole] : undefined;
+    const candidates = records.filter((r) => String(r.id ?? "") === agentId
+      || fase2Str(r.name) === agentName || fase2Str(r.nome) === agentName
+      || (fase2Str(r.name)?.split(" ")[0] === firstName));
+    raw = candidates.find((r) => wantedJob && fase2Str(r.job) === wantedJob)
+      ?? candidates[0] ?? null;
+  }
+  const person = normalizePerson(raw, byId);
+  if (!person) return null;
+  if (!person.spouse || person.children.length === 0 || !person.family) {
+    const famRaw = callFase2("familyOf", s, person.id) ?? callFase2("familyOf", s, person.name);
+    const fam = asRecord(famRaw);
+    const members = asArray(famRaw).length ? asArray(famRaw) : asArray(fam?.members);
+    if (fam) {
+      person.spouse ??= personNameOf(fam.spouse ?? fam.partner ?? fam.conjuge)
+        ?? (() => { const r = byId.get(String(fam.spouseId ?? "")); return r ? fase2Str(r.name) : undefined; })();
+      if (person.children.length === 0) {
+        person.children = asArray(fam.children ?? fam.filhos)
+          .map((c) => personNameOf(c) ?? (() => { const r = byId.get(String(c)); return r ? fase2Str(r.name) : undefined; })())
+          .filter((c): c is string => Boolean(c));
+      }
+      person.family ??= fase2Str(fam.familyName) ?? fase2Str(fam.surname) ?? fase2Str(fam.name);
+    }
+    if (members.length) {
+      const memberRecs = members.map(asRecord).filter((r): r is Fase2Record => r !== null);
+      if (!person.family) {
+        const surnames = memberRecs.map((m) => fase2Str(m.familyName) ?? fase2Str(m.surname)).filter(Boolean);
+        if (surnames[0]) person.family = surnames[0];
+      }
+      if (!person.spouse) {
+        const partner = memberRecs.find((m) =>
+          String(m.id ?? "") !== person.id
+          && (String(m.partnerId ?? "") === person.id
+            || memberRecs.some((x) => String(x.id ?? "") === person.id && String(x.partnerId ?? "") === String(m.id ?? ""))));
+        if (partner) person.spouse = fase2Str(partner.name);
+      }
+      if (person.children.length === 0) {
+        person.children = memberRecs
+          .filter((m) => String(m.id ?? "") !== person.id
+            && fase2Str(m.name) !== person.spouse
+            && ((fase2Num(m.ageYears) ?? 99) < 18 || fase2Str(m.job) === "crianca"))
+          .map((m) => fase2Str(m.name))
+          .filter((c): c is string => Boolean(c));
+      }
+    }
+  }
+  return person;
+}
+
+// ------------------------------------------- guarda, patrulha, batedor
+interface GuardUI {
+  recruits: number; soldiers: number; guards: number; veterans?: number;
+  patrol: number; patrolLabel: string; cap: number;
+}
+function guardUI(s: GameState): GuardUI {
+  const ranksRaw = callFase2("soldierRanks", s)
+    ?? (s as unknown as Fase2Record).soldierRanks;
+  const ranks = asRecord(ranksRaw);
+  const fromArray = (pattern: RegExp): number | undefined => {
+    for (const entry of asArray(ranksRaw)) {
+      const rec = asRecord(entry);
+      const label = `${fase2Str(rec?.rank) ?? ""} ${fase2Str(rec?.name) ?? ""} ${fase2Str(rec?.id) ?? ""}`;
+      if (pattern.test(label)) return fase2Num(rec?.count) ?? fase2Num(rec?.qty) ?? fase2Num(rec?.n);
+    }
+    return undefined;
+  };
+  const patrolRaw = callFase2("patrolStrength", s);
+  const patrolRec = asRecord(patrolRaw);
+  const patrol = fase2Num(patrolRec?.strength) ?? fase2Num(patrolRec?.power)
+    ?? (typeof patrolRaw === "number" ? patrolRaw : undefined)
+    ?? Math.round(defensePower(s));
+  return {
+    recruits: fase2Num(ranks?.recruits) ?? fase2Num(ranks?.recrutas) ?? fromArray(/recrut/i) ?? 0,
+    soldiers: fase2Num(ranks?.soldiers) ?? fase2Num(ranks?.soldados) ?? fromArray(/soldado/i) ?? s.soldiers,
+    guards: fase2Num(ranks?.guardasReais) ?? fase2Num(ranks?.guards) ?? fase2Num(ranks?.guardas) ?? fromArray(/guarda/i) ?? 0,
+    veterans: fase2Num(ranks?.veterans) ?? fase2Num(ranks?.veteranos) ?? fromArray(/veteran/i),
+    patrol,
+    patrolLabel: fase2Str(patrolRec?.label) ?? fase2Str(patrolRec?.desc)
+      ?? (patrol >= 60 ? "patrulha forte nas estradas" : patrol >= 25 ? "patrulha presente" : patrol > 0 ? "patrulha fina" : "sem patrulha: estradas por conta própria"),
+    cap: soldierCap(s),
+  };
+}
+const scoutCostLabel = (): string => {
+  const gold = fase2Const(/scout.*(cost|gold)|batedor.*(custo|ouro)/i);
+  return gold !== undefined ? ` · ${gold} ouro` : " · 18 ouro · 12 comida";
+};
+
+// ------------------------------------------------- caverna por dentro
+interface CaveDepthUI { depth: number; label: string; risk: string; reward: string }
+interface CaveVeinUI { oreId: string; name: string; color: string; accent: string }
+interface CaveUI { name: string; depths: CaveDepthUI[]; veins: CaveVeinUI[]; note?: string; cooldownDaysLeft: number; extracted: number }
+function caveUI(s: GameState, caveId: string): CaveUI {
+  const cave = caves().find((c) => c.id === caveId);
+  const raw = callFase2("caveInterior", s, caveId);
+  const rec = asRecord(raw);
+  const depthList = asArray(rec?.depths).length ? asArray(rec?.depths) : asArray(rec?.levels);
+  const fallbackDepths: CaveDepthUI[] = [
+    { depth: 1, label: "Rasa", risk: "risco baixo", reward: "veios da entrada e gemas comuns" },
+    { depth: 2, label: "Funda", risk: "risco médio: pedra solta e morcegos", reward: "gemas boas e chance de diamante" },
+    { depth: 3, label: "Abismo", risk: "risco alto: desmoronamento e feridos", reward: "diamante e relíquia da montanha" },
+  ];
+  const riskByDepth = asRecord(rec?.riskByDepth);
+  const depths = depthList.length
+    ? depthList.slice(0, 3).map((entry, i) => {
+        const d = asRecord(entry) ?? {};
+        return {
+          depth: fase2Num(d.depth) ?? fase2Num(d.level) ?? i + 1,
+          label: fase2Str(d.label) ?? fase2Str(d.name) ?? fallbackDepths[i]?.label ?? `Nível ${i + 1}`,
+          risk: fase2Str(d.risk) ?? fase2Str(d.risco)
+            ?? (fase2Num(d.riskPct) !== undefined ? `risco de ${Math.round(fase2Num(d.riskPct)!)}%` : fallbackDepths[i]?.risk ?? ""),
+          reward: fase2Str(d.reward) ?? fase2Str(d.recompensa) ?? fase2Str(d.desc) ?? fallbackDepths[i]?.reward ?? "",
+        };
+      })
+    : fallbackDepths.map((d) => {
+        const risk = fase2Num(riskByDepth?.[String(d.depth)]);
+        return risk !== undefined
+          ? { ...d, risk: `risco de desabamento ${Math.round(risk * 100)}%` }
+          : d;
+      });
+  const veinList = asArray(rec?.veins).length ? asArray(rec?.veins) : asArray(rec?.veios);
+  let veins: CaveVeinUI[] = veinList.map((entry) => {
+    const v = asRecord(entry) ?? {};
+    const oreId = fase2Str(v.ore) ?? fase2Str(v.oreId) ?? fase2Str(v.id) ?? "diamante";
+    const def = ORE_DEFS.find((o) => o.id === oreId);
+    return {
+      oreId,
+      name: fase2Str(v.name) ?? def?.name ?? oreId,
+      color: fase2Str(v.color) ?? def?.color ?? "#eaf6ff",
+      accent: fase2Str(v.accent) ?? def?.accent ?? "#9fd8ff",
+    };
+  });
+  if (veins.length === 0) {
+    // fallback: os veios reais que a seed plantou nesta caverna
+    veins = resourceNodes()
+      .filter((n) => n.caveId === caveId && n.ore)
+      .map((n) => {
+        const def = oreDef(n.ore!);
+        return { oreId: def.id, name: def.name, color: def.color, accent: def.accent };
+      });
+    if (veins.length === 0) {
+      const def = oreDef("diamante");
+      veins = [{ oreId: def.id, name: def.name, color: def.color, accent: def.accent }];
+    }
+  }
+  return {
+    name: fase2Str(rec?.name) ?? cave?.name ?? "Caverna descoberta",
+    depths, veins,
+    note: fase2Str(rec?.note) ?? fase2Str(rec?.desc),
+    cooldownDaysLeft: fase2Num(rec?.cooldownDaysLeft) ?? 0,
+    extracted: fase2Num(rec?.extracted) ?? 0,
+  };
+}
+
+// ------------------------------------------------ resumo da estação
+interface SeasonSummaryUI { title: string; subtitle?: string; lines: string[]; key: string }
+function seasonSummaryUI(s: GameState, manual = false): SeasonSummaryUI | null {
+  const raw = callFase2("seasonSummary", s)
+    ?? (s as unknown as Fase2Record).seasonSummary;
+  const rec = asRecord(raw);
+  if (rec || (Array.isArray(raw) && raw.length)) {
+    const rawLines = Array.isArray(raw) ? raw
+      : asArray(rec?.lines).length ? asArray(rec?.lines)
+      : asArray(rec?.items).length ? asArray(rec?.items) : asArray(rec?.stats);
+    const lines = rawLines.map((entry) => {
+      if (typeof entry === "string") return entry;
+      const r = asRecord(entry) ?? {};
+      const label = fase2Str(r.label) ?? fase2Str(r.name) ?? "";
+      const value = fase2Str(r.value) ?? (fase2Num(r.value) !== undefined ? String(fase2Num(r.value)) : "");
+      return label && value ? `${label}: ${value}` : label || value;
+    }).filter(Boolean);
+    const text = fase2Str(rec?.text) ?? fase2Str(rec?.body);
+    if (text && lines.length === 0) lines.push(text);
+    if (lines.length === 0 && rec && fase2Num(rec.born) !== undefined) {
+      const signed = (n: number) => `${n >= 0 ? "+" : ""}${Math.round(n)}`;
+      lines.push(
+        `Povo: ${fase2Num(rec.born) ?? 0} nascimentos/chegadas, ${fase2Num(rec.died) ?? 0} mortes/partidas. População ${fase2Num(rec.pop) ?? s.pop}.`,
+        `Colheita: ${fase2Num(rec.harvested) ?? 0} de comida dos campos em ${fase2Num(rec.harvests) ?? 0} colheita(s). Comida: entraram ${fase2Num(rec.foodIn) ?? 0}, saíram ${fase2Num(rec.foodOut) ?? 0}.`,
+        `Ouro: ${signed(fase2Num(rec.goldDelta) ?? 0)} na estação (entraram ${fase2Num(rec.goldIn) ?? 0}, saíram ${fase2Num(rec.goldOut) ?? 0}).`,
+        ...(fase2Str(rec.eraName) ? [`Era do reino: ${fase2Str(rec.eraName)}.`] : []),
+        ...(fase2Str(rec.nextGoal) ? [`Próximo passo: ${fase2Str(rec.nextGoal)}`] : []),
+        ...(fase2Str(rec.forecastLabel) ? [`Céu e rio à frente: ${fase2Str(rec.forecastLabel)}`] : []),
+      );
+    }
+    if (lines.length) {
+      const title = fase2Str(rec?.title) ?? "Resumo da estação";
+      return {
+        title,
+        subtitle: fase2Str(rec?.subtitle)
+          ?? (fase2Str(rec?.season)
+            ? `${fase2Str(rec?.season)} do ano ${fase2Num(rec?.year) ?? s.year} terminou · ${s.kingdomName}`
+            : `${SEASONS[s.season]} · ano ${s.year} · ${s.kingdomName}`),
+        lines,
+        key: `${s.year}-${s.season}-${title}-${lines.join("|").length}`,
+      };
+    }
+  }
+  if (s.report && s.report.length) {
+    return {
+      title: "Resumo da estação",
+      subtitle: `${SEASONS[s.season]} · ano ${s.year} · ${s.kingdomName}`,
+      lines: s.report,
+      key: `${s.year}-${s.season}-report-${s.report.join("|").length}`,
+    };
+  }
+  if (!manual) return null;
+  const st = s.seasonStats;
+  return {
+    title: "Resumo da estação",
+    subtitle: `${SEASONS[s.season]} · ano ${s.year} · dia ${s.day + 1} de ${SEASON_DAYS} · ${s.kingdomName}`,
+    lines: [
+      `A estação ainda está andando: faltam ${SEASON_DAYS - s.day} dias para ${(SEASONS[(s.season + 1) % 4] ?? "").toLowerCase()}.`,
+      `Comida: entraram ${Math.round(st?.foodIn ?? 0)}, saíram ${Math.round(st?.foodOut ?? 0)} (${st?.harvests ?? 0} colheitas).`,
+      `Ouro: entraram ${Math.round(st?.goldIn ?? 0)}, saíram ${Math.round(st?.goldOut ?? 0)}.`,
+      `Povo: ${st?.births ?? 0} chegadas/nascimentos, ${st?.deaths ?? 0} mortes. População ${s.pop}.`,
+      `Esperança ${Math.round(s.hope)} · descontentamento ${Math.round(s.discontent)} · ${forecast(s)}.`,
+    ],
+    key: `manual-${s.year}-${s.season}-${s.day}`,
+  };
 }
 
 const fmt = (n: number) => Math.floor(n).toLocaleString("pt-BR");
@@ -242,7 +676,8 @@ function AnchoredPopover(props: {
       const panel = panelRef.current;
       if (!anchorEl || !panel) return;
       const a = anchorEl.getBoundingClientRect();
-      if (a.width === 0 && a.height === 0) { props.onClose(); return; } // âncora sumiu (ex.: girou p/ desktop)
+      // âncora sem tamanho (layout ainda não mediu): clamp encosta na
+      // margem em vez de fechar o menu na cara do jogador
       setPos(clampPopoverPosition(
         { left: a.left, right: a.right, top: a.top, bottom: a.bottom },
         { width: panel.offsetWidth, height: panel.offsetHeight },
@@ -297,12 +732,13 @@ function ProgressionTrail(props: { snap: GameState }) {
   const nextPr = nextObjective ? objectiveProgress(snap, nextObjective.id) : null;
   return (
     <section aria-label="Trilha de progressão do reino"
-      className="rounded-2xl border border-[rgba(232,196,118,0.4)] bg-[linear-gradient(165deg,rgba(92,66,38,0.55),rgba(48,34,20,0.6))] p-3">
-      <h3 className="font-display flex items-center gap-2 font-bold">
-        <Crown className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
-        Trilha do reino · {prog.stageName}
+      className="trail-card rounded-2xl bg-[linear-gradient(165deg,rgba(92,66,38,0.5),rgba(48,34,20,0.55))] p-3">
+      <h3 className="font-display flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold leading-tight">
+        <Crown className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+        <span className="whitespace-nowrap">Trilha do reino</span>
+        <span className="whitespace-nowrap text-[var(--accent-bright)]">· {prog.stageName}</span>
         {prog.nextStageName ? (
-          <span className="text-[12px] font-bold text-[var(--dim)]">→ {prog.nextStageName}</span>
+          <span className="ml-auto whitespace-nowrap text-[12px] font-bold text-[var(--dim)]">→ {prog.nextStageName}</span>
         ) : null}
       </h3>
       <ol className="mt-2.5 grid grid-cols-6 gap-1" aria-label={`Etapa atual: ${prog.stageName}, ${stageIdx + 1} de ${TIERS.length}`}>
@@ -321,7 +757,7 @@ function ProgressionTrail(props: { snap: GameState }) {
               }`}>
                 {done ? "✓" : i + 1}
               </span>
-              <span className={`w-full break-words text-[10px] font-bold leading-tight sm:text-[11px] ${
+              <span className={`w-full whitespace-nowrap text-[9px] font-bold leading-tight tracking-tight min-[400px]:text-[10.5px] sm:text-[11px] ${
                 current ? "text-[var(--accent-bright)]" : done ? "text-[var(--parchment-dim)]" : "text-[var(--dim)]"
               }`}>
                 {t.name}
@@ -541,13 +977,23 @@ export function App() {
   const [screen, setScreen] = useState<"menu" | "game">("menu");
   const gameRef = useRef<GameState | null>(null);
   const [snap, setSnap] = useState<GameState | null>(null);
-  const [speed, setSpeed] = useState<Speed>(1);
+  const [speed, setSpeedState] = useState<Speed>(1);
+  // despausar volta à velocidade anterior (não sempre 1x): quem estava
+  // no 12x e pausou para olhar um problema retoma o 12x no play/espaço.
+  const lastSpeedRef = useRef<Speed>(1);
+  const setSpeed = useCallback((next: Speed) => {
+    if (next > 0) lastSpeedRef.current = next;
+    setSpeedState(next);
+  }, []);
+  const resumeSpeed = useCallback(() => setSpeed(lastSpeedRef.current), [setSpeed]);
   const [tab, setTab] = useState<Tab>("reino");
   const [panelOpen, setPanelOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [notices, setNotices] = useState<Notice[]>(loadNotices);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ id: number; text: string } | null>(null);
+  // pulso discreto no HUD quando uma ação rotineira dá certo (sem popup)
+  const [feedbackPulse, setFeedbackPulse] = useState(0);
   const [saveNote, setSaveNote] = useState("");
   const [autoPause, setAutoPauseState] = useState<AutoPause>(loadAutoPause);
   const setAutoPause = useCallback((next: AutoPause) => {
@@ -572,16 +1018,31 @@ export function App() {
       return next.slice(0, 60);
     });
   }, []);
-  // Retorno direto do que VOCÊ fez: pílula discreta que some sozinha.
+  // Retorno do que VOCÊ fez, sem popup inferior a cada ação
+  // (classifyFeedback em ui-menus.ts): rotineiro só pulsa o HUD,
+  // importante vira carta no sino, e só erro bloqueante/essencial
+  // mostra a pílula enxuta — uma por vez, substituindo a anterior.
   const pushToasts = useCallback((texts: string[]) => {
-    const text = texts[texts.length - 1];
-    if (!text) return;
-    noticeId.current += 1;
-    setFeedback({ id: noticeId.current, text });
-  }, []);
+    const letters: string[] = [];
+    let warning: string | null = null;
+    let quiet = false;
+    for (const text of texts) {
+      const kind = classifyFeedback(text);
+      if (kind === "carta") letters.push(text);
+      else if (kind === "aviso") warning = text;
+      else quiet = true;
+    }
+    if (letters.length) notify(letters);
+    if (warning) {
+      noticeId.current += 1;
+      setFeedback({ id: noticeId.current, text: warning });
+    } else if (quiet) {
+      setFeedbackPulse((n) => n + 1);
+    }
+  }, [notify]);
   useEffect(() => {
     if (!feedback) return;
-    const t = setTimeout(() => setFeedback(null), 3400);
+    const t = setTimeout(() => setFeedback(null), 4200);
     return () => clearTimeout(t);
   }, [feedback]);
   useEffect(() => {
@@ -896,6 +1357,8 @@ export function App() {
         gameRef={gameRef}
         speed={speed}
         setSpeed={setSpeed}
+        resumeSpeed={resumeSpeed}
+        feedbackPulse={feedbackPulse}
         tab={tab}
         setTab={setTab}
         panelOpen={panelOpen}
@@ -939,10 +1402,10 @@ function FeedbackPill({ feedback }: { feedback: { id: number; text: string } | n
   return (
     <div
       key={feedback.id}
-      className="toast-pill toast-in pointer-events-none fixed bottom-[calc(148px+env(safe-area-inset-bottom))] left-1/2 z-[70] flex w-max max-w-[min(92vw,430px)] -translate-x-1/2 items-center gap-2 rounded-2xl border border-[#8a6a45]/70 bg-[#2b2118]/94 py-2.5 pl-3 pr-4 shadow-xl backdrop-blur-md md:bottom-6"
+      className="toast-pill toast-in pointer-events-none fixed bottom-[calc(148px+env(safe-area-inset-bottom))] left-1/2 z-[70] flex w-max max-w-[min(92vw,430px)] -translate-x-1/2 items-center gap-2 py-2.5 pl-3 pr-4 md:bottom-6"
       role="status" aria-live="polite"
     >
-      <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+      <ShieldAlert className="h-4 w-4 shrink-0 text-[#e8a37a]" aria-hidden />
       <span className="line-clamp-3 text-[13px] font-semibold leading-snug text-[#f6ead0]">{feedback.text}</span>
     </div>
   );
@@ -1163,7 +1626,7 @@ function OpenErrorPanel(props: {
   return (
     <div className="modal-safe fixed inset-0 z-[66] flex items-end justify-center bg-black/65 backdrop-blur-[2px] sm:items-center"
       role="dialog" aria-modal="true" aria-label={`Recuperar o mundo ${props.name}`}>
-      <div className="modal-in panel-leather max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl p-4 scroll-thin">
+      <div className="modal-in panel-leather max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto p-4 scroll-thin">
         <div className="flex items-start justify-between gap-3">
           <h2 className="font-display text-lg font-bold">Não consegui abrir {props.name}</h2>
           <button type="button" aria-label="Fechar" onClick={props.onClose}
@@ -1494,7 +1957,7 @@ function MenuScreen(props: {
           )}
 
           {showNew && (
-            <section className="panel-leather modal-in mt-7 rounded-3xl p-4" aria-label="Novo reino">
+            <section className="panel-leather modal-in mt-7 p-4" aria-label="Novo reino">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="font-display text-lg font-bold">Criar mundo novo</h2>
                 <button type="button" aria-label="Voltar" onClick={() => setShowNew(false)}
@@ -1698,8 +2161,8 @@ function InboxPanel(props: {
   return (
     <div className="fixed inset-0 z-[60] flex justify-end bg-black/45 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Central de cartas do reino">
       <button type="button" aria-label="Fechar central de cartas" onClick={props.onClose} className="absolute inset-0 cursor-default" />
-      <section className="modal-in panel-leather relative flex h-full w-[min(430px,100vw)] flex-col border-l shadow-2xl sm:w-[min(430px,94vw)]">
-        <header className="border-b border-[var(--border)] px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+      <section className="inbox-drawer modal-in panel-leather relative flex h-full w-[min(430px,100vw)] flex-col sm:w-[min(430px,94vw)]">
+        <header className="inbox-head shrink-0 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <div className="flex items-center gap-2.5">
           <span className="relative grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[rgba(217,164,65,0.22)]">
             <Bell className="h-6 w-6 text-[var(--accent-bright)]" aria-hidden />
@@ -1948,6 +2411,9 @@ interface GameScreenProps {
   gameRef: React.RefObject<GameState | null>;
   speed: Speed;
   setSpeed: (s: Speed) => void;
+  resumeSpeed: () => void;
+  feedbackPulse: number;
+  onOpenSpeedMenu?: () => void;
   tab: Tab;
   setTab: (t: Tab) => void;
   panelOpen: boolean;
@@ -1970,6 +2436,13 @@ interface GameScreenProps {
   notify: (texts: string[]) => void;
   unreadCount: number;
   onOpenInbox: () => void;
+  // fase 2 (UI/SOM): preenchidos pelo GameScreen ao montar os painéis
+  onEnterCave?: (caveId: string) => void;
+  sound?: AmbientSound | null;
+  soundOn?: boolean;
+  onSoundOnChange?: (on: boolean) => void;
+  onOpenPhoto?: () => void;
+  onOpenSeasonSummary?: () => void;
 }
 
 let minimapCache: { key: string; canvas: HTMLCanvasElement } | null = null;
@@ -3016,8 +3489,29 @@ function GameScreen(props: GameScreenProps) {
   const [photoLabels, setPhotoLabels] = useState(false);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [objectiveHidden, setObjectiveHidden] = useState(false);
+  // nota discreta do emblema fase/estação (junto ao controle, sem popup)
+  const [emblemNote, setEmblemNote] = useState("");
+  const emblemNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showEmblemNote = (text: string) => {
+    setEmblemNote(text);
+    if (emblemNoteTimer.current) clearTimeout(emblemNoteTimer.current);
+    emblemNoteTimer.current = setTimeout(() => setEmblemNote(""), 3600);
+  };
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [forecastOpen, setForecastOpen] = useState(false);
+  const forecastAnchorRef = useRef<HTMLElement | null>(null);
+  const [caveOpenId, setCaveOpenId] = useState<string | null>(null);
+  const [seasonCardManual, setSeasonCardManual] = useState(false);
+  const [seasonDismissedKey, setSeasonDismissedKey] = useState<string>(() => {
+    try { return localStorage.getItem("maloria-resumo-visto") ?? ""; } catch { return ""; }
+  });
+  const [seasonOptOut, setSeasonOptOut] = useState<boolean>(() => {
+    try { return localStorage.getItem("maloria-resumo-estacao-off") === "1"; } catch { return false; }
+  });
+  const [photoNote, setPhotoNote] = useState("");
+  const photoRef = useRef(false);
+  photoRef.current = photo;
   const speedAnchorRef = useRef<HTMLButtonElement | null>(null);
   const resourcesAnchorRef = useRef<HTMLButtonElement | null>(null);
   const mapAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -3032,8 +3526,9 @@ function GameScreen(props: GameScreenProps) {
   const fishingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Um menu flutuante por vez: abrir qualquer um fecha todos os outros.
   // Era assim que menus ficavam presos sobrepostos sem fechar.
-  const closeFloating = (except?: "build" | "map" | "resources" | "selection" | "panel" | "fishing" | "speed") => {
+  const closeFloating = (except?: "build" | "map" | "resources" | "selection" | "panel" | "fishing" | "speed" | "forecast") => {
     if (except !== "speed") setSpeedMenuOpen(false);
+    if (except !== "forecast") setForecastOpen(false);
     if (except !== "build") setBuildMenuOpen(false);
     if (except !== "map") setMapMenuOpen(false);
     if (except !== "resources") setResourcesOpen(false);
@@ -3045,6 +3540,19 @@ function GameScreen(props: GameScreenProps) {
     }
   };
   const openInbox = () => { closeFloating(); props.onOpenInbox(); };
+  const openForecast = (anchor: HTMLElement) => {
+    forecastAnchorRef.current = anchor;
+    if (forecastOpen) setForecastOpen(false);
+    else { closeFloating("forecast"); setForecastOpen(true); }
+  };
+  const enterPhoto = () => {
+    closeFloating();
+    props.setPanelOpen(false);
+    setJourneyOpen(false);
+    setCaveOpenId(null);
+    setPhotoNote("Arraste e pinçe para enquadrar · Capturar PNG salva a foto");
+    setPhoto(true);
+  };
   const fishingDir = useRef(1);
   useEffect(() => () => { if (fishingTimer.current) clearTimeout(fishingTimer.current); }, []);
   useEffect(() => {
@@ -3075,6 +3583,22 @@ function GameScreen(props: GameScreenProps) {
   const soundRef = useRef<AmbientSound | null>(null);
   if (!soundRef.current) soundRef.current = new AmbientSound();
   const [soundOn, setSoundOn] = useState(soundRef.current.enabled);
+  useEffect(() => {
+    // nada soa antes de interação: o primeiro toque/tecla retoma o som
+    // se ele já estava ligado numa visita anterior
+    const onGesture = () => soundRef.current?.resumeIfEnabled();
+    window.addEventListener("pointerdown", onGesture);
+    window.addEventListener("keydown", onGesture);
+    return () => {
+      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("keydown", onGesture);
+    };
+  }, []);
+  const prevUnreadRef = useRef(props.unreadCount);
+  useEffect(() => {
+    if (props.unreadCount > prevUnreadRef.current) soundRef.current?.letterBell();
+    prevUnreadRef.current = props.unreadCount;
+  }, [props.unreadCount]);
   const pendingDemolishRef = useRef<string | null>(null);
   const { snap, gameRef, speed } = props;
   const speedRef = useRef(speed);
@@ -3164,10 +3688,14 @@ function GameScreen(props: GameScreenProps) {
                 soundRef.current?.bell();
               }
             }
-            soundRef.current?.setScene(
-              g.buildings.some((b) => b.built < 1),
-              dayProgress.current * 24 > 6 && dayProgress.current * 24 < 19.4,
-            );
+            soundRef.current?.setScene({
+              building: g.buildings.some((b) => b.built < 1),
+              forge: g.jobs.ferreiros > 0 && ((g.forgeQueue?.length ?? 0) > 0
+                || g.buildings.some((b) => ["forja", "ferraria", "fundicao"].includes(b.type) && b.built >= 1)),
+              daytime: dayProgress.current * 24 > 6 && dayProgress.current * 24 < 19.4,
+              weather: g.weather,
+              season: g.season,
+            });
             refreshRef.current();
             if (g.report) autosaveRef.current();
             if (g.pendingEvent || g.gameOver) dayAcc.current = 0;
@@ -3356,6 +3884,12 @@ function GameScreen(props: GameScreenProps) {
     if (building) { props.setSelected(building.slotId); return; }
     const centralR = [60, 67, 75, 86, 97, 108][g.tier ?? 0] ?? 75;
     if (Math.abs(w.x - CAPITAL.x) <= centralR && Math.abs(w.y - CAPITAL.y) <= centralR * 0.92) { props.setSelected("central"); return; }
+    const cave = caves().find((c) => (g.cavesFound ?? []).includes(c.id)
+      && Math.hypot(c.x - w.x, c.y - w.y) <= Math.max(42, reach));
+    if (cave) { props.setSelected(`caverna:${cave.id}`); return; }
+    const poi = (WORLD.pois ?? []).find((p) => exploredAt(g, p.x, p.y)
+      && Math.hypot(p.x - w.x, p.y - w.y) <= Math.max(42, reach));
+    if (poi) { props.setSelected(`poi:${poi.id}`); return; }
     const node = resourceNodes()
       .filter((n) => Math.hypot(n.x - w.x, n.y - w.y) <= Math.max(34, reach))
       .sort((a, b) => Math.hypot(a.x - w.x, a.y - w.y) - Math.hypot(b.x - w.x, b.y - w.y))[0];
@@ -3422,7 +3956,8 @@ function GameScreen(props: GameScreenProps) {
       // obra grande pede confirmação: segundo toque demole
       if (building.built >= 1 && pendingDemolishRef.current !== building.slotId) {
         pendingDemolishRef.current = building.slotId;
-        props.pushToasts([`Demolir ${buildingById(building.type)?.name ?? "obra"}? Toque nela de novo para confirmar.`]);
+        renderer.floatText(building.x, building.y - 44,
+          `Demolir ${buildingById(building.type)?.name ?? "obra"}? Toque de novo p/ confirmar`);
         return;
       }
       pendingDemolishRef.current = null;
@@ -3460,7 +3995,7 @@ function GameScreen(props: GameScreenProps) {
     if (ci >= 0) { props.doAction((gg) => removeLandRect(gg, "clearings", ci)); return; }
     const gi = (g.groves ?? []).findIndex((r) => w.x >= r.x && w.x <= r.x + r.w && w.y >= r.y && w.y <= r.y + r.h);
     if (gi >= 0) { props.doAction((gg) => removeLandRect(gg, "groves", gi)); return; }
-    props.pushToasts(["Nada seu aqui para demolir. Toque numa obra, campo, estrada, cerca, praça ou zona que você fez."]);
+    renderer.floatText(w.x, w.y - 24, "Nada seu aqui para demolir");
   };
 
   const isRectTool = (t: ToolId) => t === "campo" || t === "praca" || t === "desmatar" ||
@@ -3660,7 +4195,7 @@ function GameScreen(props: GameScreenProps) {
       pinchDist: 0, pinchMidX: 0, pinchMidY: 0,
     };
     const renderer = rendererRef.current;
-    if (renderer && isDrawTool(toolRef.current)) {
+    if (renderer && isDrawTool(toolRef.current) && !photoRef.current) {
       // arrastar de novo ajusta: a prévia aguardando sai de cena
       if (pendingRef.current) setPendingDraw(null);
       lastRectKeyRef.current = "";
@@ -3687,7 +4222,7 @@ function GameScreen(props: GameScreenProps) {
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const renderer = rendererRef.current;
     const gesture = gestureRef.current;
-    if (renderer && toolRef.current === "obra") {
+    if (renderer && toolRef.current === "obra" && !photoRef.current) {
       const pt0 = canvasPoint(e);
       updateGhost(pt0.x, pt0.y);
     }
@@ -3725,7 +4260,7 @@ function GameScreen(props: GameScreenProps) {
     gesture.vy = gesture.vy * 0.65 + (dy / dt) * 0.35;
     gesture.lastX = pt.x; gesture.lastY = pt.y; gesture.lastT = now;
 
-    if (isDrawTool(toolRef.current)) {
+    if (isDrawTool(toolRef.current) && !photoRef.current) {
       // ferramenta de desenho nunca vira pan: o dedo desenha, ponto
       const w = renderer.worldFromScreen(pt.x, pt.y);
       const pts = drawPointsRef.current;
@@ -3783,19 +4318,35 @@ function GameScreen(props: GameScreenProps) {
     if (pinchedRef.current) {
       pinchedRef.current = false;
       const pts = drawPointsRef.current;
-      if (isDrawTool(toolRef.current) && pts.length >= 2) {
+      if (isDrawTool(toolRef.current) && !photoRef.current && pts.length >= 2) {
         stagePendingDraw(toolRef.current, pts);
       } else {
         setDrawInfo("");
       }
       return;
     }
-    if (isDrawTool(toolRef.current)) {
+    if (isDrawTool(toolRef.current) && !photoRef.current) {
       finishDrawing(e.pointerType);
       return;
     }
     if (gesture.moved) {
       velocityRef.current = { x: gesture.vx, y: gesture.vy };
+      return;
+    }
+    if (photoRef.current) {
+      // foto: toque duplo aproxima/afasta; toque simples não seleciona nada
+      const nowPhoto = performance.now();
+      const lastPhotoTap = lastTapRef.current;
+      if (nowPhoto - lastPhotoTap.t < 330 && Math.hypot(pt.x - lastPhotoTap.x, pt.y - lastPhotoTap.y) < 34) {
+        lastTapRef.current = { t: 0, x: 0, y: 0 };
+        const renderer = rendererRef.current;
+        if (renderer) {
+          if (renderer.isNearMaxZoom()) renderer.fitWorld();
+          else renderer.zoomAt(pt.x, pt.y, 1.85);
+        }
+      } else {
+        lastTapRef.current = { t: nowPhoto, x: pt.x, y: pt.y };
+      }
       return;
     }
     // toque/clique sem arrastar
@@ -3918,18 +4469,18 @@ function GameScreen(props: GameScreenProps) {
     const pixi = pixiRef.current;
     const source = pixi ? pixi.captureCanvas() : canvas;
     if (!source) {
-      props.pushToasts(["Não consegui capturar a foto agora."]);
+      setPhotoNote("Não consegui capturar agora — tente de novo.");
       return;
     }
     source.toBlob((blob) => {
-      if (!blob) { props.pushToasts(["Não consegui capturar a foto agora."]); return; }
+      if (!blob) { setPhotoNote("Não consegui capturar agora — tente de novo."); return; }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = `${(snap?.kingdomName ?? "reino").toLowerCase().replace(/\s+/g, "-")}-${new Date().toISOString().slice(0, 10)}.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      props.pushToasts(["Foto do reino salva em PNG."]);
+      setPhotoNote("Foto do reino salva em PNG ✓");
     }, "image/png");
   };
 
@@ -3937,6 +4488,30 @@ function GameScreen(props: GameScreenProps) {
     const renderer = rendererRef.current;
     if (renderer) renderer.hideLabels = photo && !photoLabels;
   }, [photo, photoLabels]);
+  useEffect(() => {
+    if (!snap) return;
+    soundRef.current?.setScene({
+      building: snap.buildings.some((b) => b.built < 1),
+      forge: snap.jobs.ferreiros > 0 && ((snap.forgeQueue?.length ?? 0) > 0
+        || snap.buildings.some((b) => ["forja", "ferraria", "fundicao"].includes(b.type) && b.built >= 1)),
+      daytime: phase.icon !== "moon",
+      weather: snap.weather,
+      season: snap.season,
+    });
+  }, [snap?.totalDays, snap?.weather, snap?.season, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  // cheia do rio: uma carta discreta por estação, nunca popup
+  const riverWarnRef = useRef("");
+  useEffect(() => {
+    if (!snap) return;
+    const river = riverUI(snap);
+    if (!river.flood) return;
+    const key = `${snap.year}-${snap.season}`;
+    if (riverWarnRef.current === key) return;
+    riverWarnRef.current = key;
+    pushRef.current([
+      `🌊 Cheia do rio em ${snap.kingdomName}: margem e campo baixo pedem olho, mas o lodo deixa solo fértil. Nível e previsão de 3 dias moram no topo da tela.`,
+    ]);
+  }, [snap?.totalDays]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -3957,6 +4532,14 @@ function GameScreen(props: GameScreenProps) {
         e.preventDefault();
         void props.autosave().then((ok) =>
           props.pushToasts([ok ? "Progresso salvo." : "Save não confirmado; a cópia deste aparelho guarda o progresso."]));
+        return;
+      }
+      if (caveOpenId) {
+        if (e.key === "Escape") setCaveOpenId(null);
+        return;
+      }
+      if (seasonCardManual) {
+        if (e.key === "Escape") setSeasonCardManual(false);
         return;
       }
       if (photo) {
@@ -3990,7 +4573,7 @@ function GameScreen(props: GameScreenProps) {
         if (r) r.centerOn(CAPITAL.x, CAPITAL.y, r.homeZoom());
       } else if (e.key === " ") {
         e.preventDefault();
-        props.setSpeed(speedRef.current === 0 ? 1 : 0);
+        if (speedRef.current === 0) props.resumeSpeed(); else props.setSpeed(0);
       } else if (e.key === "1") props.setSpeed(1);
       else if (e.key === "2") props.setSpeed(2);
       else if (e.key === "3") props.setSpeed(4);
@@ -4020,10 +4603,11 @@ function GameScreen(props: GameScreenProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [buildMenuOpen, photo, props, fishing, mapMenuOpen, resourcesOpen, journeyOpen, gridMode, speedMenuOpen]);
+  }, [buildMenuOpen, photo, props, fishing, mapMenuOpen, resourcesOpen, journeyOpen, gridMode, speedMenuOpen, caveOpenId, seasonCardManual]);
 
   if (!snap) return <div className="flex min-h-dvh items-center justify-center">Carregando o reino…</div>;
   const nextObjective = OBJECTIVES.find((o) => !snap.objectivesDone.includes(o.id));
+  const nextStep = progressionState(snap).shortGoal;
   const PhaseIcon = phase.icon === "moon" ? Moon : phase.icon === "sunrise" ? Sunrise : phase.icon === "sunset" ? Sunset : Sun;
   const SeasonEmblemIcon = SEASON_ICONS[snap.season] ?? Flower2;
   const seasonName = SEASONS[snap.season] ?? "Primavera";
@@ -4034,7 +4618,7 @@ function GameScreen(props: GameScreenProps) {
   const onPhaseEmblem = () => {
     const hour = dayProgress.current * 24;
     if (hour >= 5.5 && hour < 19.4) {
-      props.pushToasts([`${phase.name} no reino. No 1x, o dia completo leva 10 minutos reais; à noite, toque no emblema para amanhecer.`]);
+      showEmblemNote(`${phase.name} · dia de 10min no 1x · à noite, toque p/ amanhecer`);
       return;
     }
     const target = 6.2 / 24;
@@ -4042,7 +4626,7 @@ function GameScreen(props: GameScreenProps) {
     dayAcc.current += delta;
     dayProgress.current = target;
     setPhase(dayPhase(6.2));
-    props.pushToasts(["A noite passou sob as tochas: amanheceu no reino."]);
+    showEmblemNote("Amanheceu no reino ☀");
   };
 
   const tabs: { id: Tab; label: string; icon: typeof Crown }[] = [
@@ -4091,10 +4675,14 @@ function GameScreen(props: GameScreenProps) {
     : activeTool?.[2] ?? "Mover";
   const panel = (
     <PanelContent {...props} autosave={saveWithThumb} onExitToMenu={exitWithThumb} snap={snap} onPickBuilding={pickBuilding}
+      sound={soundRef.current} soundOn={soundOn} onSoundOnChange={setSoundOn}
+      onOpenPhoto={enterPhoto}
+      onOpenSeasonSummary={() => setSeasonCardManual(true)}
+      onOpenSpeedMenu={() => { props.setPanelOpen(false); setSpeedMenuOpen(true); }}
       onOpenBuildMenu={() => { closeFloating("build"); setBuildMenuOpen(true); }} />
   );
   const tabNav = (
-    <nav className="tab-nav scroll-thin flex gap-1 overflow-x-auto p-2 pb-1" aria-label="Seções do governo">
+    <nav className="tab-nav gov-tabs scroll-thin flex shrink-0 gap-1 overflow-x-auto p-2 pb-1.5" aria-label="Seções do governo">
       {tabs.map((t) => (
         <button
           key={t.id} type="button" aria-pressed={props.tab === t.id}
@@ -4121,8 +4709,8 @@ function GameScreen(props: GameScreenProps) {
     <div className="relative flex h-dvh flex-col bg-[var(--bg)]">
       {/* barra superior enxuta: calendário, essencial e o sino.
           Todo o resto mora no botão de detalhes — o mapa respira. */}
-      <header className={`hud-bar panel-leather relative z-30 px-2 pb-1.5 pt-safe md:px-3 ${photo ? "hidden" : ""}`}>
-        <div className="flex items-center gap-1.5">
+      <header className={`hud-bar panel-leather relative z-30 px-2 pb-1.5 pt-safe md:px-4 md:pb-2.5 xl:px-5 ${photo ? "hidden" : ""}`}>
+        <div className="flex items-center gap-1.5 md:gap-3">
           <span className="font-block hidden shrink-0 text-[13px] font-bold tracking-[0.08em] text-[var(--accent-bright)] [text-shadow:0_2px_0_rgba(94,62,24,0.9)] lg:block" aria-hidden="true">
             MALORIA
           </span>
@@ -4143,23 +4731,10 @@ function GameScreen(props: GameScreenProps) {
                 />
               </div>
             </div>
-            <span
-              className="hidden items-center gap-1 rounded-full bg-black/30 px-2 py-1 text-[11.5px] font-bold min-[480px]:flex"
-              title={WEATHER_LABELS[snap.weather]?.effect}
-              aria-label={`Clima: ${WEATHER_LABELS[snap.weather]?.name}. ${WEATHER_LABELS[snap.weather]?.effect}`}
-            >
-              {snap.weather === "chuva" ? <CloudRain className="h-3.5 w-3.5 text-[#8ac8e8]" aria-hidden />
-                : snap.weather === "neblina" ? <CloudFog className="h-3.5 w-3.5 text-[#cfd8d2]" aria-hidden />
-                : snap.weather === "tempestade-areia" ? <Wind className="h-3.5 w-3.5 text-[#e8c88a]" aria-hidden />
-                : snap.weather === "geada" ? <Snowflake className="h-3.5 w-3.5 text-[#cfe4f2]" aria-hidden />
-                : snap.weather === "calor" ? <ThermometerSun className="h-3.5 w-3.5 text-[#e8a37a]" aria-hidden />
-                : snap.weather === "vento" ? <Wind className="h-3.5 w-3.5 text-[#e8dcc0]" aria-hidden />
-                : <CloudSun className="h-3.5 w-3.5 text-[var(--accent-bright)]" aria-hidden />}
-              <span className="hidden lg:inline">{WEATHER_LABELS[snap.weather]?.name ?? snap.weather}</span>
-            </span>
+            <ForecastStrip snap={snap} variant="chip" onOpen={openForecast} />
           </div>
 
-          <div className="mx-auto hidden items-center gap-1 min-[560px]:flex" aria-label="Recursos essenciais">
+          <div key={props.feedbackPulse} className={`mx-auto hidden items-center gap-1 min-[560px]:flex md:gap-1.5 ${props.feedbackPulse ? "hud-pulse" : ""}`} aria-label="Recursos essenciais">
             <ResourceChip icon={Coins} label="Ouro" value={fmt(snap.gold)} warn={snap.gold < 0} />
             <ResourceChip icon={Wheat} label={`Comida: ${fmt(snap.food)} de ${fmt(foodCap(snap))}, dura ${Math.floor(snap.food / Math.max(1, snap.pop * 0.065))} dias`}
               value={`${fmt(snap.food)} · ${Math.floor(snap.food / Math.max(1, snap.pop * 0.065))}d`} warn={snap.food < snap.pop * 0.6} />
@@ -4171,33 +4746,28 @@ function GameScreen(props: GameScreenProps) {
           </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-1 min-[560px]:ml-0">
-            {/* Tempo: no desktop a fileira inteira fica à vista; no
-                celular, pausa + velocidade atual abrem um popover com
-                TODAS as opções (4x/12x/30x não somem mais). */}
+            {/* Tempo igual em todo tamanho de tela: botão de pausa
+                (despausar volta à velocidade anterior) + velocidade
+                atual abrindo o popover "Ritmo do reino" com Pausa,
+                1x, 2x, 4x, 12x e 30x. Sem fileira solta no HUD. */}
             <div className="speed-control relative">
-              <div className="hidden items-center gap-0.5 rounded-full bg-black/30 p-0.5 min-[680px]:flex" role="group" aria-label="Velocidade do tempo">
-                {SPEED_OPTIONS.map((opt) => (
-                  <button key={opt.value} type="button" aria-label={opt.aria} title={opt.title}
-                    aria-pressed={speed === opt.value} onClick={() => props.setSpeed(opt.value)}
-                    className={`speed-btn grid h-10 min-w-9 place-items-center rounded-full px-1.5 text-[11.5px] font-black ${speed === opt.value ? "speed-btn-active" : ""}`}>
-                    {opt.value === 0 ? <Pause className="h-4 w-4" aria-hidden />
-                      : opt.value === 1 ? <Play className="h-4 w-4" aria-hidden /> : opt.label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-0.5 rounded-full bg-black/30 p-0.5 min-[680px]:hidden" role="group" aria-label="Velocidade do tempo">
-                <button type="button" aria-label="Pausar o tempo" title="Pausar" aria-pressed={speed === 0}
-                  onClick={() => { props.setSpeed(0); setSpeedMenuOpen(false); }}
-                  className={`speed-btn grid h-10 min-w-10 place-items-center rounded-full px-1.5 ${speed === 0 ? "speed-btn-active" : ""}`}>
-                  <Pause className="h-4 w-4" aria-hidden />
+              <div className="flex items-center gap-0.5 rounded-full bg-black/30 p-0.5 md:gap-1 md:p-1" role="group" aria-label="Velocidade do tempo">
+                <button type="button"
+                  aria-label={speed === 0 ? "Retomar o tempo na velocidade anterior (espaço)" : "Pausar o tempo (espaço)"}
+                  title={speed === 0 ? "Retomar (espaço)" : "Pausar (espaço)"}
+                  aria-pressed={speed === 0}
+                  onClick={() => { if (speed === 0) props.resumeSpeed(); else props.setSpeed(0); setSpeedMenuOpen(false); }}
+                  className={`speed-btn grid h-10 min-w-10 place-items-center rounded-full px-1.5 md:h-11 md:min-w-11 ${speed === 0 ? "speed-btn-active" : ""}`}>
+                  {speed === 0 ? <Play className="h-4 w-4" aria-hidden /> : <Pause className="h-4 w-4" aria-hidden />}
                 </button>
                 <button ref={speedAnchorRef} type="button" aria-haspopup="true" aria-expanded={speedMenuOpen}
                   aria-label={`Velocidade do tempo: ${speed === 0 ? "pausado" : `${speed}x`}. Tocar para escolher pausa, 1x, 2x, 4x, 12x ou 30x`}
+                  title="Ritmo do reino: pausa, 1x, 2x, 4x, 12x, 30x (teclas 1–5)"
                   onClick={() => {
                     if (speedMenuOpen) setSpeedMenuOpen(false);
                     else { closeFloating("speed"); setSpeedMenuOpen(true); }
                   }}
-                  className={`speed-btn flex h-10 min-w-14 items-center justify-center gap-0.5 rounded-full px-2 text-[12.5px] font-black ${speed > 0 ? "speed-btn-active" : ""}`}>
+                  className={`speed-btn flex h-10 min-w-14 items-center justify-center gap-0.5 rounded-full px-2 text-[12.5px] font-black md:h-11 md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
                   {speed === 0 ? "Pausa" : `${speed}x`}
                   <ChevronDown className={`h-3.5 w-3.5 transition-transform ${speedMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
@@ -4210,13 +4780,13 @@ function GameScreen(props: GameScreenProps) {
                 if (resourcesOpen) setResourcesOpen(false);
                 else { closeFloating("resources"); setResourcesOpen(true); }
               }}
-              className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full">
+              className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
               <Package className="h-4.5 w-4.5" aria-hidden />
             </button>
             <button type="button" onClick={openInbox}
               aria-label={`Central de cartas: ${props.unreadCount} não lida${props.unreadCount === 1 ? "" : "s"}${(snap.requests ?? []).length ? `, ${(snap.requests ?? []).length} pedido${(snap.requests ?? []).length > 1 ? "s" : ""} do povo` : ""} (tecla N)`}
               title="Central de cartas (tecla N)"
-              className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full">
+              className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
               <Bell className={`h-4.5 w-4.5 ${props.unreadCount > 0 ? "bell-wiggle text-[var(--accent-bright)]" : ""}`} aria-hidden />
               {props.unreadCount > 0 && (
                 <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#c0392b] px-1 text-[10.5px] font-black text-white ring-2 ring-[#2b2118]">
@@ -4230,8 +4800,10 @@ function GameScreen(props: GameScreenProps) {
                 void saveWithThumb().then((ok) =>
                   props.pushToasts([ok ? "Progresso salvo." : "Save não confirmado; a cópia de emergência deste aparelho guarda o progresso."]));
               }}
-              className="btn-ghost hidden h-10 w-10 shrink-0 place-items-center rounded-full min-[420px]:grid">
-              <Save className="h-4.5 w-4.5" aria-hidden />
+              className="btn-ghost relative hidden h-10 w-10 shrink-0 place-items-center rounded-full min-[420px]:grid md:h-11 md:w-11">
+              <Save key={`${props.saveNote}|${props.feedbackPulse}`}
+                className={`h-4.5 w-4.5 ${props.saveNote.startsWith("Salvando") ? "save-saving" : props.saveNote ? "save-done" : ""}`}
+                aria-hidden />
             </button>
             <button type="button" aria-pressed={props.panelOpen}
               aria-label={props.panelOpen ? "Fechar painel de governo" : "Abrir painel de governo"}
@@ -4240,7 +4812,7 @@ function GameScreen(props: GameScreenProps) {
                 if (props.panelOpen) props.setPanelOpen(false);
                 else { closeFloating("panel"); props.setPanelOpen(true); }
               }}
-              className="btn-ghost hidden h-10 w-10 shrink-0 place-items-center rounded-full md:grid">
+              className="btn-ghost hidden h-10 w-10 shrink-0 place-items-center rounded-full md:grid md:h-11 md:w-11">
               {props.panelOpen
                 ? <PanelRightClose className="h-4.5 w-4.5" aria-hidden />
                 : <PanelRightOpen className="h-4.5 w-4.5" aria-hidden />}
@@ -4248,20 +4820,20 @@ function GameScreen(props: GameScreenProps) {
             <button type="button" aria-label="Voltar à tela inicial (salva antes)"
               title="Voltar à tela inicial (salva antes)"
               onClick={exitWithThumb}
-              className="btn-ghost grid h-10 w-10 shrink-0 place-items-center rounded-full">
+              className="btn-ghost grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
               <Home className="h-4.5 w-4.5" aria-hidden />
             </button>
           </div>
         </div>
-
+        <ForecastStrip snap={snap} variant="row" onOpen={openForecast} />
       </header>
 
       {/* popovers ancorados (padrão único, clamp nas 4 bordas) */}
       {speedMenuOpen && (
-        <AnchoredPopover anchorRef={speedAnchorRef} width={300}
+        <AnchoredPopover anchorRef={speedAnchorRef} width={320}
           label="Escolher a velocidade do tempo"
           onClose={() => setSpeedMenuOpen(false)}
-          className="speed-popover scroll-thin overflow-y-auto rounded-3xl p-3">
+          className="speed-popover scroll-thin overflow-y-auto p-3">
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <h3 className="flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
                         <Gauge className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Ritmo do reino
@@ -4289,11 +4861,19 @@ function GameScreen(props: GameScreenProps) {
                     </p>
                           </AnchoredPopover>
       )}
+      {forecastOpen && (
+        <AnchoredPopover anchorRef={forecastAnchorRef} width={340}
+          label="Previsão de 3 dias e nível do rio"
+          onClose={() => setForecastOpen(false)}
+          className="scroll-thin overflow-y-auto p-3">
+          <ForecastDetail snap={snap} onClose={() => setForecastOpen(false)} />
+        </AnchoredPopover>
+      )}
       {resourcesOpen && (
         <AnchoredPopover anchorRef={resourcesAnchorRef} width={460}
           label="Estoque do reino por categorias"
           onClose={() => setResourcesOpen(false)}
-          className="flex flex-col overflow-hidden rounded-3xl p-3">
+          className="flex flex-col overflow-hidden p-3">
           <StockPanel
           snap={snap}
           saveNote={props.saveNote}
@@ -4308,7 +4888,7 @@ function GameScreen(props: GameScreenProps) {
         <AnchoredPopover anchorRef={mapAnchorRef} width={288}
           label="Menu do mapa"
           onClose={() => setMapMenuOpen(false)}
-          className="scroll-thin overflow-y-auto rounded-3xl p-3">
+          className="scroll-thin overflow-y-auto p-3">
                   <div className="mb-2 flex items-center justify-between">
                       <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
                         <Compass className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Mapa
@@ -4354,7 +4934,7 @@ function GameScreen(props: GameScreenProps) {
                         {soundOn ? <Volume2 className="h-4 w-4" aria-hidden /> : <VolumeX className="h-4 w-4" aria-hidden />}
                         Som {soundOn ? "ligado" : "desligado"}
                       </button>
-                      <button type="button" onClick={() => { setMapMenuOpen(false); setPhoto(true); }}
+                      <button type="button" onClick={() => { setMapMenuOpen(false); enterPhoto(); }}
                         className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
                         <Camera className="h-4 w-4" aria-hidden /> Foto
                       </button>
@@ -4475,7 +5055,7 @@ function GameScreen(props: GameScreenProps) {
                   <span className="h-5 w-px bg-[rgba(232,196,118,0.35)]" aria-hidden />
                   <button
                     type="button"
-                    onClick={() => props.pushToasts([`${seasonName} · dia ${snap.day + 1} de ${SEASON_DAYS}. Faltam ${SEASON_DAYS - snap.day} dias para ${(SEASONS[(snap.season + 1) % 4] ?? "").toLowerCase()}.`])}
+                    onClick={() => showEmblemNote(`${seasonName} · dia ${snap.day + 1}/${SEASON_DAYS} · faltam ${SEASON_DAYS - snap.day}d p/ ${(SEASONS[(snap.season + 1) % 4] ?? "").toLowerCase()}`)}
                     aria-label={`Estação atual: ${seasonName.toLowerCase()}, dia ${snap.day + 1} de ${SEASON_DAYS}. Tocar para detalhes da estação`}
                     title={seasonName}
                     className="grid h-11 w-10 place-items-center rounded-[7px]"
@@ -4502,6 +5082,11 @@ function GameScreen(props: GameScreenProps) {
                   <ChevronDown className={`h-4 w-4 transition-transform ${buildMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
                 </div>
+                {emblemNote && (
+                  <p className="glass max-w-full rounded-full px-3 py-1.5 text-[11.5px] font-bold leading-snug" role="status">
+                    {emblemNote}
+                  </p>
+                )}
                 {tool !== "mover" && !buildMenuOpen && (
                   <div className="glass flex max-w-full items-center gap-1.5 rounded-full py-1.5 pl-3 pr-1.5 text-[12px] font-semibold">
                     <ActiveToolIcon className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
@@ -4513,17 +5098,17 @@ function GameScreen(props: GameScreenProps) {
                     </button>
                   </div>
                 )}
-                {nextObjective && !objectiveHidden && tool === "mover" && !snap.threat && !snap.disaster && (
+                {!objectiveHidden && tool === "mover" && !snap.threat && !snap.disaster && !props.panelOpen && !buildMenuOpen && (
                   <div className="glass flex max-w-full items-center gap-1.5 rounded-full py-1.5 pl-2.5 pr-1.5 text-[12px] font-semibold">
-                    <Crown className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+                    <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
                     <button type="button"
                       onClick={() => { closeFloating("panel"); props.setTab("reino"); props.setPanelOpen(true); }}
-                      aria-label={`Objetivo: ${nextObjective.title}. ${nextObjective.hint}`}
+                      aria-label={`Próximo passo: ${nextStep}. Tocar para abrir a trilha do reino${nextObjective ? `. Objetivo da coroa: ${nextObjective.title}` : ""}`}
                       className="min-w-0 truncate text-left">
-                      {nextObjective.title}
-                      {(() => { const pr = objectiveProgress(snap, nextObjective.id); return pr ? ` · ${pr.cur}/${pr.target}` : ""; })()}
+                      <span className="font-black text-[var(--accent-bright)]">Próximo passo:</span>{" "}
+                      {nextStep}
                     </button>
-                    <button type="button" aria-label="Esconder objetivo da tela" onClick={() => setObjectiveHidden(true)}
+                    <button type="button" aria-label="Esconder o próximo passo da tela" onClick={() => setObjectiveHidden(true)}
                       className="-my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10">
                       <X className="h-3.5 w-3.5" aria-hidden />
                     </button>
@@ -4641,7 +5226,7 @@ function GameScreen(props: GameScreenProps) {
                   botões — a prévia continua visível no mapa atrás */}
               {pendingDraw && (
                 <section
-                  className="confirm-bar glass-panel modal-in absolute bottom-2 left-2 right-[68px] z-20 rounded-3xl p-3 md:left-1/2 md:right-auto md:w-[460px] md:-translate-x-1/2"
+                  className="confirm-bar glass-panel modal-in absolute bottom-2 left-2 right-[68px] z-20 p-3 md:left-1/2 md:right-auto md:w-[460px] md:-translate-x-1/2"
                   aria-label="Confirmar o desenho no mapa"
                 >
                   <p className="text-[13.5px] font-black leading-snug">{pendingDraw.info}</p>
@@ -4672,7 +5257,7 @@ function GameScreen(props: GameScreenProps) {
               {/* pesca da coroa */}
               {fishing && (
                 <section
-                  className="glass-panel modal-in absolute bottom-16 left-1/2 z-20 w-[min(380px,calc(100vw-24px))] -translate-x-1/2 rounded-3xl p-3.5 md:bottom-6"
+                  className="glass-panel modal-in absolute bottom-16 left-1/2 z-20 w-[min(380px,calc(100vw-24px))] -translate-x-1/2 p-3.5 md:bottom-6"
                   aria-label={`Pesca no ${fishing.spot.name}`}
                 >
                   <div className="flex items-center gap-2">
@@ -4736,7 +5321,10 @@ function GameScreen(props: GameScreenProps) {
           )}
           {photo && (
             <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-2 px-3 pb-safe pt-2">
-              <div className="mb-3 flex items-center gap-2 rounded-2xl bg-black/60 p-2 backdrop-blur-md">
+              <div className="mb-3 flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-center gap-2 rounded-2xl bg-black/60 p-2 backdrop-blur-md">
+                {photoNote && (
+                  <span className="w-full text-center text-[12px] font-bold text-[#ffe9b8]" role="status">{photoNote}</span>
+                )}
                 <button type="button" onClick={capturePhoto}
                   className="btn-royal flex items-center gap-2 rounded-xl px-4 py-2.5 font-bold"
                   aria-label="Capturar foto do reino em PNG">
@@ -4750,8 +5338,8 @@ function GameScreen(props: GameScreenProps) {
                 </button>
                 <button type="button" onClick={() => setPhoto(false)}
                   className="btn-ghost flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold"
-                  aria-label="Sair do modo foto">
-                  <X className="h-4.5 w-4.5" aria-hidden /> Sair
+                  aria-label="Sair do modo foto (Esc)">
+                  <X className="h-4.5 w-4.5" aria-hidden /> Sair da foto
                 </button>
               </div>
             </div>
@@ -4762,29 +5350,30 @@ function GameScreen(props: GameScreenProps) {
               props.pushToasts([`Grade de quadrados ${GRID_LABELS[next]} — preferência salva no aparelho.`]);
             }}
               onPick={pickBuilding} onPickTool={pickTool}
-              onPhoto={() => { setBuildMenuOpen(false); setPhoto(true); }}
+              onPhoto={() => { setBuildMenuOpen(false); enterPhoto(); }}
               onUndoDrawing={() => props.doAction((g) => undoLastDrawing(g))}
               onClose={() => setBuildMenuOpen(false)} />
           )}
           {props.selected && !photo && (
-            <SelectionPanel {...props} snap={snap} agentInfo={agentInfo} />
+            <SelectionPanel {...props} snap={snap} agentInfo={agentInfo}
+              onEnterCave={(caveId) => { closeFloating(); setCaveOpenId(caveId); }} />
           )}
         </div>
 
         {/* gaveta de governo (desktop): flutua sobre o mapa, recolhe no botão */}
         {props.panelOpen && !photo && (
-          <aside className="gov-drawer panel-leather modal-in absolute bottom-2 right-2 top-2 z-50 hidden w-[min(396px,calc(100%-16px))] flex-col rounded-3xl border shadow-2xl md:flex xl:w-[440px]" aria-label="Painel de governo">
+          <aside className="gov-drawer panel-leather modal-in absolute bottom-2 right-2 top-2 z-50 hidden w-[min(396px,calc(100%-16px))] flex-col md:flex xl:w-[440px]" aria-label="Painel de governo">
             {tabNav}
-            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-4">{panel}</div>
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-4 pt-1">{panel}</div>
           </aside>
         )}
       </div>
 
       {/* gaveta de governo (celular): folha sobre o mapa, acima da doca */}
       {props.panelOpen && !photo && (
-        <section className="gov-drawer panel-leather modal-in absolute inset-x-2 bottom-[calc(62px+env(safe-area-inset-bottom))] z-50 flex max-h-[min(64dvh,calc(100dvh-176px))] flex-col rounded-3xl border shadow-2xl md:hidden" aria-label="Painel de governo">
+        <section className="gov-drawer panel-leather modal-in absolute inset-x-2 bottom-[calc(62px+env(safe-area-inset-bottom))] z-50 flex max-h-[min(64dvh,calc(100dvh-176px))] flex-col md:hidden" aria-label="Painel de governo">
           {tabNav}
-          <div className="scroll-thin min-h-0 overflow-y-auto px-3 pb-3">{panel}</div>
+          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-1">{panel}</div>
         </section>
       )}
       {/* doca enxuta do celular: cinco destinos, o resto vive na gaveta */}
@@ -4848,6 +5437,32 @@ function GameScreen(props: GameScreenProps) {
         />
       )}
 
+      {caveOpenId && !photo && (
+        <CaveInterior snap={snap} caveId={caveOpenId} doAction={props.doAction}
+          onClose={() => setCaveOpenId(null)} />
+      )}
+      {(() => {
+        const autoSummary = !photo && !snap.pendingEvent && !caveOpenId
+          ? seasonSummaryUI(snap) : null;
+        const summary = seasonCardManual ? seasonSummaryUI(snap, true) : autoSummary;
+        const show = summary !== null && (seasonCardManual
+          || (!seasonOptOut && summary.key !== seasonDismissedKey));
+        if (!show || !summary) return null;
+        return (
+          <SeasonSummaryCard summary={summary} snap={snap}
+            onDismiss={(dontShowAgain) => {
+              setSeasonCardManual(false);
+              setSeasonDismissedKey(summary.key);
+              try { localStorage.setItem("maloria-resumo-visto", summary.key); } catch { /* vale na visita */ }
+              if (dontShowAgain) {
+                setSeasonOptOut(true);
+                try { localStorage.setItem("maloria-resumo-estacao-off", "1"); } catch { /* vale na visita */ }
+              }
+              props.doAction((g) => { callFase2("dismissSeasonSummary", g); return ""; });
+            }} />
+        );
+      })()}
+
       {/* modais */}
       {!photo && snap.pendingEvent && <EventModal {...props} snap={snap} />}
       {!photo && snap.gameOver && !snap.continueSandbox && <GameOverModal {...props} snap={snap} />}
@@ -4868,6 +5483,8 @@ const BUILDING_ICONS: Record<string, typeof Hammer> = {
   forja: Anvil, fundicao: Flame, fazenda: Wheat, "fazenda-galpao": Wheat, joalheria: Gem, lapidacao: Gem,
   estabulo: Beef, "torre-vigia": Eye,
   "barril-chuva": CloudRain, "cisterna-chuva": Droplets, patio: Package,
+  "centro-treinamento": Swords, "praca-fonte": Waves, escola: GraduationCap,
+  "portao-muralha": Shield,
 };
 function BuildMenu(props: {
   snap: GameState; tool: ToolId; gridMode: GridMode; onCycleGrid: () => void;
@@ -4896,7 +5513,7 @@ function BuildMenu(props: {
       || requiredTier(a) - requiredTier(b));
   return (
     <section
-      className="floating-popover glass-panel modal-in absolute inset-x-2 bottom-2 z-40 max-h-[min(76%,calc(100dvh-190px))] overflow-y-auto rounded-3xl p-3 scroll-thin md:inset-x-auto md:left-2 md:max-h-[74%] md:w-[500px] xl:w-[560px]"
+      className="floating-popover glass-panel modal-in absolute inset-x-2 bottom-2 z-40 max-h-[min(76%,calc(100dvh-190px))] overflow-y-auto p-3 scroll-thin md:inset-x-auto md:left-2 md:max-h-[74%] md:w-[500px] xl:w-[560px]"
       aria-label="Menu de construção"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -5033,7 +5650,7 @@ function BuildMenu(props: {
 function ResourceChip(props: { icon: typeof Coins; label: string; value: string; warn?: boolean; secondary?: boolean }) {
   return (
     <span
-      className={`${props.secondary ? "hidden sm:flex" : "flex"} shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12.5px] font-semibold ${
+      className={`resource-chip ${props.secondary ? "hidden sm:flex" : "flex"} shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12.5px] font-semibold ${
         props.warn ? "bg-[#7a2c14]/70 text-[#ffd9c9]" : "bg-black/25 text-[var(--parchment)]"
       }`}
       title={props.label}
@@ -5092,8 +5709,524 @@ function IslandChecklist(props: { snap: GameState }) {
   );
 }
 
+
+// ------------------------------------------------- fase 2: componentes
+function WeatherIcon({ kind, className = "h-4 w-4" }: { kind: WeatherKind; className?: string }) {
+  switch (kind) {
+    case "chuva": return <CloudRain className={`${className} text-[#8ac8e8]`} aria-hidden />;
+    case "neve": return <CloudSnow className={`${className} text-[#eaf4fc]`} aria-hidden />;
+    case "neblina": return <CloudFog className={`${className} text-[#cfd8d2]`} aria-hidden />;
+    case "vento": return <Wind className={`${className} text-[#e8dcc0]`} aria-hidden />;
+    case "calor": return <ThermometerSun className={`${className} text-[#e8a37a]`} aria-hidden />;
+    case "nublado": return <Cloud className={`${className} text-[#d8c096]`} aria-hidden />;
+    case "muda": return <CloudSun className={`${className} text-[var(--parchment-dim)]`} aria-hidden />;
+    default: return <Sun className={`${className} text-[#f7c948]`} aria-hidden />;
+  }
+}
+
+// Previsão de 3 dias na HUD: celular em faixa enxuta sob a barra,
+// tablet/PC como chip no mesmo estilo do clima. Toque abre o detalhe
+// (com o nível do rio); cheia vira aviso discreto, nunca popup.
+function ForecastStrip(props: {
+  snap: GameState; variant: "row" | "chip";
+  onOpen: (anchor: HTMLElement) => void;
+}) {
+  const days = forecastUI(props.snap);
+  const river = riverUI(props.snap);
+  const label = `Previsão de 3 dias: ${days.map((d) => `${d.when} ${d.label.toLowerCase()}`).join(", ")}. ${river.label}. Tocar para detalhes do céu e do rio`;
+  if (props.variant === "row") {
+    return (
+      <button type="button" onClick={(e) => props.onOpen(e.currentTarget)}
+        aria-label={label} title="Previsão de 3 dias e nível do rio"
+        className="mt-1 flex w-full items-center gap-1 rounded-full bg-black/30 px-2 py-1 md:hidden">
+        <span className="shrink-0 text-[10px] font-black uppercase tracking-wide text-[var(--parchment-dim)]">Previsão</span>
+        {days.map((d) => (
+          <span key={d.when} className="flex min-w-0 flex-1 items-center justify-center gap-1 text-[11px] font-bold">
+            <WeatherIcon kind={d.kind} className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{d.when} · {d.label}</span>
+          </span>
+        ))}
+        {river.alert && (
+          <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-black text-[#ffc9a8]">
+            <Waves className="h-3.5 w-3.5" aria-hidden /> {river.label}
+          </span>
+        )}
+      </button>
+    );
+  }
+  return (
+    <button type="button" onClick={(e) => props.onOpen(e.currentTarget)}
+      aria-label={label} title="Previsão de 3 dias e nível do rio"
+      className="hidden shrink-0 items-center gap-2.5 rounded-full bg-black/30 px-3 py-1 md:flex">
+      {days.map((d) => (
+        <span key={d.when} className="flex items-center gap-1 text-[11.5px] font-bold leading-tight">
+          <WeatherIcon kind={d.kind} className="h-4 w-4" />
+          <span className="hidden xl:inline">{d.when}</span>
+          <span>{d.label}</span>
+        </span>
+      ))}
+      {river.alert && (
+        <span className="flex items-center gap-1 text-[11.5px] font-black text-[#ffc9a8]">
+          <Waves className="h-4 w-4" aria-hidden /> {river.label}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function ForecastDetail(props: { snap: GameState; onClose: () => void }) {
+  const { snap } = props;
+  const days = forecastUI(snap);
+  const river = riverUI(snap);
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
+          <CloudSun className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Previsão de 3 dias
+        </h3>
+        <button type="button" aria-label="Fechar a previsão" onClick={props.onClose}
+          className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
+          <X className="h-5 w-5" aria-hidden />
+        </button>
+      </div>
+      <div className="grid grid-cols-3 gap-1.5" role="list" aria-label="Céu dos próximos três dias">
+        {days.map((d) => (
+          <div key={d.when} role="listitem" className="rounded-2xl bg-black/25 px-2 py-2.5 text-center">
+            <p className="text-[10.5px] font-black uppercase tracking-wide text-[var(--parchment-dim)]">{d.when}</p>
+            <p className="mt-1 flex justify-center"><WeatherIcon kind={d.kind} className="h-6 w-6" /></p>
+            <p className="mt-0.5 text-[12.5px] font-black leading-tight">{d.label}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 px-0.5 text-[12px] font-medium leading-snug text-[var(--dim)]">
+        {days[0]?.effect ?? WEATHER_LABELS[snap.weather]?.effect} {forecast(snap)}.
+      </p>
+      <div className="mt-2.5 rounded-2xl bg-black/25 p-3" aria-label={`Nível do rio: ${river.label}, ${Math.round(river.level * 100)} por cento`}>
+        <p className="flex items-center gap-1.5 text-[13px] font-black">
+          <Waves className={`h-4.5 w-4.5 ${river.alert ? "text-[#ffc9a8]" : "text-[#8ac8e8]"}`} aria-hidden />
+          {river.label}
+          <span className="ml-auto text-[12px] font-bold text-[var(--parchment-dim)]">{Math.round(river.level * 100)}%</span>
+        </p>
+        <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-black/45">
+          <div className={`h-full rounded-full transition-all ${river.flood ? "bg-[#e06a4a]" : river.alert ? "bg-[#e8a37a]" : "bg-[var(--water)]"}`}
+            style={{ width: `${Math.round(river.level * 100)}%` }} />
+        </div>
+        <p className="mt-1.5 text-[12px] leading-snug text-[var(--dim)]">{river.note}</p>
+        {river.alert && (
+          <p className="mt-1 text-[12px] font-bold leading-snug text-[#ffc9a8]">
+            Aviso discreto da coroa: sem popup, só esta previsão e uma carta no sino se a cheia apertar.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Ação da fase 2 com resultado capturado (a fila do sim pode atrasar
+// alguns ms): o painel mostra o retorno sem depender de popup.
+function runFase2Action(
+  doAction: (fn: (g: GameState) => string) => void,
+  fn: (g: GameState) => unknown,
+  fallback: string,
+  onResult: (msg: string) => void,
+) {
+  let captured: string | null = null;
+  doAction((g) => {
+    captured = fase2Message(fn(g), fallback);
+    return captured;
+  });
+  const check = () => { if (captured) onResult(captured); };
+  check();
+  window.setTimeout(check, 350);
+  window.setTimeout(check, 1100);
+}
+
+// Caverna por dentro: tela própria no design da casa — interior escuro,
+// luz de tocha (CSS), veios com as cores reais dos minérios, morcegos
+// leves. Um contorno só; fecha com X, Esc ou toque fora, sempre.
+function CaveInterior(props: {
+  snap: GameState; caveId: string;
+  doAction: (fn: (g: GameState) => string) => void;
+  onClose: () => void;
+}) {
+  const { snap, caveId } = props;
+  const cave = caveUI(snap, caveId);
+  const [depth, setDepth] = useState(1);
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props]);
+  const extract = () => {
+    if (busy) return;
+    setBusy(true);
+    setResult("");
+    runFase2Action(
+      props.doAction,
+      (g) => callFase2("caveExpedition", g, caveId, depth),
+      fase2Has("caveExpedition")
+        ? "A expedição voltou de mãos vazias desta vez."
+        : "Os mineiros ainda não desceram: a expedição de caverna chega com a próxima leva do reino.",
+      (msg) => { setResult(msg); setBusy(false); },
+    );
+    window.setTimeout(() => setBusy(false), 1400);
+  };
+  const batPath = "M2 10 Q7 2 12 8 Q15 4 18 8 Q23 2 28 10 Q22 9 19 13 Q15 10 11 13 Q8 9 2 10 Z";
+  return (
+    <div className="fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={`Interior de ${cave.name}`}>
+      <button type="button" aria-label="Sair da caverna" onClick={props.onClose}
+        className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-[2px]" />
+      <section className="cave-panel panel-leather modal-in relative flex max-h-[calc(100dvh-1rem)] w-[min(560px,calc(100vw-1rem))] flex-col overflow-hidden">
+        <div className="cave-scene" aria-hidden>
+          <span className="cave-stalactite" style={{ left: "6%", height: 54 }} />
+          <span className="cave-stalactite" style={{ left: "22%", height: 34 }} />
+          <span className="cave-stalactite" style={{ left: "47%", height: 66 }} />
+          <span className="cave-stalactite" style={{ left: "70%", height: 40 }} />
+          <span className="cave-stalactite" style={{ left: "88%", height: 58 }} />
+          <span className="cave-glow" />
+          <span className="cave-torch"><span className="cave-flame" /></span>
+          {cave.veins.map((vein, i) => (
+            <span key={`${vein.oreId}-${i}`} className="cave-gem"
+              style={{
+                left: `${24 + (i * 17) % 62}%`,
+                bottom: `${16 + (i * 23) % 44}%`,
+                background: vein.color,
+                boxShadow: `0 0 10px 2px ${vein.accent}, inset 0 0 0 2px ${vein.accent}`,
+              }} />
+          ))}
+          {[0, 1, 2].map((i) => (
+            <svg key={i} className="cave-bat" style={{ animationDelay: `${i * 2.7}s`, top: `${14 + i * 13}%` }}
+              viewBox="0 0 30 16" aria-hidden>
+              <path d={batPath} fill="#0d0a14" />
+            </svg>
+          ))}
+          <span className="cave-floor" />
+        </div>
+        <div className="scroll-thin min-h-0 overflow-y-auto p-4">
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-display flex items-center gap-2 text-lg font-black leading-tight">
+                <Mountain className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden /> {cave.name}
+              </h3>
+              <p className="mt-0.5 text-[12.5px] leading-snug text-[var(--dim)]">
+                {cave.note ?? "Ar frio, eco fundo e o brilho das pedras na parede. A tocha manda até onde a coroa enxerga."}
+              </p>
+            </div>
+            <button type="button" aria-label="Sair da caverna" onClick={props.onClose}
+              className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
+              <X className="h-5 w-5" aria-hidden />
+            </button>
+          </div>
+          {(cave.cooldownDaysLeft > 0 || cave.extracted > 0) && (
+            <p className="mt-2 rounded-xl bg-black/25 px-3 py-2 text-[12.5px] font-semibold leading-snug" role="status">
+              {cave.cooldownDaysLeft > 0
+                ? `A caverna está descansando: escoramentos assentam em ${cave.cooldownDaysLeft} dia(s).`
+                : `Já saíram ${cave.extracted} pedra(s) daqui para o estoque do reino.`}
+            </p>
+          )}
+          <p className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px] font-bold" aria-label="Veios visíveis na parede">
+            <Gem className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Veios na parede:
+            {cave.veins.map((vein, i) => (
+              <span key={`${vein.oreId}-${i}`} className="inline-flex items-center gap-1 rounded-full bg-black/30 px-2 py-0.5">
+                <span className="inline-block h-2.5 w-2.5 rounded-[3px] border border-black/50"
+                  style={{ background: vein.color, boxShadow: `inset 0 0 0 1.5px ${vein.accent}` }} aria-hidden />
+                {vein.name}
+              </span>
+            ))}
+          </p>
+          <div className="mt-3 grid grid-cols-3 gap-1.5" role="group" aria-label="Profundidade da expedição">
+            {cave.depths.map((d) => (
+              <button key={d.depth} type="button" aria-pressed={depth === d.depth}
+                onClick={() => setDepth(d.depth)}
+                aria-label={`Profundidade ${d.depth}, ${d.label}: ${d.risk}. ${d.reward}`}
+                className={`btn-ghost rounded-2xl px-2 py-2.5 text-left ${depth === d.depth ? "speed-option-active" : ""}`}>
+                <span className="block text-[13px] font-black leading-tight">{d.depth} · {d.label}</span>
+                <span className="mt-0.5 block text-[11px] font-semibold leading-snug opacity-90">{d.risk}</span>
+                <span className="mt-0.5 block text-[11px] leading-snug opacity-75">{d.reward}</span>
+                <span className="mt-0.5 block text-[11px] font-bold leading-snug opacity-90">
+                  {d.depth === 1 ? "2 mineiros" : d.depth === 2 ? "4 mineiros · Cidade" : "6 mineiros · Cidade"}
+                </span>
+              </button>
+            ))}
+          </div>
+          {result && (
+            <p className="mt-3 rounded-2xl bg-black/30 px-3 py-2.5 text-[13px] font-semibold leading-snug" role="status">
+              {result}
+            </p>
+          )}
+          <div className="mt-3 flex gap-2 pb-safe">
+            <button type="button" onClick={extract} disabled={busy || cave.cooldownDaysLeft > 0}
+              aria-label={`Extrair na profundidade ${depth} de ${cave.name}`}
+              className="btn-play flex min-h-11 flex-[1.5] items-center justify-center gap-2 px-4 py-3 text-[14px] disabled:opacity-60">
+              <Pickaxe className="h-5 w-5" aria-hidden /> {busy ? "Descendo…" : cave.cooldownDaysLeft > 0 ? `Descansando · ${cave.cooldownDaysLeft}d` : `Extrair · profundidade ${depth}`}
+            </button>
+            <button type="button" onClick={props.onClose}
+              aria-label="Sair da caverna e voltar ao mapa"
+              className="btn-ghost flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-2xl px-4 py-3 text-[14px] font-bold">
+              <DoorOpen className="h-5 w-5" aria-hidden /> Sair
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// Resumo da estação: cartão bonito ao virar a estação, dispensável,
+// nunca trava o jogo (o tempo segue andando atrás dele).
+function SeasonSummaryCard(props: {
+  summary: SeasonSummaryUI; snap: GameState;
+  onDismiss: (dontShowAgain: boolean) => void;
+}) {
+  const [dontShow, setDontShow] = useState(false);
+  const SeasonIcon = SEASON_ICONS[props.snap.season] ?? Flower2;
+  return (
+    <div className="fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-label={props.summary.title}>
+      <button type="button" aria-label="Fechar o resumo da estação" onClick={() => props.onDismiss(dontShow)}
+        className="absolute inset-0 cursor-default bg-black/45" />
+      <section className="season-card panel-leather modal-in relative max-h-[calc(100dvh-1rem)] w-[min(520px,calc(100vw-1rem))] overflow-y-auto p-4 scroll-thin">
+        <div className="flex items-start gap-3">
+          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-black/30">
+            <SeasonIcon className="h-6 w-6" style={{ color: SEASON_ICON_COLORS[props.snap.season] ?? "#e8c476" }} aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-display text-lg font-black leading-tight">{props.summary.title}</h3>
+            {props.summary.subtitle && (
+              <p className="text-[12.5px] font-semibold text-[var(--parchment-dim)]">{props.summary.subtitle}</p>
+            )}
+          </div>
+          <button type="button" aria-label="Fechar o resumo da estação" onClick={() => props.onDismiss(dontShow)}
+            className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
+            <X className="h-5 w-5" aria-hidden />
+          </button>
+        </div>
+        <ul className="mt-3 space-y-1.5">
+          {props.summary.lines.map((line, i) => (
+            <li key={i} className="rounded-xl bg-black/25 px-3 py-2 text-[13px] font-semibold leading-snug">{line}</li>
+          ))}
+        </ul>
+        <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl bg-black/20 px-3 py-2 text-[13px] font-bold">
+          <input type="checkbox" checked={dontShow} onChange={(e) => setDontShow(e.target.checked)}
+            aria-label="Não mostrar o resumo da estação de novo" className="h-5 w-5 shrink-0" />
+          Não mostrar de novo nas próximas estações
+        </label>
+        <button type="button" onClick={() => props.onDismiss(dontShow)}
+          aria-label="Continuar governando e fechar o resumo da estação"
+          className="btn-play mt-2.5 flex min-h-11 w-full items-center justify-center gap-2 px-4 py-3 text-[14px]">
+          <Check className="h-5 w-5" aria-hidden /> Continuar governando
+        </button>
+      </section>
+    </div>
+  );
+}
+
+// Guarda viva: recrutas/soldados/guardas reais, força de patrulha,
+// recrutar e enviar batedor. Usado no centro de treinamento/quartel
+// e na aba Reino.
+function TrainingPanel(props: {
+  snap: GameState;
+  doAction: (fn: (g: GameState) => string) => void;
+  notify: (texts: string[]) => void;
+}) {
+  const { snap, doAction } = props;
+  const guard = guardUI(snap);
+  const hasCenter = snap.buildings.some((b) =>
+    (b.type === "centro-treinamento" || b.type === "quartel") && b.built >= 1);
+  const recruit = (n: number) => {
+    runFase2Action(doAction,
+      (g) => callFase2("recruitSoldiers", g, n),
+      fase2Has("recruitSoldiers")
+        ? "Ninguém se apresentou ao recrutamento desta vez."
+        : "Sem centro de treinamento pronto, ninguém treina: levante um (ou um quartel) e volte.",
+      (msg) => props.notify([msg]));
+  };
+  const scout = () => {
+    runFase2Action(doAction,
+      (g) => callFase2("dispatchScout", g),
+      fase2Has("dispatchScout")
+        ? "O batedor saiu pela estrada; a carta conta o que ele viu."
+        : "Nenhum batedor partiu ainda: o envio chega com a próxima leva do reino.",
+      (msg) => props.notify([msg]));
+  };
+  const rankCells: [string, number][] = [
+    ["Recrutas", guard.recruits],
+    ["Soldados", guard.soldiers],
+    ["Guardas reais", guard.guards],
+    ...(guard.veterans !== undefined ? [["Veteranos", guard.veterans] as [string, number]] : []),
+  ];
+  return (
+    <div className="mt-3 rounded-2xl bg-black/25 p-3" aria-label="Guarda do reino: recrutas, soldados, guardas e patrulha">
+      <p className="flex items-center gap-1.5 text-[13px] font-black">
+        <Shield className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden />
+        Guarda do reino
+        <span className="ml-auto text-[12px] font-bold text-[var(--parchment-dim)]">
+          patrulha {guard.patrol} · {guard.patrolLabel}
+        </span>
+      </p>
+      <div className={`mt-2 grid gap-1.5 ${rankCells.length > 3 ? "grid-cols-4" : "grid-cols-3"}`}>
+        {rankCells.map(([label, value]) => (
+          <div key={label} className="rounded-xl bg-black/30 px-2 py-2 text-center">
+            <p className="font-display text-[16px] font-black leading-tight">{value}</p>
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[var(--parchment-dim)]">{label}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-1.5 text-[12px] leading-snug text-[var(--dim)]">
+        Capacidade da guarda: {guard.cap}. Defesa total {defensePower(snap)}.
+        Recrutar custa 10 ouro, 8 de comida e uma arma da forja por pessoa (exige Vila e gente ociosa).
+        {hasCenter
+          ? " O centro treina recruta até virar soldado; guarda boa segura ladrão e batedor vizinho."
+          : " Sem centro de treinamento (ou quartel) pronto, o recrutamento fica esperando obra."}
+      </p>
+      {asArray((snap as unknown as Fase2Record).scouts).length > 0 && (
+        <ul className="mt-1.5 space-y-0.5 text-[12px] font-semibold text-[var(--parchment-dim)]" aria-label="Batedores em campo">
+          {asArray((snap as unknown as Fase2Record).scouts).map((entry, i) => {
+            const scout = asRecord(entry) ?? {};
+            return (
+              <li key={String(scout.id ?? i)}>
+                🧭 {fase2Str(scout.name) ?? "Batedor"} em campo — volta em ~{fase2Num(scout.etaDays) ?? "?"} dia(s) com o relatório.
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <button type="button" onClick={() => recruit(1)}
+          aria-label="Recrutar 1 soldado para a guarda"
+          className="btn-royal flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px]">
+          <Swords className="h-4 w-4" aria-hidden /> Recrutar 1
+        </button>
+        <button type="button" onClick={() => recruit(5)}
+          aria-label="Recrutar 5 soldados para a guarda"
+          className="btn-ghost flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold">
+          <Users className="h-4 w-4" aria-hidden /> Recrutar 5
+        </button>
+        <button type="button" onClick={scout}
+          aria-label={`Enviar um batedor para explorar e avisar de ladrões e vizinhos${scoutCostLabel()}`}
+          className="btn-ghost flex min-h-11 flex-[1.4] items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold">
+          <Footprints className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden />
+          Enviar batedor{scoutCostLabel()}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Ficha viva do aldeão tocado: família, cônjuge, filhos, ofício,
+// humor e memória (people/personById/familyOf da fase 2).
+function PersonDetails(props: { snap: GameState; agent: AgentInfo }) {
+  const person = resolvePersonUI(props.snap, props.agent.id, props.agent.name, props.agent.role);
+  if (!person) {
+    return (
+      <p className="mt-2 rounded-xl bg-black/25 px-3 py-2 text-[12.5px] leading-snug text-[var(--dim)]">
+        A ficha de família desta pessoa ainda não chegou à coroa — por enquanto, vale o que ela está fazendo no mapa.
+      </p>
+    );
+  }
+  const rows: [typeof Users, string, string][] = [
+    ...(person.age !== undefined ? [[CalendarDays, "Idade", `${person.age} anos`] as [typeof Users, string, string]] : []),
+    ...(person.job ? [[Hammer, "Ofício", person.job] as [typeof Users, string, string]] : []),
+    ...(person.mood ? [[Heart, "Humor", person.mood] as [typeof Users, string, string]] : []),
+    ...(person.family ? [[Users, "Família", person.family] as [typeof Users, string, string]] : []),
+    ...(person.spouse ? [[Heart, "Cônjuge", person.spouse] as [typeof Users, string, string]] : []),
+    ...(person.children.length ? [[Baby, "Filhos", person.children.join(", ")] as [typeof Users, string, string]] : []),
+  ];
+  return (
+    <div className="mt-2.5 rounded-2xl bg-black/25 p-3" aria-label={`Ficha de ${person.name}`}>
+      {rows.length > 0 && (
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+          {rows.map(([Icon, label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="flex items-center gap-1 text-[10.5px] font-black uppercase tracking-wide text-[var(--parchment-dim)]">
+                <Icon className="h-3.5 w-3.5" aria-hidden /> {label}
+              </dt>
+              <dd className="truncate text-[13px] font-bold" title={value}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {person.memory && (
+        <p className="mt-2 flex items-start gap-1.5 text-[12.5px] leading-snug text-[var(--dim)]">
+          <ScrollText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+          <span><strong className="text-[var(--parchment)]">Memória:</strong> {person.memory}</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+// Expedição às ruínas: cautela ou ousadia, com custo/risco na mesa;
+// o resultado vai para a crônica (engine) e para as cartas do sino.
+function RuinExpedition(props: {
+  snap: GameState; poi: { id: string; kind: string; name: string };
+  doAction: (fn: (g: GameState) => string) => void;
+  notify: (texts: string[]) => void;
+}) {
+  const { snap, poi } = props;
+  const claimed = (snap.poisClaimed ?? []).includes(poi.id);
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = (choice: "cautela" | "ousadia") => {
+    if (busy) return;
+    setBusy(true);
+    runFase2Action(props.doAction,
+      (g) => {
+        const result = callFase2("ruinExpedition", g, poi.id, choice);
+        // contrato do engine: null = sucesso, e o achado entra na crônica
+        if (result === null && fase2Has("ruinExpedition")) {
+          return g.chronicle[0]?.text ?? `Expedição a ${poi.name} concluída.`;
+        }
+        return result;
+      },
+      `A expedição a ${poi.name} ainda não partiu: ela chega com a próxima leva do reino.`,
+      (msg) => { setResult(msg); setBusy(false); props.notify([msg]); });
+    window.setTimeout(() => setBusy(false), 1400);
+  };
+  const gold = fase2Const(/ruin.*(cost|gold)|ruina.*(custo|ouro)/i);
+  void gold;
+  return (
+    <div className="mt-2.5 rounded-2xl bg-black/25 p-3" aria-label={`Expedição a ${poi.name}`}>
+      <p className="flex items-center gap-1.5 text-[13px] font-black">
+        <Compass className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Expedição às ruínas
+        <span className="ml-auto text-[12px] font-bold text-[var(--parchment-dim)]">uma vez por lugar</span>
+      </p>
+      <p className="mt-1 text-[12.5px] leading-snug text-[var(--dim)]">
+        {claimed
+          ? "Lugar antigo já explorado: o que havia aqui já virou história do reino (a crônica guarda o achado)."
+          : "Pedra antiga, eco de gente que já foi reino. Quem desce pode voltar com relíquia — ou com história de ferido."}
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-1.5">
+        <button type="button" disabled={busy} onClick={() => go("cautela")}
+          aria-label={`Expedição com cautela a ${poi.name}: 25 ouro e 20 de comida, rende certo e sem feridos`}
+          className="btn-ghost rounded-2xl px-3 py-2.5 text-left disabled:opacity-60">
+          <span className="block text-[13.5px] font-black">🕯️ Cautela</span>
+          <span className="mt-0.5 block text-[11.5px] font-semibold leading-snug text-[var(--dim)]">
+            25 ouro · 20 comida · rende certo, sem feridos
+          </span>
+        </button>
+        <button type="button" disabled={busy} onClick={() => go("ousadia")}
+          aria-label={`Expedição com ousadia a ${poi.name}: 10 ouro e 10 de comida, rende quase o dobro, mas 30 por cento de chance de parede cair e ferir alguém`}
+          className="btn-royal rounded-2xl px-3 py-2.5 text-left disabled:opacity-60">
+          <span className="block text-[13.5px] font-black">⚔️ Ousadia</span>
+          <span className="mt-0.5 block text-[11.5px] font-semibold leading-snug opacity-90">
+            10 ouro · 10 comida · rende ~2× · 30% de parede cair
+          </span>
+        </button>
+      </div>
+      {result && (
+        <p className="mt-2 rounded-xl bg-black/30 px-3 py-2 text-[12.5px] font-semibold leading-snug" role="status">
+          {result} <span className="text-[var(--dim)]">(também foi para as cartas e a crônica)</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
 function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: AgentInfo | null }) {
   const { snap, selected, doAction, setSelected } = props;
+  const nextStep = progressionState(snap).shortGoal;
   const agent = selected?.startsWith("npc:") ? props.agentInfo : null;
   const field = snap.fields.find((f) => f.id === selected);
   const region = selected?.startsWith("region:") ? regionById(selected.slice(7)) : undefined;
@@ -5103,7 +6236,7 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
 
   return (
     <section
-      className="floating-popover panel-leather absolute inset-x-2 bottom-2 z-40 max-h-[min(60%,calc(100dvh-220px))] overflow-y-auto rounded-2xl p-3 scroll-thin [&_h3]:pr-12 md:inset-x-auto md:left-3 md:max-h-[70%] md:w-[430px]"
+      className="floating-popover panel-leather absolute inset-x-2 bottom-2 z-40 max-h-[min(60%,calc(100dvh-220px))] overflow-y-auto p-3 scroll-thin [&_h3]:pr-12 md:inset-x-auto md:left-3 md:max-h-[70%] md:w-[430px]"
       aria-label="Detalhes da seleção"
     >
       <button
@@ -5127,6 +6260,7 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
                 Anda pelas estradas e pontes que você desenhou, contornando casas, cercas e o rio.
               </p>
               <NeedsList needs={agent.needs.startsWith("Segue") ? [] : [agent.needs]} okText="Rotina em dia, sem nada faltando." />
+              <PersonDetails snap={snap} agent={agent} />
             </>
           ) : (
             <p className="mt-1 text-sm text-[var(--dim)]">Essa pessoa já seguiu caminho. Toque em outra no mapa.</p>
@@ -5178,6 +6312,14 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
               </p>
             )}
             <p className="mt-1.5 text-[13px] font-semibold text-[var(--parchment-dim)]">{demandNote}</p>
+            {node.caveId && caveFound && (
+              <button type="button"
+                onClick={() => props.onEnterCave?.(node.caveId!)}
+                aria-label="Entrar na caverna e ver o interior, os veios e as profundidades"
+                className="btn-play mt-2.5 flex w-full items-center justify-center gap-2 px-4 py-3 text-[14px]">
+                <DoorOpen className="h-5 w-5" aria-hidden /> Entrar na caverna
+              </button>
+            )}
             <button type="button" disabled={gone}
               onClick={() => doAction((g) => toggleMarkNode(g, node.id))}
               aria-pressed={marked}
@@ -5231,6 +6373,53 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
                 </button>
               ))}
             </div>
+          </div>
+        );
+      })()}
+
+      {selected?.startsWith("caverna:") && (() => {
+        const caveId = selected.slice(8);
+        const cave = caves().find((c) => c.id === caveId);
+        const info = caveUI(snap, caveId);
+        return (
+          <div>
+            <h3 className="font-display flex items-center gap-2 text-lg font-bold">
+              <Mountain className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
+              {info.name}
+            </h3>
+            <p className="mt-1 text-sm leading-snug text-[var(--dim)]">
+              Entrada descoberta{cave ? ` em terra de ${cave.biome.replace(/-/g, " ")}` : ""}:
+              ar frio, eco fundo e veios de {info.veins.map((v) => v.name.toLowerCase()).join(", ")} na parede.
+              {info.cooldownDaysLeft > 0
+                ? ` A caverna descansa por mais ${info.cooldownDaysLeft} dia(s).`
+                : " A tocha está pronta: desça quando quiser."}
+            </p>
+            <button type="button"
+              onClick={() => props.onEnterCave?.(caveId)}
+              aria-label={`Entrar em ${info.name}: interior, veios e profundidades 1, 2 e 3`}
+              className="btn-play mt-2.5 flex w-full items-center justify-center gap-2 px-4 py-3 text-[14px]">
+              <DoorOpen className="h-5 w-5" aria-hidden /> Entrar na caverna
+            </button>
+          </div>
+        );
+      })()}
+
+      {selected?.startsWith("poi:") && (() => {
+        const poi = (WORLD.pois ?? []).find((p) => p.id === selected.slice(4));
+        if (!poi) return <p className="text-sm text-[var(--dim)]">Esse lugar antigo já virou história.</p>;
+        return (
+          <div>
+            <h3 className="font-display flex items-center gap-2 text-lg font-bold">
+              <Landmark className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
+              {poi.name}
+            </h3>
+            <p className="mt-1 text-sm leading-snug text-[var(--dim)]">
+              {POI_LABELS[poi.kind]} de um tempo anterior ao reino.
+              {(snap.poisClaimed ?? []).includes(poi.id)
+                ? " Já explorado pela coroa."
+                : " Ninguém da coroa desceu lá ainda: a expedição decide o achado."}
+            </p>
+            <RuinExpedition snap={snap} poi={poi} doAction={doAction} notify={props.notify} />
           </div>
         );
       })()}
@@ -5709,6 +6898,9 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
               </p>
             </div>
           )}
+          {(building.type === "centro-treinamento" || building.type === "quartel") && building.built >= 1 && (
+            <TrainingPanel snap={snap} doAction={doAction} notify={props.notify} />
+          )}
           {building.type === "patio" && building.built >= 1 && (
             <p className="mt-3 rounded-xl bg-black/25 px-3 py-2 text-[13px] leading-snug">
               {supplyStatus(snap, building.x, building.y).ok
@@ -5741,6 +6933,16 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
           </div>
         </div>
       )}
+      <button type="button"
+        onClick={() => { props.setSelected(null); props.setTab("reino"); props.setPanelOpen(true); }}
+        aria-label={`Próximo passo do reino: ${nextStep}. Abrir a trilha na aba Reino`}
+        className="btn-ghost mt-3 flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-[12.5px] font-semibold leading-snug">
+        <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+        <span className="min-w-0">
+          <strong className="text-[var(--accent-bright)]">Próximo passo:</strong>{" "}
+          {nextStep}
+        </span>
+      </button>
     </section>
   );
 }
@@ -6148,6 +7350,10 @@ function ReinoPanel(props: GameScreenProps & { snap: GameState; onPickBuilding?:
           {snap.kingName}, {snap.kingAge} anos · herdeira {snap.heirName}, {snap.heirAge} anos.
           Força de defesa: <strong className="text-[var(--text)]">{defensePower(snap)}</strong>.
         </p>
+      </section>
+
+      <section aria-label="Guarda e batedores">
+        <TrainingPanel snap={snap} doAction={doAction} notify={props.notify} />
       </section>
 
       <section aria-label="Trabalhos">
@@ -7385,6 +8591,11 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
       }
     });
   };
+  const [soundVolume, setSoundVolume] = useState(props.sound?.volume ?? 0.55);
+  const [musicOn, setMusicOn] = useState(props.sound?.musicOn ?? true);
+  const [summaryOptOut, setSummaryOptOut] = useState(() => {
+    try { return localStorage.getItem("maloria-resumo-estacao-off") === "1"; } catch { return false; }
+  });
   const alliedOrConquered = snap.neighbors.filter((n) => n.allied || n.conquered).length;
   const trading = snap.neighbors.filter((n) => n.trade).length;
   return (
@@ -7412,17 +8623,17 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
           noite, toque nele para avançar até o amanhecer. Teclas 1 a 5 trocam a
           velocidade; espaço pausa. O jogo pode pausar sozinho quando algo exige a sua decisão:
         </p>
-        <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label="Velocidade do tempo">
-          {SPEED_OPTIONS.map((opt) => (
-            <button key={opt.value} type="button" aria-pressed={props.speed === opt.value}
-              onClick={() => props.setSpeed(opt.value)}
-              aria-label={opt.aria} title={opt.title}
-              className={`speed-option btn-ghost min-h-11 rounded-2xl px-2 py-2 text-center ${props.speed === opt.value ? "speed-option-active" : ""}`}>
-              <span className="block text-sm font-black">{opt.label}</span>
-              <span className="block text-[11px] font-semibold opacity-80">{opt.hint}</span>
-            </button>
-          ))}
-        </div>
+        <button type="button" onClick={() => props.onOpenSpeedMenu?.()}
+          aria-label={`Ritmo do reino: agora ${props.speed === 0 ? "pausado" : `${props.speed}x`}. Abrir o menu de velocidade`}
+          className="btn-ghost mt-2 flex w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left">
+          <span className="flex items-center gap-2 text-sm font-bold">
+            <Gauge className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Ritmo do reino
+          </span>
+          <span className="flex items-center gap-1 text-sm font-black text-[var(--accent-bright)]">
+            {props.speed === 0 ? "Pausa" : `${props.speed}x`}
+            <ChevronDown className="h-4 w-4" aria-hidden />
+          </span>
+        </button>
         <div className="mt-2 space-y-1.5">
           {([
             ["threat", "Inimigo avistado marchando"],
@@ -7511,6 +8722,69 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
         </div>
         <PerfMeter snap={snap} quality={props.quality} onToast={props.pushToasts} />
       </section>
+      <section aria-label="Sons do reino, modo foto e resumo da estação" className="rounded-2xl bg-black/25 p-3">
+        <h3 className="font-display flex items-center gap-2 font-bold">
+          <Volume2 className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden /> Sons do reino
+        </h3>
+        <p className="mt-1 text-[12.5px] leading-snug text-[var(--dim)]">
+          Sino de carta, martelo de obra e de forja, chuva e neve ambiente e
+          música calma que muda com a estação — tudo sintetizado, sem arquivos.
+          Começa desligado e só soa depois de um toque seu.
+        </p>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button type="button" aria-pressed={props.soundOn}
+            aria-label={props.soundOn ? "Desligar os sons do reino" : "Ligar os sons do reino"}
+            onClick={() => {
+              const on = props.sound?.toggle() ?? false;
+              props.onSoundOnChange?.(on);
+            }}
+            className="btn-ghost flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold">
+            {props.soundOn ? <Volume2 className="h-4.5 w-4.5" aria-hidden /> : <VolumeX className="h-4.5 w-4.5" aria-hidden />}
+            Som {props.soundOn ? "ligado" : "desligado"}
+          </button>
+          <button type="button" aria-pressed={musicOn}
+            aria-label={musicOn ? "Desligar a música das estações" : "Ligar a música das estações"}
+            onClick={() => setMusicOn(props.sound?.setMusic(!musicOn) ?? !musicOn)}
+            className="btn-ghost flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold">
+            <Music className="h-4.5 w-4.5" aria-hidden /> Música {musicOn ? "ligada" : "desligada"}
+          </button>
+        </div>
+        <label className="mt-2.5 block text-[12.5px] font-bold">
+          Volume dos sons do reino: {Math.round(soundVolume * 100)}%
+          <input type="range" min={0} max={100} value={Math.round(soundVolume * 100)}
+            aria-label="Volume dos sons do reino"
+            onChange={(e) => {
+              const v = Number(e.target.value) / 100;
+              setSoundVolume(v);
+              props.sound?.setVolume(v);
+            }}
+            className="mt-1 w-full" />
+        </label>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button type="button" onClick={() => props.onOpenPhoto?.()}
+            aria-label="Modo foto: esconder a interface, enquadrar com arrasto e pinça e salvar em PNG"
+            className="btn-ghost flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold">
+            <Camera className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Modo foto
+          </button>
+          <button type="button" onClick={() => props.onOpenSeasonSummary?.()}
+            aria-label="Ver o resumo da estação agora"
+            className="btn-ghost flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold">
+            <ScrollText className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Resumo da estação
+          </button>
+        </div>
+        <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl bg-black/20 px-3 py-2 text-[12.5px] font-bold">
+          <input type="checkbox" checked={summaryOptOut}
+            aria-label="Não mostrar o resumo da estação automaticamente ao virar a estação"
+            onChange={(e) => {
+              setSummaryOptOut(e.target.checked);
+              try {
+                localStorage.setItem("maloria-resumo-estacao-off", e.target.checked ? "1" : "0");
+              } catch { /* vale na visita */ }
+            }}
+            className="h-5 w-5 shrink-0" />
+          Não mostrar o resumo da estação ao virar a estação
+        </label>
+      </section>
       <div className="space-y-2">
         <button
           type="button" onClick={() => {
@@ -7554,7 +8828,7 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
 function ModalShell(props: { children: React.ReactNode; label: string }) {
   return (
     <div className="modal-safe fixed inset-0 z-[60] flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center" role="dialog" aria-modal="true" aria-label={props.label}>
-      <div className="modal-in panel-parchment max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl p-4 scroll-thin sm:p-5">
+      <div className="modal-in panel-parchment max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto p-4 scroll-thin sm:p-5">
         {props.children}
       </div>
     </div>
@@ -7564,19 +8838,66 @@ function ModalShell(props: { children: React.ReactNode; label: string }) {
 function EventModal(props: GameScreenProps & { snap: GameState }) {
   const { snap, doAction } = props;
   const ev = EVENTS.find((e) => e.id === snap.pendingEvent?.eventId);
-  if (!ev) return null;
+  // Ladrão capturado e batedor vizinho (fase 2) moram em thiefEvent e
+  // chegam pelo mesmo pendingEvent: a decisão é aqui, sem popup novo.
+  const thief = asRecord((snap as unknown as Fase2Record).thiefEvent);
+  const thiefChoices = asArray(thief?.choices)
+    .map((c) => {
+      const rec = asRecord(c) ?? {};
+      return { label: fase2Str(rec.label) ?? "Decidir", desc: fase2Str(rec.desc) ?? "" };
+    })
+    .filter((c) => c.label);
+  const isThief = thief !== null && thiefChoices.length > 0
+    && (!ev || snap.pendingEvent?.eventId === "ladrao-capturado"
+      || snap.pendingEvent?.eventId === "batedor-vizinho");
+  if (!ev && !isThief) return null;
+  const thiefKind = fase2Str(thief?.kind);
+  const thiefName = fase2Str(thief?.name) ?? "Alguém da noite";
+  const title = isThief
+    ? thiefKind === "batedor-vizinho" ? "Batedor vizinho na fronteira" : "Ladrão capturado pela patrulha"
+    : ev!.title;
+  const body = isThief
+    ? thiefKind === "batedor-vizinho"
+      ? `${thiefName} foi avistado desenhando as estradas do reino. A guarda o trouxe à Casa Central: acolher, interrogar ou expulsar muda a relação com o vizinho.`
+      : `${thiefName} foi capturado de noite junto ao ${fase2Str(thief?.target) ?? "celeiro"}. A patrulha espera a decisão da coroa: prisão, multa e trabalho, ou soltar com aviso.`
+    : ev!.body;
+  const choices = isThief ? thiefChoices : ev!.choices;
+  const choose = (i: number) => {
+    if (!isThief) {
+      doAction((g) => resolveEventChoice(g, i));
+      return;
+    }
+    doAction((g) => {
+      const resolved = callFase2("resolveThiefChoice", g, i)
+        ?? callFase2("resolveThiefEvent", g, i)
+        ?? callFase2("respondThief", g, i);
+      if (typeof resolved === "string" && resolved.trim()) return resolved;
+      // resolveEventChoice pode já rotear o ladrão; se não rotear,
+      // limpa a decisão para o reino nunca ficar preso no modal.
+      const fallback = resolveEventChoice(g, i);
+      const rec = g as unknown as Fase2Record;
+      if (rec.thiefEvent) {
+        rec.thiefEvent = null;
+        g.pendingEvent = null;
+        return fallback || `${thiefName}: decisão registrada pela coroa.`;
+      }
+      return fallback;
+    });
+  };
   return (
-    <ModalShell label={`Evento de corte: ${ev.title}`}>
+    <ModalShell label={`${isThief ? "Decisão da guarda" : "Evento de corte"}: ${title}`}>
       <p className="flex items-center gap-2 text-[12px] font-bold uppercase tracking-widest text-[#8a5f14]">
-        <CalendarDays className="h-4 w-4" aria-hidden /> Evento de corte · {SEASONS[snap.season]} do ano {snap.year}
+        {isThief
+          ? <><ShieldAlert className="h-4 w-4" aria-hidden /> Decisão da guarda · {SEASONS[snap.season]} do ano {snap.year}</>
+          : <><CalendarDays className="h-4 w-4" aria-hidden /> Evento de corte · {SEASONS[snap.season]} do ano {snap.year}</>}
       </p>
-      <h2 className="font-display mt-1.5 text-2xl font-black leading-tight">{ev.title}</h2>
-      <p className="mt-2 leading-relaxed">{ev.body}</p>
+      <h2 className="font-display mt-1.5 text-2xl font-black leading-tight">{title}</h2>
+      <p className="mt-2 leading-relaxed">{body}</p>
       <div className="mt-4 space-y-2">
-        {ev.choices.map((choice, i) => (
+        {choices.map((choice, i) => (
           <button
             key={i} type="button"
-            onClick={() => doAction((g) => resolveEventChoice(g, i))}
+            onClick={() => choose(i)}
             className="w-full rounded-xl border border-[#b39b62] bg-[#f5e9c8] p-3 text-left shadow-sm transition hover:bg-[#fbf2da] active:translate-y-px"
             aria-label={choice.label}
           >

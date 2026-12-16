@@ -8,7 +8,7 @@
 // que giram com o sol ao longo do dia e tochas acesas à noite.
 
 import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, worldRaster, resourceNodes, RESOURCE_NODE_LABELS, caves, oreDef, type OreId, type ResourceNode } from "./data";
-import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
+import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, riverState as engineRiverState, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
 import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
 import { navSnapshotOf, type RasterRequest, type RasterResult } from "./sim-core";
 import { requestRasters, requestRoutes } from "./sim-client";
@@ -63,6 +63,10 @@ interface Agent {
   // verdade ao terminar) ou plantando, com lascas e muda no fim
   treeJob: { x: number; y: number; r: number; pine: boolean; v: number; planted: boolean } | null;
   trailMark: string; // última célula de trilha desgastada por este aldeão
+  // fase 2: patente do soldado (só se soldierRanks existir no estado)
+  // e geração visual (criança/velho vindos de people, quando houver)
+  rank: SoldierRank | null;
+  ageKind: "crianca" | "adulto" | "velho";
 }
 
 const INK = "rgba(74,52,32,0.55)";
@@ -105,9 +109,480 @@ function mulberry(seed: number) {
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 function mixColor(c1: string, c2: string, t: number): string {
-  const p = (c: string) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
+  // aceita hex e o próprio rgb() de saída (misturar mistura não vira NaN)
+  const p = (c: string) => c.startsWith("rgb")
+    ? (c.match(/\d+/g) ?? []).slice(0, 3).map(Number)
+    : [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
   const [r1, g1, b1] = p(c1); const [r2, g2, b2] = p(c2);
   return `rgb(${Math.round(lerp(r1 ?? 0, r2 ?? 0, t))},${Math.round(lerp(g1 ?? 0, g2 ?? 0, t))},${Math.round(lerp(b1 ?? 0, b2 ?? 0, t))})`;
+}
+
+// ------------------------------------------- fase 2: leitura defensiva
+// A frente do engine (v19) adiciona weatherForecast/riverState/people/
+// soldierRanks/scouts e prédios novos. O render lê tudo de forma
+// defensiva: campo ausente, com outro formato ou ainda não tipado cai
+// numa derivação local documentada — nunca quebra typecheck nem quadro,
+// e quando o campo existe ele manda. Tipos locais mínimos, sem importar
+// nada que ainda não exista no engine.
+export type SoldierRank = "recruta" | "soldado" | "guarda-real";
+export type WeatherVisual =
+  | "chuva" | "neve" | "nevasca" | "neblina" | "areia" | "vento"
+  | "calor" | "geada" | "nenhum";
+export const NEW_BUILDING_IDS = [
+  "centro-treinamento", "praca-fonte", "escola", "portao-muralha",
+] as const;
+export const isNewBuildingType = (type: string): boolean =>
+  (NEW_BUILDING_IDS as readonly string[]).includes(type);
+// Animação leve assada por balde de tempo (Pixi): centro/fonte têm 4
+// quadros de textura por variante, escola/portão 2 (bandeira) — teto
+// conhecido, nunca o relógio cru na chave. Canvas desenha contínuo.
+export function buildingAnimBucket(type: string, time: number): number {
+  if (type === "centro-treinamento" || type === "praca-fonte") {
+    return Math.floor(time * 4) % 4;
+  }
+  if (type === "escola" || type === "portao-muralha") {
+    return Math.floor(time * 2) % 2;
+  }
+  return 0;
+}
+
+const asRecord = (v: unknown): Record<string, unknown> | null =>
+  v !== null && typeof v === "object" && !Array.isArray(v)
+    ? v as Record<string, unknown> : null;
+const numOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+// Estado da fase 2 como registro solto (campos podem não existir ainda).
+export const phase2Of = (s: GameState): Record<string, unknown> =>
+  s as unknown as Record<string, unknown>;
+
+export function weatherVisualOf(weather: unknown, season = 0): WeatherVisual {
+  const w = String(weather ?? "").toLowerCase();
+  if (w === "chuva" || w === "temporal" || w === "tempestade") return "chuva";
+  if (w === "nevasca" || w === "blizzard" || w === "tempestade-neve") return "nevasca";
+  if (w === "neve" || w === "nevando") return "neve";
+  if (w === "geada") return season === 3 ? "neve" : "geada";
+  if (w === "neblina" || w === "nevoa" || w === "névoa") return "neblina";
+  if (w === "tempestade-areia" || w === "areia") return "areia";
+  if (w === "vento") return "vento";
+  if (w === "calor" || w === "onda-calor") return "calor";
+  return "nenhum";
+}
+// Primeira previsão do weatherForecast (string, {weather|kind|id} ou
+// lista disso); serve de reserva quando o clima atual vem vazio.
+export function forecastWeatherOf(raw: unknown): string | null {
+  const one = (v: unknown): string | null => {
+    if (typeof v === "string" && v) return v;
+    const r = asRecord(v);
+    if (!r) return null;
+    for (const k of ["weather", "kind", "id", "clima"]) {
+      if (typeof r[k] === "string" && r[k]) return r[k] as string;
+    }
+    return null;
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) { const hit = one(item); if (hit) return hit; }
+    return null;
+  }
+  return one(raw);
+}
+
+export interface RiverVisual {
+  level: number; // 0..1 altura do rio
+  widthK: number; // multiplicador da largura da água
+  speedK: number; // correnteza/espuma
+  foam: number; // 0..1 espuma nas margens/curvas
+  flood: number; // 0..1 margem de cheia (primavera/chuva)
+  frozen: boolean; // gelo fino no inverno rigoroso
+  bucket: number; // nível quantizado p/ chave de chunk (reassa só ao mudar)
+  fromState: boolean; // veio do riverState do engine (senão derivado)
+}
+// Nível do rio: prefere s.riverState (número 0..1 ou {level|flow|
+// height|nivel|vazao, flood|cheia, frozen|gelado}); sem ele, deriva de
+// estação+clima+seca — primavera cheia, verão baixo, chuva sobe, seca
+// e calor descem, geada de inverno congela a superfície.
+export function riverVisualOf(input: {
+  season?: unknown; weather?: unknown; dryDays?: unknown;
+  heatwaveDays?: unknown; riverState?: unknown;
+}): RiverVisual {
+  const season = numOf(input.season) ?? 0;
+  const weather = String(input.weather ?? "");
+  let level: number | null = null;
+  let flood: number | null = null;
+  let frozen = false;
+  let fromState = false;
+  const raw = input.riverState;
+  // nível do engine vai a 1,6 (cheia >= 1,28): normaliza p/ 0..1;
+  // percentual (>2) também é aceito por defesa
+  const normLevel = (v: number) => v > 2 ? v / 100 : v > 1 ? v / 1.6 : v;
+  const rawNum = numOf(raw);
+  if (rawNum !== null) {
+    level = normLevel(rawNum);
+    fromState = true;
+  } else {
+    const r = asRecord(raw);
+    if (r) {
+      for (const k of ["level", "height", "nivel", "altura", "flow", "vazao"]) {
+        const v = numOf(r[k]);
+        if (v !== null) { level = normLevel(v); break; }
+      }
+      for (const k of ["flood", "cheia", "floodLevel"]) {
+        const v = numOf(r[k]);
+        if (v !== null) { flood = v > 1.5 ? v / 100 : v; break; }
+        if (r[k] === true) { flood = 1; break; }
+      }
+      frozen = r.frozen === true || r.gelado === true || r.ice === true;
+      fromState = level !== null || flood !== null || frozen;
+    }
+  }
+  if (level === null) {
+    level = [0.78, 0.45, 0.58, 0.4][season] ?? 0.55;
+    if (weather === "chuva") level += 0.22;
+    else if (weather === "neblina") level += 0.06;
+    else if (weather === "calor") level -= 0.1;
+    if ((numOf(input.heatwaveDays) ?? 0) > 0) level -= 0.08;
+    level -= Math.min(0.25, Math.max(0, numOf(input.dryDays) ?? 0) * 0.012);
+    if (season === 3 && weather === "geada") frozen = true;
+  }
+  level = clamp(level, 0.12, 1);
+  if (flood === null) {
+    flood = clamp((level - 0.7) / 0.3, 0, 1) * (season === 0 ? 1 : 0.65);
+  }
+  flood = clamp(flood, 0, 1);
+  return {
+    level,
+    widthK: 0.78 + level * 0.5,
+    speedK: frozen ? 0.15 : 0.55 + level * 0.95,
+    foam: frozen ? 0 : clamp((level - 0.42) * 1.5, 0, 1),
+    flood,
+    frozen,
+    bucket: Math.round(level * 4) + (frozen ? 8 : 0),
+    fromState,
+  };
+}
+// Secura do solo 0..1: dias sem chuva + umidade média dos campos.
+export function drynessOf(dryDays: unknown, moisture: unknown): number {
+  const dry = clamp(((numOf(dryDays) ?? 0) - 4) / 14, 0, 1);
+  const m = numOf(moisture);
+  const byMoisture = m === null ? 0 : clamp((0.34 - m) / 0.3, 0, 1);
+  return clamp(Math.max(dry, byMoisture * 0.9), 0, 1);
+}
+// Patente visual do soldado pelo seed estável: soldierRanks pode ser
+// contagem por patente ({recruta, soldado, guardaReal...}) ou lista de
+// {rank|patente, count}. Ausente/inválido = null (visual de sempre).
+export function soldierRankOf(seed: number, raw: unknown): SoldierRank | null {
+  const counts: Record<SoldierRank, number> = {
+    recruta: 0, soldado: 0, "guarda-real": 0,
+  };
+  const add = (key: string, n: number) => {
+    const k = key.toLowerCase();
+    if (k.startsWith("recrut") || k === "recruit") counts.recruta += n;
+    else if (k.includes("real") || k.includes("elite") || k.includes("guarda")) {
+      counts["guarda-real"] += n;
+    } else if (k.startsWith("soldad") || k === "soldier") counts.soldado += n;
+  };
+  const rec = asRecord(raw);
+  if (rec) {
+    for (const [k, v] of Object.entries(rec)) {
+      const n = numOf(v);
+      if (n !== null && n > 0) add(k, n);
+    }
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string") add(item, 1);
+      else {
+        const r = asRecord(item);
+        if (!r) continue;
+        const name = r.rank ?? r.patente ?? r.id ?? r.kind;
+        if (typeof name === "string") {
+          add(name, Math.max(0, numOf(r.count ?? r.n ?? r.total) ?? 1));
+        }
+      }
+    }
+  }
+  const total = counts.recruta + counts.soldado + counts["guarda-real"];
+  if (total <= 0) return null;
+  const t = clamp(seed, 0, 0.999) * total;
+  if (t < counts["guarda-real"]) return "guarda-real";
+  if (t < counts["guarda-real"] + counts.recruta) return "recruta";
+  return "soldado";
+}
+// Gerações do povo (people): fração de crianças/velhos para a rotina
+// visual. Aceita {age|idade} ou faixa textual {ageGroup|faixa|stage}.
+export function peopleAgeShares(raw: unknown): {
+  total: number; children: number; elderly: number;
+  childShare: number; elderShare: number;
+} | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  let children = 0, elderly = 0, seen = 0;
+  for (const item of raw) {
+    const r = asRecord(item);
+    if (!r) continue;
+    const age = numOf(r.ageYears ?? r.age ?? r.idade);
+    if (age !== null) {
+      seen += 1;
+      if (age < 13) children += 1;
+      else if (age >= 60) elderly += 1;
+      continue;
+    }
+    const band = String(r.ageGroup ?? r.faixa ?? r.stage ?? r.fase ?? "")
+      .toLowerCase();
+    if (!band) continue;
+    seen += 1;
+    if (/crian|child|jovem|kid/.test(band)) children += 1;
+    else if (/velh|idos|elder|old|ancia/.test(band)) elderly += 1;
+  }
+  if (seen === 0) return null;
+  return {
+    total: seen, children, elderly,
+    childShare: children / seen, elderShare: elderly / seen,
+  };
+}
+// Dia de feira: campo explícito do engine manda; festival de feira
+// conta; sem sinal, feira semanal visual (1 a cada 7 dias do reino).
+export function isFairDayOf(input: Record<string, unknown>): boolean {
+  for (const k of ["fairDay", "marketDay", "feiraHoje", "isFairDay", "feira"]) {
+    if (typeof input[k] === "boolean") return input[k] as boolean;
+  }
+  const festival = asRecord(input.festival);
+  if (festival && String(festival.kind ?? "") === "feira") return true;
+  if ((numOf(input.festivalDays) ?? 0) > 0) return true;
+  const total = numOf(input.totalDays);
+  return total !== null && ((total % 7) + 7) % 7 === 6;
+}
+// Quantos batedores o estado indica (lista, número ou {count}); teto 6.
+export function scoutCountOf(raw: unknown): number {
+  if (Array.isArray(raw)) return clamp(raw.length, 0, 6);
+  const n = numOf(raw);
+  if (n !== null) return clamp(Math.round(n), 0, 6);
+  const r = asRecord(raw);
+  if (r) {
+    const c = numOf(r.count ?? r.total ?? r.n);
+    if (c !== null) return clamp(Math.round(c), 0, 6);
+    if (Array.isArray(r.list)) return clamp(r.list.length, 0, 6);
+    if (r.active === true || r.out === true) return 2;
+  }
+  if (raw === true) return 2;
+  return 0;
+}
+// Sinal de ladrão/intruso no estado (campo explícito de qualquer
+// frente): devolve posição se houver. Sem sinal, nenhum ladrão nasce.
+export function thiefSignalOf(
+  input: Record<string, unknown>,
+): { x: number | null; y: number | null; target: string | null } | null {
+  // thiefEvent é o campo do engine v19 ({kind, target: celeiro|
+  // mercado|fronteira, caught}); os outros nomes são defesa
+  for (const k of ["thiefEvent", "thief", "thieves", "ladrao", "ladroes", "nightThief", "intruder", "intruso"]) {
+    const v = input[k];
+    if (v === undefined || v === null || v === false || v === 0) continue;
+    if (Array.isArray(v)) {
+      if (v.length === 0) continue;
+      const r = asRecord(v[0]);
+      return {
+        x: r ? numOf(r.x) : null, y: r ? numOf(r.y) : null,
+        target: r && typeof r.target === "string" ? r.target : null,
+      };
+    }
+    const r = asRecord(v);
+    if (r) {
+      if (r.active === false) continue;
+      return {
+        x: numOf(r.x), y: numOf(r.y),
+        target: typeof r.target === "string" ? r.target : null,
+      };
+    }
+    if (v === true || (typeof v === "number" && v > 0)) {
+      return { x: null, y: null, target: null };
+    }
+  }
+  return null;
+}
+// Teto de luzes quentes por viewport conforme o LOD (halo aditivo).
+export const lightCapForLod = (lod: number): number =>
+  lod === 0 ? 40 : lod === 1 ? 64 : 96;
+// Teto de partículas de clima vivas no pool (LOD longe reduz a zero:
+// chuva/neve viram véu; médio metade). Qualidade multiplica.
+export function weatherParticleCap(
+  kind: WeatherVisual, lod: number, qualityMul = 1,
+): number {
+  const base = kind === "nevasca" ? 340 : kind === "chuva" ? 300
+    : kind === "neve" ? 220 : kind === "areia" ? 160 : 0;
+  const lodK = lod === 0 ? 0 : lod === 1 ? 0.5 : 1;
+  return Math.round(base * lodK * clamp(qualityMul, 0.25, 1.25));
+}
+export type RoutinePhase =
+  | "madrugada" | "amanhecer" | "manha" | "almoco" | "tarde"
+  | "entardecer" | "taverna" | "noite";
+export function routinePhaseOf(hour: number): RoutinePhase {
+  const h = ((hour % 24) + 24) % 24;
+  if (h < 5.5) return "madrugada";
+  if (h < 7.5) return "amanhecer";
+  if (h < 12) return "manha";
+  if (h < 13.2) return "almoco";
+  if (h < 17.8) return "tarde";
+  if (h < 19.4) return "entardecer";
+  if (h < 21.5) return "taverna";
+  return "noite";
+}
+
+// ------------------------------------------------------- animais (visual)
+// Um desenhista só (drawAnimal) para Canvas e para o bake do Pixi:
+// rebanho do cercado (6 espécies de ANIMALS) + cervos e cachorros
+// ambientes. A variação por indivíduo é determinística a partir do
+// seed que o posicionamento já calcula, mas QUANTIZADA em 4 variantes
+// de pelagem por espécie — a chave de bake carrega a variante, nunca o
+// seed, então o cache de texturas tem teto conhecido:
+// 6 espécies × 4 variantes × pastar(2) × pose(2) = 96 texturas de
+// rebanho (+1 marcador por espécie no LOD longe, + cervo/cachorro).
+// Filhote não tem dado de idade no estado: ~18% dos indivíduos nascem
+// menores pelo mesmo seed, e o tamanho entra pela escala do sprite
+// (Pixi) / do desenho (Canvas), sem textura nova.
+export type AnimalKind =
+  | "vacas" | "ovelhas" | "cabras" | "porcos" | "galinhas" | "cavalos"
+  | "cervos" | "cachorros";
+export const ANIMAL_KINDS: AnimalKind[] = [
+  "vacas", "ovelhas", "cabras", "porcos", "galinhas", "cavalos",
+  "cervos", "cachorros",
+];
+export const HERD_KINDS: AnimalKind[] = ANIMAL_KINDS.slice(0, 6);
+export const ANIMAL_VARIANT_COUNT = 4;
+export const ANIMAL_POSE_BUCKETS = 2;
+// Linha do chão de cada espécie (y dos cascos/patas, origem no corpo):
+// quem escala o sprite do filhote compensa com isto para o pé não flutuar.
+export const ANIMAL_FEET_Y: Record<AnimalKind, number> = {
+  vacas: 12, ovelhas: 11, cabras: 12, porcos: 9.5, galinhas: 8.5,
+  cavalos: 13, cervos: 13.5, cachorros: 9,
+};
+export interface AnimalPalette {
+  body: string;   // pelagem principal
+  belly: string;  // barriga/focinho claro
+  patch: string;  // manchas, sela, lã sombreada
+  dark: string;   // crina, cara, pernas do fundo, rabo
+  accent: string; // crista, coleira, chifre, bico
+  muzzle: string; // focinho/bico
+}
+// 4 pelagens por espécie, tons quentes de madeira/pergaminho do jogo.
+const ANIMAL_PALETTES: Record<AnimalKind, AnimalPalette[]> = {
+  vacas: [
+    { body: "#f2ead8", belly: "#e8dcc2", patch: "#8a5a34", dark: "#6e4630", accent: "#e8dcc0", muzzle: "#e8b8c0" },
+    { body: "#a87a52", belly: "#c49a6e", patch: "#f2ead8", dark: "#7d4f2c", accent: "#e8dcc0", muzzle: "#d89aa4" },
+    { body: "#f6f1e4", belly: "#e8e0cc", patch: "#3a3430", dark: "#2c2622", accent: "#d8cfc0", muzzle: "#e0a8b4" },
+    { body: "#d8b384", belly: "#ecd2a8", patch: "#96683c", dark: "#7a5230", accent: "#f0e4c4", muzzle: "#e8b8a8" },
+  ],
+  ovelhas: [
+    { body: "#f8f4e8", belly: "#efe6d0", patch: "#e2d6ba", dark: "#5d4a38", accent: "#8a7358", muzzle: "#6e5844" },
+    { body: "#efe0c4", belly: "#e4d2ac", patch: "#d8c096", dark: "#4a3826", accent: "#7a6248", muzzle: "#5d4630" },
+    { body: "#d8d2c4", belly: "#c8c0ac", patch: "#b4aa94", dark: "#3e3430", accent: "#6a5a4a", muzzle: "#4c4038" },
+    { body: "#c9a87e", belly: "#b8946a", patch: "#a87e52", dark: "#4c3420", accent: "#8a6a44", muzzle: "#5d4028" },
+  ],
+  cabras: [
+    { body: "#e8e0cc", belly: "#f4eedd", patch: "#a87a52", dark: "#6e5233", accent: "#d8c9a8", muzzle: "#c9b498" },
+    { body: "#9a8a76", belly: "#c4b49a", patch: "#5d4a38", dark: "#463626", accent: "#cbb894", muzzle: "#7a6750" },
+    { body: "#4c423a", belly: "#e8e0cc", patch: "#f2ead8", dark: "#33291f", accent: "#d8c9a8", muzzle: "#8a7a66" },
+    { body: "#c98a5a", belly: "#e8c49a", patch: "#7d4f2c", dark: "#5d3a20", accent: "#e8dcc0", muzzle: "#a8764e" },
+  ],
+  porcos: [
+    { body: "#eeb4bc", belly: "#f6ccd2", patch: "#e08a98", dark: "#c96a7a", accent: "#d87a8a", muzzle: "#f2a0ac" },
+    { body: "#e8a0a8", belly: "#f2c4c8", patch: "#8a6a5a", dark: "#b06070", accent: "#c96a7a", muzzle: "#e88a98" },
+    { body: "#d88a7a", belly: "#eab09a", patch: "#7a4a34", dark: "#a85b4a", accent: "#c96a5a", muzzle: "#e89a8a" },
+    { body: "#5d4a42", belly: "#8a7264", patch: "#eeb4bc", dark: "#3e302a", accent: "#c96a7a", muzzle: "#d89aa4" },
+  ],
+  galinhas: [
+    { body: "#f6efdc", belly: "#efe2c4", patch: "#e0cfa4", dark: "#c9ae7a", accent: "#b83a32", muzzle: "#e0a83a" },
+    { body: "#c97a44", belly: "#e8b384", patch: "#9a5526", dark: "#7d421c", accent: "#a83232", muzzle: "#e8b03a" },
+    { body: "#4a4038", belly: "#6a5c4e", patch: "#2c2622", dark: "#241e1a", accent: "#c03a30", muzzle: "#d89a34" },
+    { body: "#e8dcc0", belly: "#f6efdc", patch: "#8a6540", dark: "#6e4e2e", accent: "#b83a32", muzzle: "#e0a83a" },
+  ],
+  cavalos: [
+    { body: "#8a5a34", belly: "#a8764e", patch: "#6e4630", dark: "#3e2a18", accent: "#f2ead8", muzzle: "#5d4030" },
+    { body: "#4a3a30", belly: "#5d4a3c", patch: "#33261e", dark: "#241a12", accent: "#e8e0cc", muzzle: "#3a2c24" },
+    { body: "#b06a34", belly: "#c98a52", patch: "#8a4e24", dark: "#6e3a1c", accent: "#f6e8c4", muzzle: "#7d4a2c" },
+    { body: "#c9c2b2", belly: "#e2dccb", patch: "#a39a86", dark: "#6a6252", accent: "#f8f4e8", muzzle: "#8a8072" },
+  ],
+  cervos: [
+    { body: "#a87a52", belly: "#ecd8b8", patch: "#8a5f3a", dark: "#6e4a2c", accent: "#e8dcc0", muzzle: "#4c3420" },
+    { body: "#96683c", belly: "#e4cba2", patch: "#7a4e28", dark: "#5d3a1e", accent: "#e0d0ae", muzzle: "#402a16" },
+    { body: "#b89060", belly: "#f2e2c2", patch: "#96683c", dark: "#7a5230", accent: "#e8dcc0", muzzle: "#54381e" },
+    { body: "#8a6242", belly: "#dcc09a", patch: "#6e4a2c", dark: "#54381e", accent: "#d8c9a8", muzzle: "#3e2a16" },
+  ],
+  cachorros: [
+    { body: "#c98a4a", belly: "#ecd2a8", patch: "#a86a30", dark: "#7d4e20", accent: "#a83232", muzzle: "#8a5a2c" },
+    { body: "#f0e6d2", belly: "#f8f2e2", patch: "#3a3430", dark: "#2c2622", accent: "#3f6a8a", muzzle: "#c9b498" },
+    { body: "#7d5230", belly: "#c49a6e", patch: "#5d3a20", dark: "#46301a", accent: "#7a9a3f", muzzle: "#54381e" },
+    { body: "#9a948a", belly: "#d8d2c4", patch: "#6a645a", dark: "#4c463e", accent: "#b06a3a", muzzle: "#6e675c" },
+  ],
+};
+export function animalKindOf(kind: string): AnimalKind {
+  return (ANIMAL_KINDS as string[]).includes(kind) ? kind as AnimalKind : "vacas";
+}
+export function animalVariant(seed: number): number {
+  return Math.min(ANIMAL_VARIANT_COUNT - 1,
+    Math.floor(hash01(seed * 7.13 + 11.7) * ANIMAL_VARIANT_COUNT));
+}
+export function animalPalette(kind: string, variant: number): AnimalPalette {
+  const list = ANIMAL_PALETTES[animalKindOf(kind)];
+  return list[((variant % ANIMAL_VARIANT_COUNT) + ANIMAL_VARIANT_COUNT)
+    % ANIMAL_VARIANT_COUNT]!;
+}
+export function animalYoung(seed: number): boolean {
+  return hash01(seed * 3.71 + 47.3) < 0.18;
+}
+export function animalYoungScale(seed: number): number {
+  return animalYoung(seed) ? 0.68 : 1;
+}
+// Pose leve reaproveitando o passeio que já existe: pernas em diagonal,
+// rabo balançando, orelha que sacode de vez em quando, cabeça que baixa
+// para pastar (grazeK 0..1 suave no Canvas) e bica (galinha).
+export interface AnimalPose {
+  bob: number;   // 0..1 sobe-desce do corpo
+  leg: number;   // -1..1 passada
+  tail: number;  // -1..1 balanço do rabo
+  ear: number;   // 0..1 sacudida de orelha/crista
+  head: number;  // -1..1 aceno da cabeça
+  grazeK: number; // 0 alerta, 1 cabeça no chão
+}
+function animalLegFreq(kind: string): number {
+  return kind === "cachorros" ? 5.2 : kind === "galinhas" ? 3.6 : 2.2;
+}
+export function animalPose(
+  time: number, seed: number, grazeK = 0, kind = "",
+): AnimalPose {
+  const phase = time * animalLegFreq(kind) + seed * 7;
+  const earPulse = Math.max(0, Math.sin(time * 1.3 + seed * 9));
+  return {
+    bob: Math.abs(Math.sin(phase)),
+    leg: Math.sin(phase),
+    tail: Math.sin(time * (kind === "cachorros" ? 7 : 3.1) + seed * 6),
+    ear: earPulse * earPulse * earPulse * earPulse,
+    head: Math.sin(time * 0.9 + seed * 4),
+    grazeK: clamp(grazeK, 0, 1),
+  };
+}
+// No bake do Pixi a pose é quantizada em 2 quadros (passada A/B): o
+// sprite troca entre duas texturas já em cache, sem rebake por quadro.
+export function animalPoseBucket(time: number, seed: number, kind = ""): 0 | 1 {
+  return Math.sin(time * animalLegFreq(kind) + seed * 7) >= 0 ? 1 : 0;
+}
+export function animalBakedPose(bucket: 0 | 1, graze: boolean): AnimalPose {
+  return bucket === 1
+    ? { bob: 0.8, leg: 0.85, tail: -0.7, ear: 1, head: 0.4, grazeK: graze ? 1 : 0 }
+    : { bob: 0.15, leg: -0.85, tail: 0.7, ear: 0, head: -0.4, grazeK: graze ? 1 : 0 };
+}
+export function animalBakeKey(
+  kind: string, seed: number, graze: boolean, time: number,
+): string {
+  return `animal|${animalKindOf(kind)}|v${animalVariant(seed)}`
+    + `|g${graze ? 1 : 0}|p${animalPoseBucket(time, seed, kind)}`;
+}
+// LOD longe: marcador canônico da espécie (sem variante nem pose):
+// uma textura por espécie, igual para todo indivíduo.
+export function animalMarkerKey(kind: string): string {
+  return `animal|marker|${animalKindOf(kind)}`;
+}
+// Teto de texturas de animal que o cache pode acumular (todas as
+// combinações possíveis), para o teste travar qualquer explosão.
+export function animalTextureCeiling(): number {
+  const perKind = ANIMAL_VARIANT_COUNT * 2 * ANIMAL_POSE_BUCKETS;
+  return ANIMAL_KINDS.length * perKind + ANIMAL_KINDS.length;
 }
 
 // ------------------------------------------------- minérios e cavernas
@@ -506,6 +981,18 @@ export class Renderer {
   rendererLabel = "Canvas 2D em camadas (chunks + culling)";
   // Miniatura alternativa (modo Pixi extrai do WebGL); null = canvas 2D.
   thumbProvider: (() => string | null) | null = null;
+  // Foto em tamanho cheio alternativa (Pixi extrai do WebGL e registra
+  // aqui ao nascer); null = canvas 2D atual. capturePhotoPng() é o
+  // método único do modo foto nos dois renderizadores.
+  photoProvider: (() => HTMLCanvasElement | null) | null = null;
+  // Fase 2: leitura visual do estado, recalculada 1x por quadro em
+  // updateFrame (rio/clima/feira/ladrão) e compartilhada Canvas+Pixi.
+  private riverVis: RiverVisual = riverVisualOf({});
+  private weatherVis: WeatherVisual = "nenhum";
+  private fairToday = false;
+  private thiefPos: { x: number; y: number } | null = null;
+  private bridgeCache: { key: string; pts: { x: number; y: number }[] } | null = null;
+  private phase2Sig = "";
   // LOD de entidade com histerese (limiares em engine-core): longe =
   // marcador sem sombra/rótulo/partícula; médio = sprite simples sem
   // sombra; perto = detalhe completo. Atualizado uma vez por quadro.
@@ -558,6 +1045,8 @@ export class Renderer {
     this.sampleCache.clear();
     this.backdropCache = null;
     this.pendingFells = [];
+    this.bridgeCache = null;
+    this.thiefPos = null;
     this.homeSyncKey = 0;
     this.equipKey = "";
     this.resize();
@@ -840,6 +1329,227 @@ export class Renderer {
     }
   }
 
+  // Solo molhado/seco perto da vila: poças com brilho na chuva,
+  // rachaduras na seca. Posições determinísticas (hash do índice),
+  // culling por viewport e teto por LOD — mesma lista nos dois modos.
+  groundWeatherSpots(s: GameState): {
+    x: number; y: number; rx: number; ry: number;
+    kind: "poca" | "rachadura"; seed: number;
+  }[] {
+    if (this.entityLod === 0) return [];
+    const cap = this.entityLod === 1 ? 24 : 48;
+    const moisture = s.fields.length > 0
+      ? s.fields.reduce((a, f) => a + (f.moisture ?? 0.55), 0) / s.fields.length
+      : null;
+    const dry = drynessOf(s.dryDays, moisture);
+    const wet = this.weatherVis === "chuva" ? 1
+      : this.weatherVis === "neblina" ? 0.45
+      : moisture !== null && moisture > 0.78 ? 0.5 : 0;
+    if (dry < 0.18 && wet <= 0) return [];
+    const view = this.viewRect(70);
+    const out: ReturnType<Renderer["groundWeatherSpots"]> = [];
+    const push = (x: number, y: number, seed: number) => {
+      if (out.length >= cap) return;
+      if (!pointInView(x, y, view, 30) || isWaterAt(x, y)) return;
+      const h1 = hash01(seed * 12.9898);
+      const h2 = hash01(seed * 78.233);
+      if (wet > 0 && h1 < wet) {
+        out.push({
+          x, y, rx: 9 + h2 * 15, ry: 3.6 + h2 * 4.6,
+          kind: "poca", seed,
+        });
+      } else if (dry >= 0.18 && h1 < dry) {
+        out.push({
+          x, y, rx: 10 + h2 * 14, ry: 5 + h2 * 5,
+          kind: "rachadura", seed,
+        });
+      }
+    };
+    // anel pisado ao redor da Casa Central + frente das casas/obras
+    for (let i = 0; i < 72 && out.length < cap; i++) {
+      const ang = hash01(i * 3.7) * Math.PI * 2;
+      const rad = 66 + hash01(i * 9.1) * 190;
+      push(capX() + Math.cos(ang) * rad, capY() + 14 + Math.sin(ang) * rad * 0.86, i + 1);
+    }
+    let bi = 0;
+    for (const b of s.buildings) {
+      bi += 1;
+      if (b.built < 1 || out.length >= cap) continue;
+      push(b.x + (hash01(bi * 5.3) - 0.5) * 56, b.y + 34 + hash01(bi * 7.9) * 22, 500 + bi);
+    }
+    return out;
+  }
+  private drawGroundWeather(s: GameState) {
+    const ctx = this.ctx;
+    for (const spot of this.groundWeatherSpots(s)) {
+      if (spot.kind === "poca") {
+        ctx.fillStyle = "rgba(96,140,165,0.5)";
+        this.ell(spot.x, spot.y, spot.rx, spot.ry);
+        ctx.fill();
+        // brilho do céu na poça + anel de gota na chuva
+        ctx.fillStyle = "rgba(220,240,250,0.55)";
+        this.ell(spot.x - spot.rx * 0.28, spot.y - spot.ry * 0.3, spot.rx * 0.42, spot.ry * 0.4);
+        ctx.fill();
+        if (this.weatherVis === "chuva") {
+          const rr = ((this.time * 9 + spot.seed * 7) % 1) * spot.rx * 0.8 + 2;
+          ctx.strokeStyle = "rgba(235,248,255,0.6)";
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.ellipse(spot.x, spot.y, rr, rr * 0.38, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        // rachadura ramificada na terra seca
+        const r = mulberry(spot.seed * 7919);
+        ctx.strokeStyle = "rgba(96,68,40,0.72)";
+        ctx.lineWidth = 1.7;
+        ctx.lineCap = "round";
+        for (let branch = 0; branch < 3; branch++) {
+          let x = spot.x, y = spot.y;
+          let ang = r() * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          for (let seg = 0; seg < 4; seg++) {
+            ang += (r() - 0.5) * 1.1;
+            x += Math.cos(ang) * spot.rx * 0.34;
+            y += Math.sin(ang) * spot.ry * 0.5;
+            ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+        ctx.fillStyle = "rgba(214,182,128,0.35)";
+        this.ell(spot.x, spot.y, spot.rx * 0.8, spot.ry * 0.7);
+        ctx.fill();
+      }
+    }
+  }
+
+  // ---- fase 2: acessores compartilhados Canvas/Pixi ----
+  riverVisual(): RiverVisual { return this.riverVis; }
+  weatherVisual(): WeatherVisual { return this.weatherVis; }
+  isFairToday(): boolean { return this.fairToday; }
+  thiefPosition(): { x: number; y: number } | null { return this.thiefPos; }
+  // Rio visual a partir do riverState(s) do engine (v19, nível 0..1,6
+  // + flood/flow); se ele falhar/ausente, deriva localmente.
+  private riverVisualFor(s: GameState): RiverVisual {
+    try {
+      const rs = engineRiverState(s);
+      if (rs && typeof rs.level === "number") {
+        return riverVisualOf({
+          season: s.season, weather: s.weather,
+          riverState: {
+            level: rs.level,
+            ...(rs.flood ? { flood: 1 } : {}),
+            frozen: s.season === 3
+              && (s.weather === "geada" || s.weather === "nevasca"),
+          },
+        });
+      }
+    } catch { /* cai para a derivação local abaixo */ }
+    return riverVisualOf({
+      season: s.season, weather: s.weather, dryDays: s.dryDays,
+      heatwaveDays: s.heatwaveDays, riverState: phase2Of(s).riverState,
+    });
+  }
+  // Recalcula a leitura visual da fase 2 a partir do estado (defensiva:
+  // riverState/weatherForecast/people/scouts podem não existir ainda).
+  private refreshPhase2(s: GameState) {
+    const p2 = phase2Of(s);
+    this.riverVis = this.riverVisualFor(s);
+    // patente/geração dos agentes já vivos acompanha o estado quando
+    // soldierRanks/people aparecem ou mudam (assinatura barata, sem
+    // reparsear por quadro)
+    {
+      let sig = "";
+      try {
+        sig = `${JSON.stringify(p2.soldierRanks ?? null)}|${Array.isArray(p2.people) ? p2.people.length : 0}|${s.totalDays}`;
+      } catch { sig = "x"; }
+      if (sig !== this.phase2Sig) {
+        this.phase2Sig = sig;
+        const shares = peopleAgeShares(p2.people);
+        const elderShare = shares ? shares.elderShare : 0.14;
+        for (const a of this.agents) {
+          if (a.role === "soldado") a.rank = soldierRankOf(a.seed, p2.soldierRanks);
+          if (a.role === "morador") {
+            a.ageKind = a.seed < elderShare ? "velho" : "adulto";
+            if (a.ageKind === "velho") a.hair = "#c9c9c2";
+          }
+        }
+      }
+    }
+    const weatherName = s.weather || forecastWeatherOf(p2.weatherForecast) || "";
+    this.weatherVis = weatherVisualOf(weatherName, s.season);
+    this.fairToday = isFairDayOf(p2);
+    // ladrão só com sinal explícito no estado, e só à noite: ronda
+    // celeiro/mercado (posição do estado manda, se vier).
+    const signal = thiefSignalOf(p2);
+    if (!signal || !this.isNight()) {
+      this.thiefPos = null;
+    } else if (signal.x !== null && signal.y !== null) {
+      this.thiefPos = { x: signal.x, y: signal.y };
+    } else {
+      // alvo do thiefEvent manda: celeiro, mercado ou fronteira
+      const wanted = signal.target === "mercado" ? "mercado"
+        : signal.target === "fronteira" ? "portao-muralha" : "celeiro";
+      const target = s.buildings.find((b) => b.type === wanted && b.built >= 1)
+        ?? s.buildings.find((b) => b.type === "celeiro" && b.built >= 1)
+        ?? s.buildings.find((b) => b.type === "mercado" && b.built >= 1)
+        ?? { x: capX(), y: capY() + 90 };
+      const ang = this.time * 0.11;
+      this.thiefPos = {
+        x: target.x + Math.cos(ang) * 54,
+        y: target.y + 30 + Math.sin(ang * 1.7) * 16,
+      };
+    }
+  }
+  // Cruzamentos de ponte (estrada sobre água) para a cheia do Pixi não
+  // cobrir o tabuleiro: cache pela assinatura barata dos desenhos.
+  bridgeCrossings(s: GameState): { x: number; y: number }[] {
+    const drawings = s.drawings ?? [];
+    let totalPts = 0;
+    for (const d of drawings) totalPts += d.points.length;
+    const key = `${drawings.length}|${totalPts}|${s.totalDays}`;
+    if (this.bridgeCache?.key === key) return this.bridgeCache.pts;
+    const pts: { x: number; y: number }[] = [];
+    for (const d of drawings) {
+      if (d.kind !== "estrada") continue;
+      for (const [x, y] of d.points) {
+        if (isWaterAt(x, y)) pts.push({ x, y });
+        if (pts.length >= 240) break;
+      }
+      if (pts.length >= 240) break;
+    }
+    this.bridgeCache = { key, pts };
+    return pts;
+  }
+
+  // Modo foto: PNG do quadro atual nos dois renderizadores. Reaproveita
+  // a captura existente (Pixi: extract do WebGL via photoProvider;
+  // Canvas: o próprio canvas) — quem chama só baixa/compartilha o Blob.
+  capturePhotoCanvas(): HTMLCanvasElement | null {
+    if (this.photoProvider) {
+      try {
+        const c = this.photoProvider();
+        if (c && c.width >= 8 && c.height >= 8) return c;
+      } catch { /* cai para o canvas 2D abaixo */ }
+    }
+    return this.canvas.width >= 8 && this.canvas.height >= 8
+      ? this.canvas : null;
+  }
+  capturePhotoPng(): Promise<Blob | null> {
+    const source = this.capturePhotoCanvas();
+    if (!source || typeof source.toBlob !== "function") {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      try {
+        source.toBlob((blob) => resolve(blob), "image/png");
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
   private logSection(name: string, err: unknown) {
     if (!this.loggedSections.has(name)) {
       this.loggedSections.add(name);
@@ -1004,21 +1714,48 @@ export class Renderer {
     }
     ctx.globalAlpha = 1;
   }
-  private drawRiver(path: [number, number][], k = 1, bounds?: ChunkBounds) {
+  private drawRiver(
+    path: [number, number][], k = 1, bounds?: ChunkBounds,
+    river?: RiverVisual,
+  ) {
     const ctx = this.ctx;
     // a foz deságua em mar, lago ou outro rio? Então há delta: margem
     // some, água alarga e a cor mistura até virar a do corpo receptor
     const endPt = path[path.length - 1] ?? [0, 0];
     const endBiome = biomeInfoAt(endPt[0], endPt[1]).id;
     const mouth = endBiome === "oceano" || endBiome === "lago" || endBiome === "rio";
+    // rio que muda (fase 2): nível quantizado entra na chave do chunk,
+    // então largura/cor só reassam quando a faixa muda — primavera
+    // cheia alarga e inunda a margem, verão/seca estreita e clareia,
+    // inverno rigoroso põe gelo fino. Ponte desenha depois, por cima.
+    const rv = river ?? riverVisualOf({});
+    const wk = rv.widthK;
+    if (rv.flood > 0.04) {
+      // margem de cheia: água rasa e lama sobre a grama da beira
+      this.taperedStroke(path, (40 + rv.flood * 22) * k,
+        `rgba(96,150,150,${(0.16 + rv.flood * 0.2).toFixed(3)})`,
+        0, bounds, "margem", mouth);
+      this.taperedStroke(path, (34 + rv.flood * 14) * k,
+        `rgba(140,170,140,${(0.14 + rv.flood * 0.16).toFixed(3)})`,
+        0, bounds, "margem", mouth);
+    }
     this.taperedStroke(path, 46 * k, "rgba(92,140,74,0.20)", 0, bounds, "margem", mouth); // mata ciliar
     this.taperedStroke(path, 38 * k, "rgba(92,140,74,0.34)", 0, bounds, "margem", mouth);
     this.taperedStroke(path, 31 * k, "rgba(196,168,110,0.6)", 0, bounds, "margem", mouth); // areia úmida
-    this.taperedStroke(path, 27 * k, "#ecd9a4", 0, bounds, "margem", mouth); // margem de areia clara
-    this.taperedStroke(path, 21 * k, "#79c2cf", 0, bounds, "agua", mouth);   // água rasa turquesa
-    this.taperedStroke(path, 15 * k, "#4da3b8", 0, bounds, "agua", mouth);   // água do meio
-    this.taperedStroke(path, 8 * k, "#2f7f9c", 2.2 * k, bounds, "canal", mouth); // canal profundo
-    this.taperedStroke(path, 3.4 * k, "rgba(190,235,240,0.5)", -4.6 * k, bounds, "canal", mouth); // brilho
+    this.taperedStroke(path, 27 * k, rv.flood > 0.3 ? "#d8c493" : "#ecd9a4", 0, bounds, "margem", mouth); // margem de areia clara
+    // cor da água pelo nível: cheia = turva/esverdeada, baixa = clara
+    const shallow = rv.frozen ? "#cfe4ea"
+      : mixColor("#9fd0d8", "#5da88e", clamp((rv.level - 0.45) * 1.4, 0, 0.75));
+    const mid = rv.frozen ? "#a8c8d4"
+      : mixColor("#63b3c4", "#2f7f74", clamp((rv.level - 0.45) * 1.4, 0, 0.8));
+    const deep = rv.frozen ? "#7fa8bc"
+      : mixColor("#3d8fa8", "#1f5f66", clamp((rv.level - 0.45) * 1.4, 0, 0.8));
+    this.taperedStroke(path, 21 * wk * k, shallow, 0, bounds, "agua", mouth);   // água rasa
+    this.taperedStroke(path, 15 * wk * k, mid, 0, bounds, "agua", mouth);   // água do meio
+    this.taperedStroke(path, 8 * wk * k, deep, 2.2 * k, bounds, "canal", mouth); // canal profundo
+    this.taperedStroke(path, 3.4 * k, rv.frozen
+      ? "rgba(255,255,255,0.65)" : "rgba(190,235,240,0.5)",
+      -4.6 * k, bounds, "canal", mouth); // brilho/gelo
     if (mouth && (!bounds || boundsHit(bounds, endPt[0] - 110, endPt[1] - 110, endPt[0] + 110, endPt[1] + 110))) {
       // pluma do estuário + barras laterais do delta: a água do rio se
       // espalha e mistura na do mar, com areia só nas laterais
@@ -1057,7 +1794,7 @@ export class Renderer {
       if (mouth && pt.t > 0.94) continue; // foz é água aberta, sem pedra/junco
       const side = r() < 0.5 ? -1 : 1;
       const nearChunk = !bounds || boundsHit(bounds, pt.x - 24, pt.y - 30, pt.x + 24, pt.y + 16);
-      const bank = (13.5 + pt.t * 5) * k;
+      const bank = (13.5 + pt.t * 5) * wk * k;
       const bx = pt.x + pt.nx * bank * side, by = pt.y + pt.ny * bank * side;
       if (r() < 0.42 && nearChunk) {
         ctx.fillStyle = r() < 0.5 ? "#a8a08e" : "#948b78";
@@ -1067,9 +1804,9 @@ export class Renderer {
         this.ell(bx - 1, by - 1, 1.6, 1, 0);
         ctx.fill();
       }
-      if (r() < 0.5 && nearChunk) {
-        // espuminha branca onde a água beija a margem
-        ctx.fillStyle = "rgba(255,255,255,0.55)";
+      if (r() < 0.22 + rv.foam * 0.55 && nearChunk) {
+        // espuma onde a água beija a margem (mais na cheia/correnteza)
+        ctx.fillStyle = `rgba(255,255,255,${(0.4 + rv.foam * 0.35).toFixed(3)})`;
         this.ell(pt.x + pt.nx * (bank - 3.4) * side, pt.y + pt.ny * (bank - 3.4) * side, 3.4 + r() * 3, 1.5, Math.atan2(pt.ny, pt.nx));
         ctx.fill();
       }
@@ -1094,6 +1831,12 @@ export class Renderer {
   // ------------------------------------------------------------ NPCs
   private desiredAgents(s: GameState): { role: Role; count: number }[] {
     const cap = (n: number, max: number) => Math.min(max, Math.max(0, Math.round(n)));
+    // gerações de verdade (people) mandam na proporção de crianças na
+    // rua; sem people, a conta antiga por população continua valendo
+    const shares = peopleAgeShares(phase2Of(s).people);
+    const childCount = shares
+      ? cap(shares.childShare * 30, 10)
+      : cap(s.pop / 26, 8);
     return [
       { role: "agricultor", count: cap(s.jobs.agricultores, 22) },
       { role: "lenhador", count: cap(s.jobs.lenhadores, 10) },
@@ -1107,7 +1850,7 @@ export class Renderer {
       { role: "vaqueiro", count: cap(s.jobs.vaqueiros, 10) },
       { role: "pescador", count: cap(s.jobs.pescadores, 9) },
       { role: "morador", count: cap(s.pop / 11, 18) },
-      { role: "crianca", count: cap(s.pop / 26, 8) },
+      { role: "crianca", count: childCount },
     ];
   }
 
@@ -1129,6 +1872,16 @@ export class Renderer {
       if (i === 27) { const dry = this.drySpot(s, px, py, 320); sx = dry.x; sy = dry.y; }
     }
     this.agentSeq += 1;
+    const seed = Math.random();
+    const p2 = phase2Of(s);
+    const shares = peopleAgeShares(p2.people);
+    // velho visual só entre moradores, na fração que people indicar
+    // (sem people, uma fração pequena e estável da rua é de velhos)
+    const elderShare = shares ? shares.elderShare : 0.14;
+    const ageKind: Agent["ageKind"] = role === "crianca" ? "crianca"
+      : role === "morador" && seed < elderShare ? "velho" : "adulto";
+    const rank = role === "soldado"
+      ? soldierRankOf(seed, p2.soldierRanks) : null;
     return {
       id: `npc-${this.agentSeq}`,
       role,
@@ -1138,12 +1891,15 @@ export class Renderer {
       phase: Math.random() * Math.PI * 2,
       color: colors[Math.floor(Math.random() * colors.length)] ?? "#888",
       skin: SKINS[Math.floor(Math.random() * SKINS.length)] ?? "#e8b88a",
-      hair: HAIRS[Math.floor(Math.random() * HAIRS.length)] ?? "#3a2a1c",
+      hair: ageKind === "velho" ? "#c9c9c2"
+        : HAIRS[Math.floor(Math.random() * HAIRS.length)] ?? "#3a2a1c",
       carry: false, carryKind: null, home: { x: home.x, y: home.y },
       homeKind: "central", homeId: null, inside: false, enterOnArrive: false,
       sleepDoor: null, wakeHour: 5.5 + Math.random() * 1.2, wakeDelay: 0,
-      speed: role === "crianca" ? 46 : 33 + Math.random() * 9,
-      returning: false, dir: Math.random() < 0.5 ? 1 : -1, seed: Math.random(),
+      speed: role === "crianca" ? 46
+        : ageKind === "velho" ? 24 + Math.random() * 5
+        : 33 + Math.random() * 9,
+      returning: false, dir: Math.random() < 0.5 ? 1 : -1, seed,
       path: [], pathIdx: 0, workAfterWalk: false, routeSeq: 0, routePending: false,
       stuckT: 0, lastX: sx, lastY: sy, repathT: Math.random() * 0.5,
       taskLabel: "a caminho de casa", workSiteId: null, emote: "", emoteT: 0, simDebt: 0,
@@ -1157,6 +1913,7 @@ export class Renderer {
       dress: (role === "morador" || role === "comerciante" || role === "crianca" || role === "agricultor") && Math.random() < 0.42,
       apron: (role === "agricultor" || role === "comerciante" || role === "construtor" || role === "vaqueiro" || role === "ferreiro") && Math.random() < 0.55,
       treeJob: null, trailMark: "",
+      rank, ageKind,
     };
   }
 
@@ -1447,7 +2204,12 @@ export class Renderer {
     const market = s.buildings.find((b) => b.type === "mercado" && b.built >= 1);
     const tavern = s.buildings.find((b) => b.type === "taverna" && b.built >= 1);
     const temple = s.buildings.find((b) => b.type === "templo" && b.built >= 1);
-    const plaza = { x: capX() + rnd(-58, 58), y: capY() + rnd(96, 138) };
+    const pracaFonte = s.buildings.find((b) => b.type === "praca-fonte" && b.built >= 1);
+    const escola = s.buildings.find((b) => b.type === "escola" && b.built >= 1);
+    // praça da fonte vira o ponto de encontro quando existe
+    const plaza = pracaFonte
+      ? { x: pracaFonte.x + rnd(-52, 52), y: pracaFonte.y + rnd(34, 62) }
+      : { x: capX() + rnd(-58, 58), y: capY() + rnd(96, 138) };
     const homeSpot = { x: a.home.x + rnd(-24, 24), y: a.home.y + rnd(28, 44) };
     const say = (emote: string) => { a.emote = emote; a.emoteT = 3.2; };
     // ---- cérebro do povoado: horário, clima, festa, perigo e cansaço
@@ -1482,6 +2244,48 @@ export class Renderer {
       say("!");
       if (night || tavernNight) return this.sleepTarget(s, a);
       return { ...homeSpot, work: false, label: "em casa, esperando a ameaça passar" };
+    }
+    // ladrão rondando à noite: quem está perto foge para casa, a
+    // guarda vai ao encontro (sinal vem do estado, via thiefPos)
+    if (this.thiefPos && Math.hypot(a.x - this.thiefPos.x, a.y - this.thiefPos.y) < 190) {
+      say("!");
+      if (a.role === "soldado") {
+        return {
+          x: this.thiefPos.x + rnd(-16, 16), y: this.thiefPos.y + rnd(10, 24),
+          work: true, label: "correndo atrás do ladrão encapuzado",
+        };
+      }
+      a.carry = false; a.carryKind = null;
+      return { ...homeSpot, work: false, label: "fugindo do ladrão para casa" };
+    }
+    // criança na escola de manhã (se houver escola), brincando depois
+    if (a.role === "crianca" && escola && hour >= 7.5 && hour < 11.5 && a.seed < 0.85) {
+      return {
+        x: escola.x + rnd(-30, 30), y: escola.y + rnd(32, 48),
+        work: true, label: "aprendendo as letras na escola",
+      };
+    }
+    // velhos: banco da praça de manhã/tarde, casa cedo ao entardecer
+    if (a.ageKind === "velho" && !night && !tavernNight) {
+      if (evening) return { ...homeSpot, work: false, label: "voltando para casa antes de escurecer" };
+      if (!lunch && Math.random() < 0.72) {
+        say(Math.random() < 0.5 ? "♥" : "♪");
+        return {
+          ...plaza, work: false,
+          label: pracaFonte ? "conversando no banco da praça da fonte" : "conversando no banco da praça",
+        };
+      }
+    }
+    // dia de feira: barracas no mercado chamam comerciante e povo
+    if (this.fairToday && market && !night && !tavernNight
+      && (a.role === "comerciante" || a.role === "morador" || a.role === "crianca")
+      && Math.random() < 0.62) {
+      say(Math.random() < 0.5 ? "♪" : "♥");
+      return {
+        x: market.x + rnd(-58, 58), y: market.y + rnd(40, 72),
+        work: a.role === "comerciante",
+        label: a.role === "comerciante" ? "vendendo na feira do mercado" : "passeando na feira do mercado",
+      };
     }
     if (a.energy < 0.2 && a.role !== "soldado" && !night) {
       // corpo pede pausa: taverna se houver e for adulto, senão casa.
@@ -1819,6 +2623,13 @@ export class Renderer {
       }
       case "escriba": {
         const lib = s.buildings.find((b) => b.type === "biblioteca" && b.built >= 1);
+        // escriba também dá aula: manhã na escola, resto na biblioteca
+        if (escola && hour >= 7.5 && hour < 12 && a.seed < 0.6) {
+          return {
+            x: escola.x + rnd(-26, 26), y: escola.y + rnd(32, 46),
+            work: true, label: "ensinando as crianças na escola",
+          };
+        }
         const c = lib ?? { x: capX() + 70, y: capY() + 60 };
         return { x: c.x + rnd(-34, 34), y: c.y + rnd(32, 48), work: true, label: lib ? "pesquisando na biblioteca" : "copiando pergaminhos na Casa Central" };
       }
@@ -1852,6 +2663,31 @@ export class Renderer {
         return { x: m.x + rnd(-36, 36), y: m.y + 42 + rnd(6, 22), work: true, label: market ? "vendendo no mercado" : "trocando mercadoria na praça" };
       }
       case "soldado": {
+        // de dia, parte da guarda treina no centro de treinamento
+        const centro = s.buildings.find((b) => b.type === "centro-treinamento" && b.built >= 1);
+        if (centro && !this.isNight() && a.seed < 0.55) {
+          return {
+            x: centro.x + rnd(-44, 44), y: centro.y + rnd(36, 58),
+            work: true, label: "treinando com espada de madeira no pátio",
+          };
+        }
+        // à noite a patrulha costura os pontos que importam: torre,
+        // quartel, centro de treinamento, celeiro, mercado, portão —
+        // cada guarda num trecho próprio do circuito (seed + relógio)
+        if (this.isNight()) {
+          const stops = s.buildings.filter((b) => b.built >= 1 && (
+            b.type === "torre" || b.type === "torre-vigia" || b.type === "quartel"
+            || b.type === "centro-treinamento" || b.type === "celeiro"
+            || b.type === "mercado" || b.type === "portao-muralha"));
+          if (stops.length > 0) {
+            const idx = Math.floor(a.seed * stops.length + this.time / 47) % stops.length;
+            const stop = stops[idx]!;
+            return {
+              x: stop.x + rnd(-30, 30), y: stop.y + rnd(32, 50), work: false,
+              label: "patrulhando com tocha entre os prédios da guarda",
+            };
+          }
+        }
         // setor próprio do anel: cada guarda varre o seu arco da
         // capital em vez de todos girarem para o mesmo lado
         const sector = a.seed * Math.PI * 2;
@@ -1861,6 +2697,13 @@ export class Renderer {
           label: this.isNight() ? "patrulhando com tocha ao redor da capital" : "patrulhando ao redor da capital" };
       }
       case "crianca": {
+        // brincadeira gira entre casa, praça da fonte e praça central
+        if (pracaFonte && Math.random() < 0.55) {
+          return {
+            x: pracaFonte.x + rnd(-56, 56), y: pracaFonte.y + rnd(36, 66),
+            work: false, label: "brincando ao redor da fonte",
+          };
+        }
         const houses = s.buildings.filter((b) => b.type === "casa" && b.built >= 1);
         const home = houses[Math.floor(Math.random() * houses.length)] ?? { x: capX(), y: capY() + 86 };
         return { x: home.x + rnd(-46, 46), y: home.y + rnd(30, 52), work: false, label: "brincando perto de casa" };
@@ -2442,6 +3285,7 @@ export class Renderer {
       }
     }
     this.weather = s.weather;
+    this.refreshPhase2(s);
     // Ferramenta na mão só muda quando equipamento muda: sem montar
     // objeto novo a cada quadro.
     {
@@ -2483,18 +3327,44 @@ export class Renderer {
         this.particles.spawn(kind, x, y, vx, vy, life, size);
       }
     };
-    if (s.weather === "chuva") {
-      for (let i = 0; i < 8; i++) {
-        spawn("rain", Math.random() * (WORLD_W + 80) - 40 - WORLD_OX, -WORLD_OY - 10, -70, 430, 1.9, 1.6);
+    // Clima da fase 2 nasce SÓ na viewport+anel (culling na origem, não
+    // no mundo inteiro) e respeita o teto por LOD/qualidade do pool:
+    // longe a chuva/neve vira véu (drawWeather), sem partícula.
+    const view = this.viewRect(90);
+    const spawnX = () => view.x0 + Math.random() * (view.x1 - view.x0);
+    const kind = this.weatherVis;
+    const cap = weatherParticleCap(kind, this.entityLod, this.quality().particleMul);
+    const weatherRoom = () => this.particles.count < cap + 60;
+    if (kind === "chuva" && cap > 0) {
+      const n = this.entityLod === 1 ? 5 : 9;
+      for (let i = 0; i < n && weatherRoom(); i++) {
+        spawn("rain", spawnX(), view.y0 - 12, -78, 460, 1.6, 1.6);
+      }
+    } else if (kind === "nevasca" && cap > 0) {
+      const n = this.entityLod === 1 ? 4 : 7;
+      for (let i = 0; i < n && weatherRoom(); i++) {
+        spawn("snow", spawnX() + 120, view.y0 - 10 + Math.random() * 160,
+          -150 - Math.random() * 70, 120 + Math.random() * 70, 3.2, 2.7);
+      }
+    } else if (kind === "neve" && cap > 0) {
+      const n = this.entityLod === 1 ? 2 : 4;
+      for (let i = 0; i < n && weatherRoom(); i++) {
+        if (Math.random() < 0.85) {
+          spawn("snow", spawnX(), view.y0 - 8 + Math.random() * 120,
+            10 + Math.random() * 14, 26 + Math.random() * 16, 6, 2.3);
+        }
+      }
+    } else if (kind === "areia" && cap > 0) {
+      for (let i = 0; i < 3 && weatherRoom(); i++) {
+        spawn("dust", view.x0 - 20, view.y0 + Math.random() * (view.y1 - view.y0),
+          300 + Math.random() * 140, -12, 2.4, 3.4);
       }
     } else if (s.season === 2) {
-      if (Math.random() < 0.55) spawn("leaf", Math.random() * WORLD_W - WORLD_OX, -WORLD_OY - 8, 22, 34, 11, 4);
-    } else if (s.season === 3 && s.weather === "geada") {
-      if (Math.random() < 0.8) spawn("snow", Math.random() * WORLD_W - WORLD_OX, Math.random() * 700 - WORLD_OY, 7, 15, 6, 2.2);
-    } else if (s.weather === "calor" || s.heatwaveDays > 0) {
+      if (Math.random() < 0.55) spawn("leaf", spawnX(), view.y0 - 8, 22, 34, 11, 4);
+    } else if (kind === "calor" || s.heatwaveDays > 0) {
       if (Math.random() < 0.65) spawn("heat", WORLD.desert.x + (Math.random() - 0.5) * WORLD.desert.rx * 1.6, WORLD.desert.y + (Math.random() - 0.5) * 60, 9, -42, 4.5, 6);
     } else if (s.season === 0) {
-      if (Math.random() < 0.34) spawn("petal", Math.random() * WORLD_W - WORLD_OX, -WORLD_OY - 8, 17, 26, 12, 3.2);
+      if (Math.random() < 0.34) spawn("petal", spawnX(), view.y0 - 8, 17, 26, 12, 3.2);
     }
     this.particles.update(dt, this.time, {
       x0: -WORLD_OX - 30, y0: -WORLD_OY - 40,
@@ -2534,6 +3404,7 @@ export class Renderer {
       section("drawings", () => this.drawDrawings(s, "estrada"));
       section("pracas", () => this.drawDrawings(s, "praca"));
       section("fields", () => this.drawFields(s, pal, selected));
+      section("ground-weather", () => this.drawGroundWeather(s));
       section("zones", () => this.drawZones(s));
       section("fences", () => this.drawDrawings(s, "cerca"));
       section("herd", () => this.drawHerd(s));
@@ -2545,6 +3416,7 @@ export class Renderer {
       section("caravans", () => this.drawCaravans(s));
       if (s.disaster) section("disaster", () => this.drawDisaster(s));
       if (s.festivalDays > 0) section("festival", () => this.drawFestival(s));
+      section("market-fair", () => this.drawMarketFair(s));
       // sombra de chão só no LOD perto (médio/longe: sem sombra)
       if (this.entityLod === 2 && this.quality().detail >= 1) section("ground-shadows", () => this.drawGroundShadows());
       section("entities", () => this.drawEntities(s, pal, selected));
@@ -2717,6 +3589,8 @@ export class Renderer {
     const key = [
       WORLD.seedText, WORLD.sizeId, WORLD.startMode, WORLD.start.x, WORLD.start.y, s.season, s.tier ?? 0,
       s.buildings.some((b) => b.type === "muralha" && b.built >= 1) ? "muralha" : "",
+      // rio que muda: só a faixa do nível reassam os chunks do terreno
+      `rio${this.riverVisualFor(s).bucket}`,
     ].join("|");
     if (key !== this.staticChunkKey) {
       this.staticChunks.clear();
@@ -2991,7 +3865,9 @@ export class Renderer {
     }
     // rios em vetor: só os trechos que cruzam este chunk
     for (const river of RIVERS) {
-      if (river.length >= 2) this.drawRiver(river, 1, bounds);
+      if (river.length >= 2) {
+        this.drawRiver(river, 1, bounds, this.riverVisualFor(s));
+      }
     }
     // cachoeirinha na nascente de cada rio principal
     for (const river of RIVERS.slice(0, 2)) {
@@ -3022,19 +3898,36 @@ export class Renderer {
     const vx0 = view.x - WORLD_OX - 80, vx1 = view.x - WORLD_OX + view.w + 80;
     const vy0 = view.y - WORLD_OY - 80, vy1 = view.y - WORLD_OY + view.h + 80;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
-    // correnteza em três faixas: centro rápido, margens lentas
+    // correnteza em três faixas: centro rápido, margens lentas —
+    // velocidade, espuma e largura seguem o nível do rio (fase 2);
+    // cheia pinta a margem alagada ANTES das pontes (frame desenha
+    // pontes depois), então o tabuleiro nunca fica sob a água
+    const rv = this.riverVis;
     for (const river of RIVERS) {
       if (river.length < 2) continue;
       if (!river.some(([x, y]) => inView(x, y))) continue;
+      if (rv.flood > 0.04 && !rv.frozen) {
+        this.taperedStroke(river, (36 + rv.flood * 20),
+          `rgba(110,165,170,${(0.14 + rv.flood * 0.18).toFixed(3)})`,
+          0, this.viewBounds(90), "margem", false);
+      }
+      if (rv.frozen) {
+        // gelo fino com brilho: correnteza quase para
+        this.taperedStroke(river, 17, "rgba(230,242,248,0.5)",
+          0, this.viewBounds(90), "agua", false);
+      }
       const pts = this.samplePath(river, 16);
       for (const [offset, speed, alpha, width, dash] of [
         [0, 46, 0.5, 2.6, 13], [-6.4, 30, 0.34, 2, 9], [6.4, 34, 0.38, 2, 10],
       ] as [number, number, number, number, number][]) {
+        const speedK = speed * rv.speedK;
+        const alphaK = alpha * (rv.frozen ? 0.35 : 0.65 + rv.foam * 0.6);
+        const widthK = width * (0.85 + rv.foam * 0.45);
         ctx.save();
-        ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
-        ctx.lineWidth = width;
+        ctx.strokeStyle = `rgba(255,255,255,${alphaK.toFixed(3)})`;
+        ctx.lineWidth = widthK;
         ctx.setLineDash([dash, dash + 9]);
-        ctx.lineDashOffset = -this.time * speed;
+        ctx.lineDashOffset = -this.time * speedK;
         ctx.lineCap = "round";
         ctx.beginPath();
         pts.forEach((pt, i) => {
@@ -3100,10 +3993,22 @@ export class Renderer {
         ctx.moveTo(-8, 4.4); ctx.lineTo(-15, 1.4);
         ctx.stroke();
         ctx.fillStyle = i === 0 ? "#f6efdc" : "#f2d878";
+        // rabinho arrebitado, corpo, asa dobrada e cabeça
+        this.poly([[-7.4, -1.6], [-11.4, -5.2], [-6.2, -4.6]]);
+        ctx.fill();
         this.ell(0, 0, 8, 5);
         ctx.fill();
+        ctx.strokeStyle = "rgba(58,40,24,0.35)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = i === 0 ? "#e8dcc0" : "#e8c85e";
+        this.ell(-1.2, -0.8, 4.8, 2.9, -0.25);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = i === 0 ? "#f6efdc" : "#f2d878";
         this.circ(6.4, -4.6, 3.8);
         ctx.fill();
+        ctx.stroke();
         ctx.fillStyle = "#e8913a";
         this.ell(10.4, -4.2, 2.8, 1.6);
         ctx.fill();
@@ -3205,6 +4110,51 @@ export class Renderer {
       if (f.health < 0.62 && active) {
         ctx.fillStyle = `rgba(160,110,50,${((0.62 - f.health) * 0.5).toFixed(3)})`;
         ctx.fillRect(f.x, f.y, f.w, f.h);
+      }
+      // solo do campo conta o clima: rachadura na seca (dryDays alto /
+      // umidade baixa), poça com brilho na chuva. Determinístico por
+      // campo, teto por área e some no LOD longe do overlay.
+      {
+        const dry = drynessOf(s.dryDays, f.moisture ?? null);
+        const wetField = this.weatherVis === "chuva"
+          || (f.moisture ?? 0) > 0.82;
+        const lod = this.lodTier();
+        if (lod > 0 && (dry >= 0.2 || wetField)) {
+          const r = mulberry(Math.floor(f.x * 13 + f.y * 29));
+          const n = Math.min(lod === 1 ? 7 : 14,
+            Math.round((f.w * f.h) / 5200) + 3);
+          for (let i = 0; i < n; i++) {
+            const x = f.x + 12 + r() * Math.max(8, f.w - 24);
+            const y = f.y + 10 + r() * Math.max(8, f.h - 20);
+            if (wetField && r() < 0.75) {
+              const rx = 8 + r() * 13;
+              ctx.fillStyle = "rgba(96,140,165,0.45)";
+              this.ell(x, y, rx, rx * 0.34);
+              ctx.fill();
+              ctx.fillStyle = "rgba(220,240,250,0.5)";
+              this.ell(x - rx * 0.3, y - rx * 0.1, rx * 0.4, rx * 0.14);
+              ctx.fill();
+            } else if (dry >= 0.2 && r() < dry + 0.25) {
+              ctx.strokeStyle = "rgba(74,50,30,0.75)";
+              ctx.lineWidth = 1.8;
+              ctx.lineCap = "round";
+              let px = x, py = y, ang = r() * Math.PI * 2;
+              ctx.beginPath();
+              ctx.moveTo(px, py);
+              for (let seg = 0; seg < 4; seg++) {
+                ang += (r() - 0.5) * 1.2;
+                px += Math.cos(ang) * (7 + r() * 8);
+                py += Math.sin(ang) * (3.4 + r() * 4);
+                ctx.lineTo(px, py);
+              }
+              ctx.stroke();
+            }
+          }
+          if (dry >= 0.35) {
+            ctx.fillStyle = `rgba(216,186,132,${(dry * 0.22).toFixed(3)})`;
+            ctx.fillRect(f.x, f.y, f.w, f.h);
+          }
+        }
       }
       // canais de irrigação correndo entre as fileiras
       if (f.irrigated && f.stage === "crescendo") {
@@ -3653,10 +4603,12 @@ export class Renderer {
   // retângulo (como FieldState), w/h = tamanho; points = polígono da
   // cerca desenhada, quando houver.
   private herdPlacements(s: GameState): {
-    kind: string; x: number; y: number; dir: number; graze: boolean; seed: number;
+    kind: AnimalKind; x: number; y: number; dir: number;
+    graze: boolean; grazeK: number; seed: number;
   }[] {
     const out: {
-      kind: string; x: number; y: number; dir: number; graze: boolean; seed: number;
+      kind: AnimalKind; x: number; y: number; dir: number;
+      graze: boolean; grazeK: number; seed: number;
     }[] = [];
     const enclosures = enclosuresOf(s);
     this.drawStats.herdWaiting = Math.floor(herdWaitingTotal(s));
@@ -3665,7 +4617,7 @@ export class Renderer {
       this.drawStats.animalsDrawn = 0;
       return out;
     }
-    const kinds = ["vacas", "ovelhas", "cabras", "porcos", "galinhas", "cavalos"];
+    const kinds = HERD_KINDS;
     const night = this.isNight();
     const lod = this.entityLod;
     const view = this.viewRect(90);
@@ -3745,9 +4697,12 @@ export class Renderer {
           }
           if (!pointInView(x, y, view)) continue; // culling por bicho
           const dir = lod === 0 || Math.cos(this.time * 0.11 + seedBase * 3.1) >= 0 ? 1 : -1;
-          const graze = lod === 2 && !night
-            && Math.sin(this.time * 0.7 + seedBase * 5) > 0.15;
-          out.push({ kind, x, y, dir, graze, seed: seedBase });
+          // cabeça baixa ocasional, suave no Canvas (grazeK) e binária
+          // na chave de bake do Pixi (graze = metade do caminho)
+          const grazeK = lod === 2 && !night
+            ? clamp((Math.sin(this.time * 0.7 + seedBase * 5) + 0.1) / 0.5, 0, 1)
+            : 0;
+          out.push({ kind, x, y, dir, graze: grazeK > 0.5, grazeK, seed: seedBase });
           drawnHere += 1;
         }
       }
@@ -3760,7 +4715,10 @@ export class Renderer {
     const night = this.isNight();
     let zzzDone = false;
     for (const a of this.herdPlacements(s)) {
-      this.drawAnimal(a.kind, a.x, a.y, a.dir, a.graze, a.seed);
+      this.drawAnimal(a.kind, a.x, a.y, a.dir, a.graze, a.seed, {
+        pose: animalPose(this.time, a.seed, a.grazeK, a.kind),
+        scale: animalYoungScale(a.seed),
+      });
       if (night && this.entityLod === 2 && !zzzDone) {
         zzzDone = true;
         const ctx = this.ctx;
@@ -3772,112 +4730,535 @@ export class Renderer {
     }
   }
 
-  private drawAnimal(kind: string, x: number, y: number, dir: number, graze: boolean, seed: number) {
-    // bicho de blocos estilo Minecraft: corpo, cabeça e pernas quadrados
+  // Desenhista único dos animais (Canvas direto e bake do Pixi são o
+  // mesmo desenho): silhueta de lado reconhecível por espécie, pelagem
+  // em 4 variantes determinísticas, focinho/orelha/chifre/crista/rabo
+  // próprios, pernas em diagonal e sombra do sol. No Pixi a pose vem
+  // quantizada (animalBakedPose) e o filhote escala pelo sprite; no
+  // Canvas a pose é suave e a escala vem em opts.
+  private drawAnimal(
+    kind: string, x: number, y: number, dir: number, graze: boolean,
+    seed: number,
+    opts?: { pose?: AnimalPose; scale?: number; shadow?: boolean; marker?: boolean },
+  ) {
     const ctx = this.ctx;
-    if (this.entityLod === 0) {
-      // LOD longe: marcador simples da espécie, sem sombra nem animação
-      // (cor só pela espécie: a textura assada do Pixi é uma por espécie)
-      const col = kind === "vacas" ? "#e8dcc2" : kind === "cavalos" ? "#8a5a34"
-        : kind === "porcos" ? "#e8a8b0" : kind === "cabras" ? "#d8cfc0"
-        : kind === "galinhas" ? "#f6efdc" : "#f4eedd";
-      const w = kind === "galinhas" ? 7 : kind === "vacas" || kind === "cavalos" ? 15 : 11;
-      ctx.fillStyle = col;
-      ctx.fillRect(x - w / 2, y - w * 0.42, w, w * 0.52);
-      ctx.fillRect(x + dir * w * 0.32, y - w * 0.72, w * 0.34, w * 0.34);
-      return;
-    }
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(dir, 1);
-    const bob = this.entityLod === 2
-      ? Math.abs(Math.sin(this.time * 2.2 + seed * 7)) * 0.9 : 0;
-    if (kind === "galinhas") {
-      ctx.scale(0.52, 0.52);
-      if (this.entityLod === 2) this.shadow(0, 5, 6, 2.2, 0.22);
-      const peck = graze ? Math.max(0, Math.sin(this.time * 5 + seed * 9)) * 4.4 : 0;
-      this.box(-6.4, -7 - bob * 0.4, 12.8, 9.6, seed % 2 > 1 ? "#f6efdc" : "#c98a5a", 2.4);
-      this.box(3.6, -11.4 + peck, 6.4, 6.4, "#f6efdc", 2);
-      ctx.fillStyle = "#b83a32";
-      ctx.fillRect(4.6, -14.6 + peck, 4.4, 3.4);
-      ctx.fillStyle = "#e0a83a";
-      ctx.fillRect(10, -8.6 + peck, 4.4, 2.8);
-      ctx.fillStyle = "#e8dcc0";
-      ctx.fillRect(-10.6, -11, 4.6, 6.4);
-      ctx.fillStyle = "#2c2118";
-      ctx.fillRect(7.6, -9.4 + peck, 1.9, 1.9);
+    const k = animalKindOf(kind);
+    const variant = animalVariant(seed);
+    const pal = animalPalette(k, variant);
+    const feet = ANIMAL_FEET_Y[k];
+    if (opts?.marker ?? this.entityLod === 0) {
+      // LOD longe: marcador canônico da espécie (paleta da variante 0,
+      // sem seed/pose — uma textura por espécie no cache do Pixi),
+      // mas já com o sinal que identifica: crista, chifre, crina, lã…
+      const c = animalPalette(k, 0);
+      const w = k === "galinhas" ? 8 : k === "cachorros" ? 12
+        : k === "vacas" || k === "cavalos" ? 17 : 13.5;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(dir, 1);
+      ctx.fillStyle = c.body;
+      this.ell(0, -w * 0.18, w * 0.52, w * 0.34);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(58,40,24,0.4)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      this.circ(w * 0.52, -w * 0.44, w * 0.24);
+      ctx.fillStyle = k === "ovelhas" || k === "cabras" ? c.dark : c.body;
+      ctx.fill();
+      ctx.fillStyle = c.dark;
+      ctx.fillRect(-w * 0.36, w * 0.08, 2.2, w * 0.3);
+      ctx.fillRect(w * 0.24, w * 0.08, 2.2, w * 0.3);
+      if (k === "galinhas") {
+        ctx.fillStyle = c.accent;
+        this.circ(w * 0.52, -w * 0.72, 2.1); ctx.fill();
+        ctx.fillStyle = c.muzzle;
+        this.poly([[w * 0.72, -w * 0.48], [w * 0.92, -w * 0.38], [w * 0.7, -w * 0.3]]);
+        ctx.fill();
+      } else if (k === "vacas" || k === "cabras" || k === "cervos") {
+        ctx.strokeStyle = c.accent;
+        ctx.lineWidth = 1.8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(w * 0.42, -w * 0.62);
+        ctx.quadraticCurveTo(w * 0.3, -w * 0.92, w * 0.46, -w * 1.0);
+        ctx.stroke();
+      } else if (k === "cavalos") {
+        ctx.fillStyle = c.dark;
+        ctx.fillRect(w * 0.3, -w * 0.78, 3.4, w * 0.62);
+        ctx.fillRect(-w * 0.62, -w * 0.42, 3.2, w * 0.66);
+      } else if (k === "porcos") {
+        ctx.fillStyle = c.muzzle;
+        this.circ(w * 0.74, -w * 0.38, 2.6); ctx.fill();
+      } else if (k === "ovelhas") {
+        ctx.fillStyle = c.body;
+        this.circ(-w * 0.3, -w * 0.48, w * 0.3); ctx.fill();
+        this.circ(w * 0.12, -w * 0.54, w * 0.32); ctx.fill();
+      } else if (k === "cachorros") {
+        ctx.strokeStyle = c.dark;
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.5, -w * 0.34);
+        ctx.quadraticCurveTo(-w * 0.78, -w * 0.62, -w * 0.7, -w * 0.86);
+        ctx.stroke();
+        ctx.fillStyle = c.accent;
+        ctx.fillRect(w * 0.34, -w * 0.34, 3, 3.4);
+      }
       ctx.restore();
       return;
     }
-    const big = kind === "vacas" || kind === "cavalos";
-    const bodyW = big ? 16.5 : kind === "porcos" ? 12 : 10.5;
-    const bodyH = big ? 9.6 : 7.6;
-    const legH = kind === "cavalos" ? 12 : big ? 9.5 : 7;
-    if (this.entityLod === 2) this.shadow(0, legH + 2, bodyW * 0.95, 3.6, 0.24);
-    const bodyColor =
-      kind === "vacas" ? (seed % 2 > 1 ? "#f2ead8" : "#a87a52") :
-      kind === "cavalos" ? (seed % 2 > 1 ? "#8a5a34" : "#6e4630") :
-      kind === "porcos" ? "#e8a8b0" :
-      kind === "cabras" ? "#d8cfc0" : "#f4eedd";
-    // pernas quadradas andando
-    ctx.fillStyle = mixColor(bodyColor, "#3a2a1c", 0.34);
-    for (const lx of [-bodyW * 0.66, -bodyW * 0.34, bodyW * 0.34, bodyW * 0.62]) {
-      const step = Math.sin(this.time * 2.2 + seed * 7 + lx) * 1.7;
-      ctx.fillRect(lx + step - 1.7, bodyH * 0.32, 3.4, legH - bodyH * 0.32 + 1);
-      ctx.fillStyle = "#4a3826";
-      ctx.fillRect(lx + step - 1.7, legH - 1.6, 3.8, 2.4);
-      ctx.fillStyle = mixColor(bodyColor, "#3a2a1c", 0.34);
+    const pose = opts?.pose
+      ?? animalPose(this.time, seed, graze ? 1 : 0, k);
+    const sc = opts?.scale ?? 1;
+    const detail = this.entityLod === 2;
+    ctx.save();
+    // pé no chão mesmo escalado (filhote/carroça): compensa a origem
+    ctx.translate(x, y + (1 - sc) * feet);
+    ctx.scale(dir * sc, sc);
+    if (opts?.shadow ?? detail) {
+      const rx = k === "galinhas" ? 8 : k === "cachorros" ? 11
+        : k === "vacas" || k === "cavalos" ? 17 : 14;
+      this.shadow(0, feet + 1.6, rx, 3.6, 0.24);
     }
-    // corpo-bloco
-    this.box(-bodyW, -bodyH - bob * 0.4, bodyW * 2, bodyH * 1.72, bodyColor, 3.4);
-    if (kind === "vacas") {
-      ctx.fillStyle = seed % 2 > 1 ? "#8a5a34" : "#f2ead8";
-      ctx.fillRect(-bodyW * 0.72, -bodyH * 0.86 - bob * 0.4, bodyW * 0.62, bodyH * 0.8);
-      ctx.fillRect(bodyW * 0.12, -bodyH * 0.3 - bob * 0.4, bodyW * 0.52, bodyH * 0.68);
-      ctx.fillStyle = "#e8b8c0";
-      ctx.fillRect(-bodyW * 0.62, bodyH * 0.62, 8, 5.4);
+    const ink = "rgba(58,40,24,0.38)";
+    const ellF = (ex: number, ey: number, rx: number, ry: number,
+      color: string, rot = 0, outline = false) => {
+      ctx.fillStyle = color;
+      this.ell(ex, ey, rx, ry, rot);
+      ctx.fill();
+      if (outline) {
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+    };
+    const circF = (ex: number, ey: number, r: number, color: string) => {
+      ctx.fillStyle = color;
+      this.circ(ex, ey, r);
+      ctx.fill();
+    };
+    const line = (x1: number, y1: number, x2: number, y2: number,
+      w: number, color: string) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    };
+    const eye = (ex: number, ey: number, r = 1.15) => {
+      circF(ex, ey, r, "#2c2118");
+      circF(ex + r * 0.35, ey - r * 0.35, r * 0.38, "#fff8ea");
+    };
+
+    if (k === "galinhas") {
+      const bobY = -pose.bob * 0.7;
+      const peckK = clamp(pose.grazeK * (0.55 + 0.45 * pose.leg), 0, 1);
+      // pernas finas laranja com dedos
+      for (const lx of [-2.6, 2.8]) {
+        const step = pose.leg * (lx < 0 ? 1.4 : -1.4) * (1 - peckK * 0.7);
+        line(lx, 2.6 + bobY, lx + step, feet - 0.6, 1.7, "#d88a34");
+        line(lx + step, feet - 0.6, lx + step + 2.6, feet - 0.2, 1.3, "#d88a34");
+        line(lx + step, feet - 0.6, lx + step - 1.8, feet - 0.2, 1.3, "#d88a34");
+      }
+      // rabo em leque para cima
+      for (const [fx, fy, rot] of [[-8.6, -8.6, -0.9], [-7.2, -10.4, -0.45], [-5.2, -11, -0.1]] as const) {
+        ellF(fx, fy + bobY, 4.6, 2.1, pal.dark, rot, true);
+      }
+      // corpo em gota, peito para a frente
+      ellF(0, -2.4 + bobY, 8.6, 6.4, pal.body, -0.22, true);
+      ellF(3.4, -0.6 + bobY, 5.2, 4.4, pal.belly, -0.3);
+      if (variant === 3) { // pintada: salpicos determinísticos
+        for (let i = 0; i < 7; i++) {
+          circF(-5 + (i * 37 % 11), -6 + (i * 23 % 7) + bobY, 1.05, pal.patch);
+        }
+      }
+      // asa em camadas de pena
+      ellF(-1.2, -3 + bobY, 5.6, 3.8, pal.patch, -0.35, true);
+      ctx.strokeStyle = mixColor(pal.patch, "#3a2a1c", 0.35);
+      ctx.lineWidth = 1;
+      for (const off of [-1.6, 0.4, 2.2]) {
+        ctx.beginPath();
+        ctx.ellipse(-1.2, -3 + bobY + off * 0.4, 4.4 - Math.abs(off), 2.6, -0.35, 0.3, 2.4);
+        ctx.stroke();
+      }
+      // pescoço + cabeça que bica o chão
+      const hx = lerp(7.6, 12.4, peckK);
+      const hy = lerp(-9.6, 1.8, peckK) + bobY + pose.head * 0.4 * (1 - peckK);
+      line(4.6, -5.4 + bobY, hx - 1.6, hy + 2.2, 4.6, pal.body);
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.rotate(peckK * 0.85);
+      circF(0, 0, 3.9, pal.body);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1;
+      this.circ(0, 0, 3.9);
+      ctx.stroke();
+      // crista em três lóbulos (sacode com a pose) e barbela
+      const combK = 1 + pose.ear * 0.18;
+      circF(-1.8, -3.9 * combK, 1.9, pal.accent);
+      circF(0.2, -4.7 * combK, 2.2, pal.accent);
+      circF(2.1, -3.8 * combK, 1.7, pal.accent);
+      ellF(2.2, 3.6, 1.5, 2.3, pal.accent, 0.2);
+      ctx.fillStyle = pal.muzzle;
+      this.poly([[3.2, -1.2], [7.6, 0.4], [3.1, 1.9]]);
+      ctx.fill();
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+      eye(1.5, -1.1, 1.05);
+      ctx.restore();
+      ctx.restore();
+      return;
     }
-    if (kind === "ovelhas") {
-      // lã em cubos empilhados
-      this.box(-bodyW * 0.92, -bodyH * 1.5 - bob * 0.4, bodyW * 1.1, bodyH * 0.9, "#ffffff", 3);
-      this.box(-bodyW * 0.1, -bodyH * 1.66 - bob * 0.4, bodyW * 1.02, bodyH * 0.94, "#f8f4e8", 3);
+
+    // ---- quadrúpedes: mesma gramática, proporções por espécie
+    const CFG: Record<string, {
+      bw: number; bh: number; cy: number; legW: number; neckW: number;
+      head: [number, number];
+    }> = {
+      vacas: { bw: 17, bh: 8.6, cy: -3, legW: 3.7, neckW: 8.5, head: [19.5, -6.5] },
+      ovelhas: { bw: 13, bh: 8.2, cy: -2.6, legW: 2.8, neckW: 6.5, head: [14.5, -5.5] },
+      cabras: { bw: 12.5, bh: 6.8, cy: -3.4, legW: 2.6, neckW: 6, head: [15.5, -7.5] },
+      porcos: { bw: 13.5, bh: 8, cy: -1.6, legW: 3.5, neckW: 8.5, head: [15, -3.2] },
+      cavalos: { bw: 16, bh: 7.2, cy: -4.8, legW: 3, neckW: 7.6, head: [20.5, -13.5] },
+      cervos: { bw: 14, bh: 6.6, cy: -4.4, legW: 2.4, neckW: 5.6, head: [17.5, -12.5] },
+      cachorros: { bw: 10.5, bh: 5.4, cy: -2.4, legW: 2.7, neckW: 6.2, head: [13, -6.5] },
+    };
+    const cfg = CFG[k]!;
+    const { bw, bh } = cfg;
+    const cyB = cfg.cy - pose.bob * 0.8 * (1 - pose.grazeK * 0.65);
+    const legColor = k === "ovelhas" || k === "cabras" || k === "cervos"
+      ? pal.dark : mixColor(pal.body, pal.dark, 0.16);
+    const drawLeg = (i: number) => {
+      const lx = [-bw * 0.66, -bw * 0.4, bw * 0.4, bw * 0.64][i]!;
+      const sign = i === 0 || i === 3 ? 1 : -1; // diagonal
+      const far = i === 0 || i === 2;
+      const amp = (k === "cachorros" ? 3 : k === "cavalos" || k === "cervos" ? 2.7 : 2.1)
+        * (1 - pose.grazeK * 0.75);
+      const footX = lx + pose.leg * sign * amp;
+      const footY = feet - (far ? 0.9 : 0);
+      const hipY = cyB + bh * 0.3;
+      const kneeX = lx + pose.leg * sign * amp * 0.45 + (i < 2 ? -0.9 : 0.7);
+      const kneeY = (hipY + footY) / 2;
+      const col = far ? mixColor(legColor, "#241a12", 0.34) : legColor;
+      line(lx, hipY, kneeX, kneeY, cfg.legW, col);
+      const sock = k === "cavalos" && (variant === 1 || variant === 3) && !far;
+      line(kneeX, kneeY, footX, footY - 0.8, cfg.legW * 0.8,
+        sock ? pal.accent : col);
+      if (k === "cachorros") {
+        ellF(footX + 1.1, footY - 0.7, 2.1, 1.3, far ? pal.patch : pal.belly);
+      } else {
+        ellF(footX + 0.7, footY - 0.7, cfg.legW * 0.62, 1.5, "#4a3826");
+      }
+    };
+
+    // rabo atrás do corpo, balançando com a pose
+    const tailX = -bw + 0.8, tailY = cyB - bh * 0.42;
+    if (k === "cavalos") {
+      for (const off of [-1.6, 0, 1.6]) {
+        ctx.strokeStyle = pal.dark;
+        ctx.lineWidth = 3.1;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.quadraticCurveTo(
+          tailX - 4.6 + pose.tail * 2.6, cyB + 2,
+          tailX - 3.4 + off + pose.tail * 3.6, feet - 1.6,
+        );
+        ctx.stroke();
+      }
+    } else if (k === "porcos") {
+      ctx.strokeStyle = pal.dark;
+      ctx.lineWidth = 1.9;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(tailX - 2.4, tailY + 0.6, 2.7,
+        Math.PI * 0.4 + pose.tail * 0.5, Math.PI * 2.15 + pose.tail * 0.5);
+      ctx.stroke();
+    } else if (k === "cabras" || k === "cachorros") {
+      const wag = pose.tail * (k === "cachorros" ? 3.4 : 2);
+      ctx.strokeStyle = k === "cachorros" ? pal.patch : pal.body;
+      ctx.lineWidth = k === "cachorros" ? 3 : 2.6;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.quadraticCurveTo(
+        tailX - 4.4, tailY - 4.4 + wag * 0.4,
+        tailX - 5.6 + wag, tailY - (k === "cachorros" ? 8 : 6.4),
+      );
+      ctx.stroke();
+      if (k === "cachorros") {
+        circF(tailX - 5.6 + wag, tailY - 8, 1.9, pal.belly);
+      }
+    } else if (k === "ovelhas") {
+      circF(tailX - 1.4, tailY + 1.6, 3.4, pal.patch);
+    } else if (k === "cervos") {
+      ellF(tailX - 1.2, tailY + 2.6, 2.3, 4.2, pal.belly, 0.25, true);
+    } else { // vaca: rabo fino com tufo
+      ctx.strokeStyle = mixColor(pal.body, pal.dark, 0.4);
+      ctx.lineWidth = 2.1;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.quadraticCurveTo(
+        tailX - 3 + pose.tail * 2.4, cyB + 3,
+        tailX - 2.2 + pose.tail * 3.4, feet - 3.4,
+      );
+      ctx.stroke();
+      ellF(tailX - 2.2 + pose.tail * 3.4, feet - 2.2, 2, 3.1, pal.dark, pose.tail * 0.3);
     }
-    // rabo quadrado balançando
-    const tailSwing = Math.sin(this.time * 3 + seed * 6) * 2.6;
-    ctx.fillStyle = kind === "cavalos" ? "#4a3826" : mixColor(bodyColor, "#3a2a1c", 0.3);
-    ctx.fillRect(-bodyW - 3.4 + tailSwing * 0.4, -bodyH * 0.8, kind === "cavalos" ? 5 : 3.4, legH * 0.86);
-    // pescoço e cabeça-bloco (abaixa para pastar/dormir)
-    const headX = bodyW + (kind === "cavalos" ? 4.5 : 2.5);
-    const headY = graze ? legH * 0.34 : -bodyH * (kind === "cavalos" ? 1.5 : 1.08) - bob * 0.4;
-    ctx.fillStyle = mixColor(bodyColor, "#3a2a1c", 0.12);
-    ctx.fillRect(bodyW * 0.62, Math.min(headY + 3, -bodyH * 0.4), 7.4, Math.abs(headY + 3 + bodyH * 0.4) + 4);
-    if (kind === "cavalos") {
-      ctx.fillStyle = "#4a3826"; // crina em degraus
-      ctx.fillRect(bodyW * 0.52, headY - 2, 5, 12);
-      ctx.fillRect(bodyW * 0.62, headY + 6, 5, 10);
+
+    drawLeg(0);
+    drawLeg(2);
+
+    // corpo com pelagem recortada na silhueta (manchas não vazam)
+    if (k === "ovelhas") {
+      // lã em novelos: fileiras de círculos sombreados embaixo
+      for (let row = 0; row < 3; row++) {
+        const ry = cyB - bh * 0.52 + row * bh * 0.52;
+        for (let i = 0; i < 6; i++) {
+          const rx = -bw + 3.4 + i * (bw * 2 - 6.8) / 5 + (row % 2) * 1.8;
+          const r = 4.9 + Math.sin(i * 2.7 + row * 4.1 + variant) * 0.7;
+          circF(rx, ry, r, row === 2 ? pal.patch : pal.body);
+        }
+      }
+      ctx.strokeStyle = mixColor(pal.patch, "#8a7358", 0.4);
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 6; i++) {
+        ctx.beginPath();
+        ctx.arc(-bw + 4 + i * (bw * 2 - 8) / 5, cyB - bh * 0.1, 3.4, 0.4, 2.5);
+        ctx.stroke();
+      }
+    } else {
+      ctx.save();
+      this.ell(0, cyB, bw, bh, pose.leg * 0.018);
+      ctx.clip();
+      ctx.fillStyle = pal.body;
+      ctx.fillRect(-bw - 2, cyB - bh - 2, bw * 2 + 4, bh * 2 + 4);
+      // barriga clara
+      ellF(bw * 0.06, cyB + bh * 0.52, bw * 0.84, bh * 0.58, pal.belly);
+      // manchas por variante (posição fixa por variante, não por seed)
+      const spots: [number, number, number, number][][] = [
+        [[-0.45, -0.28, 0.42, 0.58], [0.32, 0.3, 0.36, 0.52]],
+        [[0.05, -0.48, 0.52, 0.52], [-0.56, 0.34, 0.34, 0.48]],
+        [[-0.2, 0.08, 0.56, 0.68], [0.56, -0.32, 0.3, 0.46]],
+        [[0.46, 0.14, 0.4, 0.58], [-0.36, -0.42, 0.37, 0.44]],
+      ];
+      const patchAlpha = k === "vacas" || k === "cachorros" ? 0.96
+        : k === "porcos" ? (variant === 0 ? 0.4 : 0.85)
+        : k === "cabras" ? 0.8 : 0.32;
+      ctx.globalAlpha = patchAlpha;
+      for (const [sx, sy, sw, sh] of spots[variant]!) {
+        ellF(sx * bw, cyB + sy * bh, sw * bw * 0.62, sh * bh * 0.72, pal.patch,
+          sx * 0.7);
+      }
+      ctx.globalAlpha = 1;
+      if (k === "cervos") {
+        // garupa branca + pintas claras no dorso
+        ellF(-bw * 0.88, cyB + bh * 0.1, bw * 0.3, bh * 0.72, pal.belly);
+        for (let i = 0; i < 6; i++) {
+          circF(-bw * 0.5 + (i * 29 % 17), cyB - bh * 0.42 + (i * 13 % 5),
+            1.25, "#f6ecd4");
+        }
+      }
+      // luz do dorso
+      ctx.globalAlpha = 0.5;
+      ellF(-bw * 0.08, cyB - bh * 0.62, bw * 0.78, bh * 0.4,
+        mixColor(pal.body, "#ffffff", 0.24));
+      ctx.globalAlpha = 1;
+      ctx.restore();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1.15;
+      this.ell(0, cyB, bw, bh, pose.leg * 0.018);
+      ctx.stroke();
+      if (k === "porcos") { // cerdas no dorso
+        ctx.strokeStyle = mixColor(pal.body, pal.dark, 0.45);
+        ctx.lineWidth = 1.1;
+        ctx.lineCap = "round";
+        for (let i = 0; i < 7; i++) {
+          const bx = -bw * 0.62 + i * bw * 0.19;
+          const by = cyB - bh * Math.sqrt(Math.max(0, 1 - (bx / bw) ** 2)) + 0.6;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx - 1.1, by - 2.1);
+          ctx.stroke();
+        }
+      }
+      if (k === "cavalos") { // ombro e anca marcados
+        ctx.strokeStyle = mixColor(pal.body, pal.dark, 0.4);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(bw * 0.52, cyB + bh * 0.08, bw * 0.3, bh * 0.78, 0.25, -0.6, 1.7);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(-bw * 0.58, cyB, bw * 0.34, bh * 0.84, -0.2, 2.2, 4.4);
+        ctx.stroke();
+      }
     }
-    const headCol = kind === "ovelhas" || kind === "cabras" ? "#5d4a38" : bodyColor;
-    this.box(headX, headY, kind === "porcos" ? 11.4 : 10.6, 9, headCol, 2.8);
-    if (kind === "porcos") {
-      ctx.fillStyle = "#e88a98";
-      ctx.fillRect(headX + 9.4, headY + 2.6, 4.6, 5.4);
-      ctx.fillStyle = "#c96a7a";
-      ctx.fillRect(headX + 11.6, headY + 3.8, 1.7, 1.7);
-      ctx.fillRect(headX + 11.6, headY + 6.2, 1.7, 1.7);
-    } else if (kind === "vacas" || kind === "cabras") {
-      ctx.fillStyle = "#e8dcc0"; // chifres quadrados
-      ctx.fillRect(headX - 2.6, headY - 5.4, 3.2, 5.4);
-      ctx.fillRect(headX + 7.6, headY - 5.4, 3.2, 5.4);
-      ctx.fillStyle = "#e8b8c0";
-      ctx.fillRect(headX + 6.8, headY + 5.2, 5.4, 4.4);
-    } else if (kind === "cavalos") {
-      ctx.fillStyle = "#4a3826";
-      ctx.fillRect(headX + 1, headY - 5.4, 3.4, 5.4);
-      ctx.fillStyle = "#5d4630";
-      ctx.fillRect(headX + 8.2, headY + 4.6, 5, 4.6);
+    if (k === "vacas") { // úbere
+      ellF(-bw * 0.42, cyB + bh * 0.86, 5.4, 3.6, "#e8b8c0", 0, true);
+      circF(-bw * 0.42 - 2.4, cyB + bh * 0.86 + 3.4, 1.15, "#d89aa4");
+      circF(-bw * 0.42 + 2.2, cyB + bh * 0.86 + 3.4, 1.15, "#d89aa4");
     }
-    ctx.fillStyle = "#2c2118";
-    ctx.fillRect(headX + 6.4, headY + 2.4, 2.2, 2.2);
+
+    drawLeg(1);
+    drawLeg(3);
+
+    // pescoço até a cabeça (baixa para pastar, acena alerta)
+    const grazeHead: [number, number] = [
+      cfg.head[0] + 3.2, feet - (k === "cavalos" || k === "cervos" ? 6.4 : 4.6),
+    ];
+    const hx = lerp(cfg.head[0], grazeHead[0], pose.grazeK);
+    const hy = lerp(cfg.head[1], grazeHead[1], pose.grazeK)
+      + pose.head * 0.7 * (1 - pose.grazeK)
+      + pose.grazeK * pose.head * 0.45;
+    const shoulderX = bw * 0.52, shoulderY = cyB - bh * 0.28;
+    line(shoulderX, shoulderY, hx - 3.4, hy + 2.4, cfg.neckW,
+      k === "ovelhas" ? pal.body : mixColor(pal.body, pal.dark, 0.08));
+    if (k === "cavalos") {
+      // crina em degraus ao longo do pescoço, balançando com o rabo
+      ctx.fillStyle = pal.dark;
+      for (let i = 0; i < 5; i++) {
+        const t = i / 4;
+        const mx = lerp(shoulderX - 1.6, hx - 5.4, t) + pose.tail * 0.7;
+        const my = lerp(shoulderY - 3.4, hy - 3.2, t);
+        ctx.fillRect(mx - 2.1, my - 2.6, 4.6, 7.6 - t * 1.6);
+      }
+    }
+    if (k === "cachorros") { // coleira do cão da aldeia
+      line(hx - 5.6, hy + 3.4, hx - 3.2, hy - 2.6, 3, pal.accent);
+      circF(hx - 3.4, hy + 4.6, 1.5, "#d9a441");
+    }
+
+    // cabeça em grupo próprio: inclina ao pastar, orelha sacode
+    ctx.save();
+    ctx.translate(hx, hy);
+    const tiltBase = k === "cavalos" ? 0.42 : k === "cervos" ? 0.3
+      : k === "porcos" ? 0.08 : 0.16;
+    ctx.rotate(tiltBase + pose.grazeK * 0.5);
+    const earFlick = pose.ear * 0.55;
+    if (k === "vacas") {
+      // orelhas para os lados + chifres curvos para cima
+      ellF(-4.6, -1.4 - earFlick * 2, 4.4, 2, pal.patch, -0.5 - earFlick, true);
+      ellF(3.4, -3.6, 3.6, 1.8, pal.patch, 0.45, true);
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-3.4, -4.6);
+      ctx.quadraticCurveTo(-6.4, -8.6, -3.8, -11.4);
+      ctx.moveTo(3.8, -5);
+      ctx.quadraticCurveTo(6.6, -8.8, 5.2, -11.6);
+      ctx.stroke();
+      ellF(0, 0, 7.2, 6.1, pal.body, 0, true);
+      ellF(-0.6, -5.2, 3.6, 2.2, pal.patch); // topete
+      ellF(4.6, 2.8, 4.7, 3.7, pal.muzzle, 0, true); // focinho largo
+      circF(6.4, 2, 1.05, "#a86a76");
+      circF(6.6, 4.4, 1.05, "#a86a76");
+      line(3.4, 5.6, 6.8, 5.8, 1.1, "#a86a76");
+      eye(1.6, -1.6, 1.25);
+    } else if (k === "cavalos") {
+      // orelhas espetadas + topete da crina
+      ctx.fillStyle = pal.body;
+      this.poly([[-4.4, -3.4], [-3.4, -8.6 - earFlick * 2], [-0.6, -4.2]]);
+      ctx.fill();
+      this.poly([[-0.8, -4.4], [0.8, -9.2], [3, -4.6]]);
+      ctx.fill();
+      ellF(0, 0, 8.4, 4.4, pal.body, 0, true); // cabeça longa
+      ellF(6.6, 1.2, 3.6, 3.1, pal.muzzle, 0, true);
+      circF(8.6, 0.6, 1, "#2c1e14");
+      line(5.4, 3.6, 8.8, 3.2, 1.1, mixColor(pal.muzzle, "#241a12", 0.4));
+      if (variant === 0 || variant === 2) { // estrela/testeira branca
+        ellF(2.6, -1.8, 4.6, 1.7, pal.accent, 0.12);
+      }
+      ellF(-3.6, -4.2, 3.4, 2.4, pal.dark, -0.4); // topete
+      eye(0.4, -1.7, 1.2);
+    } else if (k === "porcos") {
+      ellF(-2.8, -5.2, 3.6, 4.4, pal.patch, -0.5 - earFlick, true); // orelha caída
+      ellF(0, 0, 6.8, 6.2, pal.body, 0, true);
+      ellF(3.2, 2.6, 3.8, 2.9, pal.belly); // bochecha
+      ellF(6.2, 0.9, 3.3, 4.3, pal.muzzle, 0, true); // disco do focinho
+      ellF(6.9, -0.5, 1, 1.7, pal.dark);
+      ellF(6.9, 2.3, 1, 1.7, pal.dark);
+      eye(1.2, -2.2, 1.15);
+    } else if (k === "ovelhas") {
+      ellF(-4.8, -0.6 - earFlick * 2, 4, 1.9, pal.dark, -0.45 - earFlick, true);
+      ellF(0, 0.4, 5.6, 4.8, pal.dark, 0, true); // cara escura
+      ellF(4.2, 2.4, 2.9, 2.2, pal.muzzle, 0, true);
+      circF(6, 1.8, 0.8, "#241a12");
+      // touca de lã
+      circF(-3.2, -4.2, 3.6, pal.body);
+      circF(0.4, -5.2, 4, pal.body);
+      circF(3.6, -4, 3.2, pal.body);
+      eye(1.8, -1, 1.15);
+    } else if (k === "cabras") {
+      ellF(-4.4, 0.6 - earFlick * 2, 4.2, 1.9, pal.patch, 0.55 + earFlick, true);
+      // chifres curvados para trás
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-1.6, -4.4);
+      ctx.quadraticCurveTo(-6.8, -8.8, -10.4, -5.4);
+      ctx.moveTo(2.2, -4.8);
+      ctx.quadraticCurveTo(-2.2, -9.6, -6.4, -7.6);
+      ctx.stroke();
+      ellF(0, 0, 5.9, 4.6, pal.body, 0, true);
+      ellF(4.4, 2.2, 3.1, 2.4, pal.muzzle, 0, true);
+      circF(6.4, 1.6, 0.85, "#4c3826");
+      // barba
+      ctx.fillStyle = pal.dark;
+      this.poly([[2.6, 4.2], [5.2, 4.6], [3.8, 9.6 + pose.head * 0.5]]);
+      ctx.fill();
+      eye(1.4, -1.4, 1.15);
+    } else if (k === "cervos") {
+      // orelhas grandes; galhada só nas variantes 0/1 (macho)
+      ellF(-4.2, -3.4 - earFlick * 2, 4.6, 2.1, pal.patch, -0.75 - earFlick, true);
+      ellF(2.8, -4.4, 3.8, 1.9, pal.patch, 0.5, true);
+      if (variant < 2) {
+        ctx.strokeStyle = pal.accent;
+        ctx.lineWidth = 2;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(-1.8, -4.6);
+        ctx.quadraticCurveTo(-5.4, -10.6, -9.6, -12.6);
+        ctx.moveTo(-4.6, -8.8);
+        ctx.lineTo(-6.4, -13.4);
+        ctx.moveTo(-7, -11);
+        ctx.lineTo(-10.6, -14.6);
+        ctx.moveTo(1.6, -5);
+        ctx.quadraticCurveTo(-0.8, -11.4, -4.4, -14.2);
+        ctx.moveTo(-0.4, -9.6);
+        ctx.lineTo(-1.4, -14.8);
+        ctx.stroke();
+      }
+      ellF(0, 0, 6.1, 4, pal.body, 0, true);
+      ellF(4.8, 1.8, 3.2, 2.4, pal.belly, 0, true);
+      circF(7.2, 1.2, 1.15, pal.muzzle);
+      eye(1.2, -1.3, 1.3);
+    } else { // cachorros
+      if (variant === 1 || variant === 3) { // orelha espetada
+        ctx.fillStyle = pal.patch;
+        this.poly([[-3.8, -3.2], [-3.2, -8.8 - earFlick * 2], [0.2, -4]]);
+        ctx.fill();
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else { // orelha caída
+        ellF(-2.6, -2.4 - earFlick * 1.6, 3.1, 4.8, pal.patch,
+          0.35 + earFlick, true);
+      }
+      ellF(0, 0, 5.9, 5, pal.body, 0, true);
+      if (variant === 1) ellF(1.8, -1.6, 3.1, 3, pal.patch); // mancha no olho
+      ellF(4.7, 2, 3.6, 2.7, pal.belly, 0, true); // focinho
+      ellF(7.6, 0.9, 1.5, 1.25, "#2c2118"); // nariz
+      if (pose.ear > 0.55 && pose.grazeK < 0.3) { // língua de fora
+        ellF(5.8, 4.9, 1.5, 2.3, "#e88a98", 0.25);
+      }
+      eye(1.7, -1.5, 1.2);
+    }
+    ctx.restore();
     ctx.restore();
   }
 
@@ -4587,6 +5968,10 @@ export class Renderer {
           "building", b.type, b.level ?? 1, Math.round(b.built * 10),
           s.season, b.covered ? 1 : 0, b.paused ? 1 : 0, b.priority ? 1 : 0,
           Math.abs(Math.round(b.x + b.y)) % 3,
+          // prédios novos animados: balde de tempo quantizado (teto
+          // conhecido de texturas), noite p/ lamparina/janela acesa
+          buildingAnimBucket(b.type, this.time),
+          isNewBuildingType(b.type) && this.isNight() ? "noite" : "dia",
         ].join("|"),
         shadowRx: lod === 0 ? 0 : 34, shadowRy: lod === 0 ? 0 : 9,
         shadowAlpha: 0.26,
@@ -4649,6 +6034,8 @@ export class Renderer {
           Math.round(a.heightK * 5), Math.round(a.buildK * 5),
           a.carry ? a.carryKind ?? "carry" : "-", phaseBucket,
           a.emoteT > 0 ? a.emote : "-", equip,
+          a.rank ?? "-", a.ageKind,
+          a.role === "soldado" && this.isNight() ? "tocha" : "-",
           a.taskLabel.includes("dormindo") && a.mode !== "walk" ? "sleep" : "-",
         ].join("|"),
         shadowRx: mid ? 0 : 10, shadowRy: mid ? 0 : 3.6, shadowAlpha: 0.3,
@@ -4658,6 +6045,39 @@ export class Renderer {
           return () => { a.phase = prev; };
         },
         draw: () => this.drawAgent(a),
+      });
+    }
+    // batedores saindo/voltando e ladrão noturno (só com sinal do
+    // estado): entidades assáveis com fase quantizada, teto pequeno
+    const phaseBucket2 = Math.floor(this.time * 4) % 4;
+    for (const scout of this.scoutPlacements(s)) {
+      considered += 1;
+      if (!inView(scout.x, scout.y)) continue;
+      ents.push({
+        kind: "scout", x: scout.x, y: scout.y, sortY: scout.y + 4,
+        w: 72, h: 72, anchorFx: 0.5, anchorFy: 0.8,
+        key: `scout|${lod}|${scout.dir}|${phaseBucket2}`,
+        shadowRx: lod === 2 ? 10 : 0, shadowRy: lod === 2 ? 3.6 : 0,
+        shadowAlpha: 0.3,
+        draw: () => this.drawScoutFigure(
+          scout.x, scout.y, scout.dir,
+          phaseBucket2 * (Math.PI / 2) + scout.seed * 6,
+        ),
+      });
+    }
+    if (this.thiefPos && inView(this.thiefPos.x, this.thiefPos.y)) {
+      considered += 1;
+      const tp = this.thiefPos;
+      const thiefDir: 1 | -1 = Math.cos(this.time * 0.11) >= 0 ? 1 : -1;
+      ents.push({
+        kind: "thief", x: tp.x, y: tp.y, sortY: tp.y + 4,
+        w: 72, h: 72, anchorFx: 0.5, anchorFy: 0.8,
+        key: `thief|${lod}|${thiefDir}|${phaseBucket2}`,
+        shadowRx: lod === 2 ? 10 : 0, shadowRy: lod === 2 ? 3.6 : 0,
+        shadowAlpha: 0.34,
+        draw: () => this.drawScoutFigure(
+          tp.x, tp.y, thiefDir, phaseBucket2 * (Math.PI / 2) + 1.3, true,
+        ),
       });
     }
     this.drawStats.entitiesTotal = considered;
@@ -5011,11 +6431,19 @@ export class Renderer {
       : b.type === "fazenda-galpao" ? 86
       : b.type === "estabulo" ? 80
       : b.type === "fundicao" ? 76
+      : b.type === "centro-treinamento" ? 94
+      : b.type === "praca-fonte" ? 88
+      : b.type === "portao-muralha" ? 88
+      : b.type === "escola" ? 74
       : b.type === "torre-vigia" ? 58 : 66) * levelScale);
     const h = Math.round((b.type === "poco" || b.type === "espantalho" || b.type === "colmeia" ? 36
       : b.type === "composteira" || b.type === "caixa-entregas" ? 40
       : b.type === "casa" ? 46
       : b.type === "fazenda-galpao" ? 56
+      : b.type === "centro-treinamento" ? 58
+      : b.type === "praca-fonte" ? 56
+      : b.type === "portao-muralha" ? 66
+      : b.type === "escola" ? 54
       : b.type === "fundicao" || b.type === "estabulo" ? 54 : 50) * levelScale);
     this.shadow(b.x, b.y + h / 2 + 4, w / 2 + 3, 8.4, 0.24);
     if (b.built < 1) {
@@ -5272,7 +6700,8 @@ export class Renderer {
         ctx.fillText(label, b.x, baseY + 26 * k);
       }
     } else if (b.type === "espantalho" || b.type === "colmeia" || b.type === "composteira" || b.type === "caixa-entregas"
-      || b.type === "poco" || b.type === "barril-chuva" || b.type === "cisterna-chuva" || b.type === "patio") {
+      || b.type === "poco" || b.type === "barril-chuva" || b.type === "cisterna-chuva" || b.type === "patio"
+      || b.type === "praca-fonte" || b.type === "portao-muralha") {
       // obras miúdas do vale têm corpo próprio, sem cara de casinha
       this.drawBuildingDetail(s, b, w, h);
     } else {
@@ -6376,6 +7805,351 @@ export class Renderer {
         ctx.fill();
         break;
       }
+      case "centro-treinamento": {
+        // pátio de terra batida na frente, cercado baixo e bandeiras
+        ctx.fillStyle = "rgba(186,152,104,0.85)";
+        this.ell(b.x, b.y + h / 2 + 16, w * 0.62, 24);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(120,92,58,0.65)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "rgba(150,116,72,0.5)";
+        this.ell(b.x, b.y + h / 2 + 16, w * 0.4, 14);
+        ctx.fill();
+        for (const side of [-1, 1]) {
+          const fx = b.x + side * (w / 2 + 8);
+          ctx.strokeStyle = "#5d4630";
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(fx, b.y + h / 2 + 22); ctx.lineTo(fx, top - 14); ctx.stroke();
+          const wave = Math.sin(this.time * 5 + side * 2) * 3;
+          ctx.fillStyle = side < 0 ? "#a83232" : "#d9a441";
+          this.poly([[fx, top - 14], [fx + side * 20, top - 9 + wave], [fx, top - 3]]);
+          ctx.fill();
+        }
+        // bonecos de treino: poste, braços de cruz e cabeça de palha
+        for (let i = 0; i < 3; i++) {
+          const dx = b.x - 34 + i * 34, dy = b.y + h / 2 + 20 + (i % 2) * 7;
+          ctx.strokeStyle = "#7d5a36";
+          ctx.lineWidth = 3.4;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(dx, dy); ctx.lineTo(dx, dy - 24);
+          ctx.moveTo(dx - 10, dy - 17); ctx.lineTo(dx + 10, dy - 17);
+          ctx.stroke();
+          ctx.fillStyle = "#c9a86a";
+          this.rr(dx - 6, dy - 20, 12, 13, 3);
+          ctx.fill();
+          ctx.fillStyle = "#e0c06a";
+          this.circ(dx, dy - 27, 5.4);
+          ctx.fill();
+          ctx.strokeStyle = INK_SOFT;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        // soldados treinando: golpe de espada de madeira em ciclo leve
+        for (let i = 0; i < 2; i++) {
+          const dx = b.x - 17 + i * 38, dy = b.y + h / 2 + 30;
+          const swing = Math.sin(this.time * 3.4 + i * 2.4);
+          this.shadow(dx, dy + 3, 8, 3, 0.26);
+          ctx.fillStyle = "#a83232";
+          this.rr(dx - 5, dy - 13, 10, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = "#e8b88a";
+          this.circ(dx, dy - 18, 4.6);
+          ctx.fill();
+          ctx.fillStyle = "#b8bcc2";
+          ctx.fillRect(dx - 5, dy - 24, 10, 4.6);
+          ctx.strokeStyle = "#8a6a45";
+          ctx.lineWidth = 2.8;
+          ctx.beginPath();
+          ctx.moveTo(dx + 5, dy - 10);
+          ctx.lineTo(dx + 5 + Math.cos(swing * 0.9 - 0.4) * 13,
+            dy - 10 + Math.sin(swing * 0.9 - 0.4) * 13);
+          ctx.stroke();
+          // escudo de treino no outro braço
+          ctx.fillStyle = "#7d5a36";
+          this.rr(dx - 11, dy - 13, 6.4, 10, 2.4);
+          ctx.fill();
+          ctx.fillStyle = "#d9a441";
+          this.circ(dx - 7.8, dy - 8, 1.8);
+          ctx.fill();
+        }
+        // placa com espadas cruzadas sobre a porta
+        ctx.strokeStyle = "#d8dce4";
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(b.x - 8, top + 8); ctx.lineTo(b.x + 8, top + 22);
+        ctx.moveTo(b.x + 8, top + 8); ctx.lineTo(b.x - 8, top + 22);
+        ctx.stroke();
+        break;
+      }
+      case "praca-fonte": {
+        // calçamento redondo, bancos e lamparinas ao redor da fonte
+        ctx.fillStyle = "#c9b48c";
+        this.ell(b.x, b.y + 14, w * 0.66, 34);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(130,100,62,0.55)";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(150,124,84,0.5)";
+        ctx.lineWidth = 1.6;
+        this.ell(b.x, b.y + 14, w * 0.5, 25);
+        ctx.stroke();
+        // bacia de pedra com água animada
+        this.shadow(b.x, b.y + 26, 34, 7, 0.26);
+        ctx.fillStyle = "#9a9182";
+        this.ell(b.x, b.y + 12, 36, 15);
+        ctx.fill();
+        ctx.fillStyle = "#b8ae9a";
+        this.ell(b.x, b.y + 8, 36, 15);
+        ctx.fill();
+        const frozenF = this.riverVis.frozen;
+        ctx.fillStyle = frozenF ? "#cfe4ea" : "#5fb6d8";
+        this.ell(b.x, b.y + 8, 30, 11.6);
+        ctx.fill();
+        ctx.fillStyle = "rgba(220,245,252,0.65)";
+        this.ell(b.x - 10, b.y + 4.6, 13, 4);
+        ctx.fill();
+        if (!frozenF) {
+          // ondinhas e jatos caindo da taça de cima
+          ctx.strokeStyle = "rgba(255,255,255,0.75)";
+          ctx.lineWidth = 1.7;
+          for (let i = 0; i < 3; i++) {
+            const rr2 = ((this.time * 11 + i * 8) % 24) + 5;
+            ctx.globalAlpha = Math.max(0, 0.8 - rr2 / 34);
+            ctx.beginPath();
+            ctx.ellipse(b.x, b.y + 9, rr2, rr2 * 0.38, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = "rgba(170,225,245,0.85)";
+          ctx.lineWidth = 2.2;
+          ctx.lineCap = "round";
+          for (const side of [-1, 1]) {
+            const wob = Math.sin(this.time * 6 + side) * 1.6;
+            ctx.beginPath();
+            ctx.moveTo(b.x + side * 8, b.y - 16);
+            ctx.quadraticCurveTo(b.x + side * 17, b.y - 8 + wob, b.x + side * 19, b.y + 6);
+            ctx.stroke();
+          }
+          // gotinhas no topo do jato
+          ctx.fillStyle = "rgba(220,245,252,0.9)";
+          for (let i = 0; i < 5; i++) {
+            const ph = (this.time * 0.9 + i / 5) % 1;
+            this.circ(b.x + Math.sin(i * 7) * 4, b.y - 24 - Math.sin(ph * Math.PI) * 9, 1.7);
+            ctx.fill();
+          }
+        }
+        // pilar central + taça superior
+        ctx.fillStyle = "#8f8678";
+        ctx.fillRect(b.x - 3.4, b.y - 16, 6.8, 24);
+        ctx.fillStyle = "#b8ae9a";
+        this.ell(b.x, b.y - 17, 13, 5);
+        ctx.fill();
+        ctx.fillStyle = frozenF ? "#cfe4ea" : "#6fc2de";
+        this.ell(b.x, b.y - 18.4, 10.4, 3.8);
+        ctx.fill();
+        ctx.fillStyle = "#d9a441";
+        this.circ(b.x, b.y - 26, 3.6);
+        ctx.fill();
+        // bancos e lamparinas nos quatro cantos
+        for (const [ox, oy] of [[-46, 22], [46, 22], [-40, -2], [40, -2]] as [number, number][]) {
+          ctx.fillStyle = "#8a6a45";
+          this.rr(b.x + ox - 11, b.y + oy, 22, 4.6, 2);
+          ctx.fill();
+          this.rr(b.x + ox - 11, b.y + oy - 6, 22, 3.4, 1.6);
+          ctx.fill();
+          ctx.fillStyle = "#6e5233";
+          ctx.fillRect(b.x + ox - 9, b.y + oy + 4.6, 3.4, 5);
+          ctx.fillRect(b.x + ox + 5.6, b.y + oy + 4.6, 3.4, 5);
+        }
+        for (const side of [-1, 1]) {
+          const lx = b.x + side * (w / 2 + 2), ly = b.y + 26;
+          ctx.strokeStyle = "#4a3826";
+          ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx, ly - 24); ctx.stroke();
+          const lit = this.isNight();
+          ctx.fillStyle = lit ? "#ffd98a" : "#e8dcc0";
+          this.rr(lx - 4.4, ly - 32, 8.8, 9.4, 2.4);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(74,56,38,0.8)";
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = "#6e4a2c";
+          this.poly([[lx - 6, ly - 32], [lx + 6, ly - 32], [lx, ly - 38]]);
+          ctx.fill();
+        }
+        // flores no calçamento
+        const flowerCols = ["#e8a8bf", "#e8c85a", "#f2ead8"];
+        for (let i = 0; i < 10; i++) {
+          const ang = (i / 10) * Math.PI * 2 + 0.3;
+          ctx.fillStyle = flowerCols[i % 3]!;
+          this.circ(b.x + Math.cos(ang) * w * 0.56, b.y + 14 + Math.sin(ang) * 28, 2.3);
+          ctx.fill();
+        }
+        break;
+      }
+      case "escola": {
+        // bandeira, sino e placa de livro sobre a porta
+        const fx = b.x + w / 2 - 4;
+        ctx.strokeStyle = "#5d4630";
+        ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.moveTo(fx, top + 16); ctx.lineTo(fx, top - 20); ctx.stroke();
+        const wave = Math.sin(this.time * 4.6) * 2.6;
+        ctx.fillStyle = "#3f7a8a";
+        this.poly([[fx, top - 20], [fx + 19, top - 15 + wave], [fx, top - 9]]);
+        ctx.fill();
+        ctx.fillStyle = "#f6e8c4";
+        this.circ(fx + 6, top - 14.6 + wave * 0.4, 2.2);
+        ctx.fill();
+        // sino da escola
+        ctx.fillStyle = "#8a6a45";
+        ctx.fillRect(b.x - w / 2 + 2, top + 2, 13, 3.4);
+        ctx.fillStyle = "#d9a441";
+        this.poly([[b.x - w / 2 + 5, top + 5.4], [b.x - w / 2 + 12, top + 5.4],
+          [b.x - w / 2 + 13.4, top + 13], [b.x - w / 2 + 3.6, top + 13]]);
+        ctx.fill();
+        // livro aberto pintado na placa
+        ctx.fillStyle = "#f6eeda";
+        this.rr(b.x - 13, top + 6, 26, 15, 2.4);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(110,74,44,0.8)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(b.x, top + 7); ctx.lineTo(b.x, top + 20); ctx.stroke();
+        ctx.strokeStyle = "rgba(90,70,50,0.65)";
+        ctx.lineWidth = 1.3;
+        for (let i = 0; i < 3; i++) {
+          ctx.beginPath();
+          ctx.moveTo(b.x - 10, top + 10 + i * 3.6); ctx.lineTo(b.x - 2.6, top + 10 + i * 3.6);
+          ctx.moveTo(b.x + 2.6, top + 10 + i * 3.6); ctx.lineTo(b.x + 10, top + 10 + i * 3.6);
+          ctx.stroke();
+        }
+        // quadro negro encostado na parede, com giz
+        ctx.fillStyle = "#3a4a42";
+        this.rr(b.x - w / 2 - 15, b.y + 2, 24, 19, 2.4);
+        ctx.fill();
+        ctx.strokeStyle = "#8a6a45";
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(246,242,230,0.85)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(b.x - w / 2 - 11, b.y + 8); ctx.lineTo(b.x - w / 2 + 3, b.y + 8);
+        ctx.moveTo(b.x - w / 2 - 11, b.y + 13); ctx.lineTo(b.x - w / 2 - 1, b.y + 13);
+        ctx.stroke();
+        ctx.fillStyle = "#f6f2e6";
+        ctx.font = "700 8.5px Alegreya, Georgia, serif";
+        ctx.textAlign = "center";
+        ctx.fillText("A B C", b.x - w / 2 - 3, b.y + 19.4);
+        // banquinhos e mochilas na frente
+        for (let i = 0; i < 3; i++) {
+          const dx = b.x - 24 + i * 24, dy = b.y + h / 2 + 12;
+          ctx.fillStyle = "#a87e52";
+          this.rr(dx - 8, dy, 16, 4, 1.8);
+          ctx.fill();
+          ctx.fillStyle = ["#b83a32", "#3f8a8a", "#e8b84a"][i]!;
+          this.rr(dx + 5, dy - 6, 7, 8, 2.4);
+          ctx.fill();
+        }
+        break;
+      }
+      case "portao-muralha": {
+        // estrada passando pelo arco
+        ctx.fillStyle = "rgba(196,164,110,0.8)";
+        this.rr(b.x - 15, b.y - h / 2 - 6, 30, h + 30, 6);
+        ctx.fill();
+        // duas torres de pedra com ameias
+        for (const side of [-1, 1]) {
+          const tx = b.x + side * 30;
+          this.box(tx - 15, b.y - h / 2 + 8, 30, h - 4, "#a39a8a", 5);
+          ctx.fillStyle = "#8f8678";
+          for (let i = 0; i < 3; i++) {
+            ctx.fillRect(tx - 15 + i * 11, b.y - h / 2 - 2, 7.4, 10);
+          }
+          ctx.fillStyle = this.isNight() ? "#ffd98a" : "#5d6a72";
+          ctx.fillRect(tx - 3.4, b.y - 12, 6.8, 10);
+          ctx.strokeStyle = "rgba(74,64,52,0.7)";
+          ctx.lineWidth = 1.3;
+          ctx.strokeRect(tx - 3.4, b.y - 12, 6.8, 10);
+          // fiadas de pedra
+          ctx.strokeStyle = "rgba(110,100,84,0.55)";
+          ctx.lineWidth = 1.4;
+          for (let i = 1; i < 4; i++) {
+            ctx.beginPath();
+            ctx.moveTo(tx - 14, b.y - h / 2 + 8 + i * 14);
+            ctx.lineTo(tx + 14, b.y - h / 2 + 8 + i * 14);
+            ctx.stroke();
+          }
+          // estandarte pendurado
+          const wave = Math.sin(this.time * 4 + side * 2) * 2;
+          ctx.fillStyle = side < 0 ? "#a83232" : "#d9a441";
+          this.poly([[tx - 6, b.y - h / 2 + 16], [tx + 6, b.y - h / 2 + 16],
+            [tx + wave, b.y - h / 2 + 34]]);
+          ctx.fill();
+          // tocha na base da torre
+          const torchX = tx - side * 17, torchY = b.y + h / 2 - 12;
+          ctx.strokeStyle = "#4a3826";
+          ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.moveTo(torchX, torchY + 12); ctx.lineTo(torchX, torchY); ctx.stroke();
+          const flick = 0.88 + Math.sin(this.time * 11 + side * 3) * 0.12;
+          ctx.fillStyle = "#ff9a3c";
+          ctx.fillRect(torchX - 3, torchY - 8 * flick, 6, 8.6 * flick);
+          ctx.fillStyle = "#ffe9a8";
+          ctx.fillRect(torchX - 1.5, torchY - 5.4 * flick, 3, 5 * flick);
+        }
+        // arco ligando as torres, com brasão no meio
+        ctx.fillStyle = "#9a9182";
+        this.rr(b.x - 32, b.y - h / 2 + 2, 64, 17, 5);
+        ctx.fill();
+        ctx.strokeStyle = INK_SOFT;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = "#8f8678";
+        for (let i = 0; i < 5; i++) {
+          ctx.fillRect(b.x - 30 + i * 13.4, b.y - h / 2 - 6, 8, 9);
+        }
+        ctx.fillStyle = "#d9a441";
+        this.circ(b.x, b.y - h / 2 + 10.4, 6.4);
+        ctx.fill();
+        ctx.strokeStyle = "#8a5f14";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = "#8a5f14";
+        this.circ(b.x, b.y - h / 2 + 10.4, 2.4);
+        ctx.fill();
+        // vão do portão: sombra, grade de ferro erguida e portas abertas
+        ctx.fillStyle = "#3a322a";
+        this.rr(b.x - 15, b.y - h / 2 + 19, 30, h - 15, 8);
+        ctx.fill();
+        ctx.strokeStyle = "#6e6258";
+        ctx.lineWidth = 2.6;
+        for (let i = 0; i < 5; i++) {
+          const gx = b.x - 12 + i * 6;
+          ctx.beginPath();
+          ctx.moveTo(gx, b.y - h / 2 + 20);
+          ctx.lineTo(gx, b.y - h / 2 + 34);
+          ctx.stroke();
+          ctx.fillStyle = "#6e6258";
+          this.poly([[gx - 2, b.y - h / 2 + 34], [gx + 2, b.y - h / 2 + 34], [gx, b.y - h / 2 + 39]]);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.moveTo(b.x - 14, b.y - h / 2 + 27);
+        ctx.lineTo(b.x + 14, b.y - h / 2 + 27);
+        ctx.stroke();
+        for (const side of [-1, 1]) {
+          ctx.fillStyle = "#7d5a36";
+          this.rr(b.x + side * 15 - (side < 0 ? 9 : 0), b.y - 2, 9, h / 2 + 4, 2.4);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(74,56,38,0.7)";
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = "#4a4a52";
+          ctx.fillRect(b.x + side * 15 - (side < 0 ? 9 : 0), b.y + 6, 9, 3);
+        }
+        break;
+      }
       default: {
         // obra conhecida sem detalhe próprio: só o corpo genérico.
         // Id desconhecido (novo, ainda sem desenho): placa e caixote
@@ -6988,8 +8762,12 @@ export class Renderer {
       // sem animação por entidade — a chave de textura do Pixi nem inclui
       // fase/carga, então o cache não incha no zoom afastado.
       const r = a.role === "crianca" ? 3.2 : 4.4;
-      ctx.fillStyle = a.color;
+      ctx.fillStyle = a.rank === "guarda-real" ? "#8a2432" : a.color;
       ctx.fillRect(a.x - r, a.y - r * 0.9, r * 2, r * 1.7);
+      if (a.rank === "guarda-real") {
+        ctx.fillStyle = "#e8b84a";
+        ctx.fillRect(a.x - r * 0.4, a.y - r * 2.3, r * 0.8, r * 0.7);
+      }
       ctx.fillStyle = a.role === "agricultor" || a.role === "vaqueiro" || a.role === "pescador"
         ? "#e0c06a" : a.role === "soldado" ? "#b8bcc2" : a.role === "mineiro" ? "#e0a83a" : a.skin;
       ctx.fillRect(a.x - r * 0.55, a.y - r * 1.85, r * 1.1, r * 1.1);
@@ -7021,7 +8799,8 @@ export class Renderer {
     }
     const walking = a.mode === "walk";
     const working = a.mode === "work";
-    const scale = (a.role === "crianca" ? 0.66 : a.role === "soldado" ? 1.05 : 1) * 0.46 * a.heightK;
+    const scale = (a.role === "crianca" ? 0.66 : a.role === "soldado" ? 1.05
+      : a.ageKind === "velho" ? 0.94 : 1) * 0.46 * a.heightK;
     const bob = walking
       ? Math.abs(Math.sin(a.phase)) * 2.6
       : working
@@ -7043,6 +8822,16 @@ export class Renderer {
     ctx.scale(scale * a.buildK, scale);
     this.shadow(0, 7, 9.4, 3.6, 0.32);
     ctx.scale(a.dir, 1); // daqui em diante o boneco olha para a direita
+    // capa da guarda real, atrás do corpo, balançando ao andar
+    if (a.rank === "guarda-real") {
+      const sway = Math.sin(a.phase) * (walking ? 2.6 : 0.8);
+      ctx.fillStyle = "#8a2432";
+      this.poly([[-5.4, -19 - bob], [-11.4 - sway, -2 - bob * 0.4],
+        [-6.4 - sway * 0.6, 5.4], [-1.4, -4 - bob * 0.4]]);
+      ctx.fill();
+      ctx.fillStyle = "#d9a441";
+      ctx.fillRect(-7.6, -20.4 - bob, 5.4, 2.6);
+    }
 
     // carga pesada anda sobre rodas: carrinho de mão no mato/trilha,
     // carroça maior na estrada — carga física, sem agente extra
@@ -7135,7 +8924,11 @@ export class Renderer {
     }
     if (a.role === "soldado") {
       const armorTier = this.equipTiers.armadura ?? 0;
-      const armorCol = armorTier >= 3 ? "#eef2f8" : armorTier === 2 ? "#c9ccd2"
+      // patente manda no visual: recruta de couro simples, soldado de
+      // malha, guarda real dourada (equipamento ainda clareia por cima)
+      const armorCol = a.rank === "guarda-real" ? "#d9a441"
+        : a.rank === "recruta" ? "#9a6a42"
+        : armorTier >= 3 ? "#eef2f8" : armorTier === 2 ? "#c9ccd2"
         : armorTier === 1 ? "#a87e52" : "#8a5a34";
       this.box(-6.8, -18.6 - bob, 13.6, 10.4, armorCol, 2.6);
       if (armorTier >= 1) {
@@ -7146,6 +8939,19 @@ export class Renderer {
         ctx.fillRect(-9.4, -19.4 - bob, 5.4, 1.6);
         ctx.fillRect(4.4, -19.4 - bob, 5.4, 1.6);
       }
+    }
+    if (a.role === "soldado" && a.rank && a.rank !== "recruta") {
+      // escudo no braço de trás: madeira/ferro do soldado, dourado da guarda
+      const shieldCol = a.rank === "guarda-real" ? "#d9a441" : "#7d5a36";
+      ctx.fillStyle = shieldCol;
+      this.rr(-13.4, -16.4 - bob, 7.4, 13, 3);
+      ctx.fill();
+      ctx.strokeStyle = a.rank === "guarda-real" ? "#8a5f14" : "rgba(74,56,38,0.8)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = a.rank === "guarda-real" ? "#8a2432" : "#a83232";
+      this.circ(-9.7, -9.9 - bob, 2.5);
+      ctx.fill();
     }
     if (a.role === "sacerdote") {
       ctx.fillStyle = "#d9a441";
@@ -7213,6 +9019,19 @@ export class Renderer {
     ctx.fillStyle = a.skin;
     ctx.fillRect(handX - 2.6, handY - 2.6, 5.2, 5.2);
     if (a.carry) this.drawCarry(a, bob);
+    else if (a.ageKind === "velho") {
+      // bengala apoiando o passo curto
+      ctx.strokeStyle = "#7d5a36";
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(handX, handY);
+      ctx.lineTo(handX + 4.6, 6.4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(handX + 1.4, handY - 1.4, 3, Math.PI * 0.9, Math.PI * 2.1);
+      ctx.stroke();
+    }
     else if (a.role === "soldado" && this.isNight()) {
       // tocha na mão do guarda patrulhando à noite
       ctx.strokeStyle = "#6e4f30";
@@ -7269,9 +9088,14 @@ export class Renderer {
         break;
       }
       case "soldado": {
-        this.box(-7.2, hy - 6.4, 14.8, 7.6, "#b8bcc2", 3);
-        ctx.fillStyle = "#b83a32";
-        ctx.fillRect(-1.8, hy - 15.4, 4.2, 6.4);
+        // recruta: capacete de couro sem pluma; guarda real: dourado
+        const helm = a.rank === "guarda-real" ? "#d9a441"
+          : a.rank === "recruta" ? "#9a6a42" : "#b8bcc2";
+        this.box(-7.2, hy - 6.4, 14.8, 7.6, helm, 3);
+        if (a.rank !== "recruta") {
+          ctx.fillStyle = a.rank === "guarda-real" ? "#e8b84a" : "#b83a32";
+          ctx.fillRect(-1.8, hy - 15.4, 4.2, 6.4);
+        }
         break;
       }
       case "mineiro": {
@@ -7781,46 +9605,14 @@ export class Renderer {
     const vx0 = view.x - WORLD_OX - 70, vx1 = view.x - WORLD_OX + view.w + 70;
     const vy0 = view.y - WORLD_OY - 70, vy1 = view.y - WORLD_OY + view.h + 70;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
-    const points: { x: number; y: number; r: number }[] = [];
-    const lampR = [52, 59, 67, 77, 87, 96][s.tier ?? 0] ?? 67;
-    for (let i = 0; i < 6; i++) {
-      const ang = (i / 6) * Math.PI * 2 + 0.4;
-      const lx = capX() + Math.cos(ang) * lampR;
-      const ly = capY() + 8 + Math.sin(ang) * lampR * 0.9;
-      if (inView(lx, ly)) points.push({ x: lx, y: ly, r: 44 });
-    }
-    for (const b of s.buildings) {
-      if (b.built < 1 || !inView(b.x, b.y)) continue;
-      points.push({ x: b.x + 15, y: b.y + 16, r: b.type === "taverna" || b.type === "mercado" ? 46 : 30 });
-      if (points.length > 64) break;
-    }
-    for (const d of s.drawings ?? []) {
-      if (d.kind !== "estrada") continue;
-      let acc = 0;
-      for (let i = 0; i + 1 < d.points.length && points.length <= 84; i++) {
-        const [x1, y1] = d.points[i]!, [x2, y2] = d.points[i + 1]!;
-        const seg = Math.hypot(x2 - x1, y2 - y1);
-        for (let dist = 90 - acc; dist < seg; dist += 180) {
-          const t = seg === 0 ? 0 : dist / seg;
-          const x = x1 + (x2 - x1) * t, y = y1 + (y2 - y1) * t;
-          if (inView(x, y) && !isWaterAt(x, y)) points.push({ x, y: y - 6, r: 36 });
-        }
-        acc = (acc + seg) % 180;
-      }
-    }
-    for (const region of activeRegions()) {
-      if (s.villages.includes(region.id) && inView(region.x, region.y)) {
-        points.push({ x: region.x, y: region.y - 8, r: 46 });
-      }
-    }
-    for (const def of activeNeighbors()) {
-      if (isDiscovered(s, def.id) && inView(def.x, def.y)) points.push({ x: def.x - 19, y: def.y + 6, r: 36 }, { x: def.x + 19, y: def.y + 6, r: 36 });
-    }
-    for (const a of this.agents) {
-      if (a.role === "soldado" && inView(a.x, a.y)) points.push({ x: a.x + a.dir * 8, y: a.y - 14, r: 42 });
-    }
+    // mesma lista do Pixi (torchPoints): teto por LOD, culling por
+    // viewport, prioridade p/ praça/centro/portão/taverna/mercado
+    const points = this.torchPoints(s);
     const k = clamp((this.darkness - 0.22) / 0.6, 0, 1);
-    points.slice(0, 96).forEach((pt, i) => {
+    // halo quente aditivo barato: gradiente radial em "lighter"
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    points.forEach((pt, i) => {
       const flick = 0.86 + Math.sin(this.time * 11 + i * 2.39) * 0.09 + Math.sin(this.time * 23 + i * 5.1) * 0.05;
       const r = pt.r * flick;
       const g = ctx.createRadialGradient(pt.x, pt.y, 1.5, pt.x, pt.y, r);
@@ -7829,6 +9621,10 @@ export class Renderer {
       g.addColorStop(1, "rgba(255,150,60,0)");
       ctx.fillStyle = g;
       ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
+    });
+    ctx.restore();
+    points.forEach((pt, i) => {
+      const flick = 0.86 + Math.sin(this.time * 11 + i * 2.39) * 0.09 + Math.sin(this.time * 23 + i * 5.1) * 0.05;
       // poste + chama quadrada tremulando
       ctx.strokeStyle = "#4a3826";
       ctx.lineWidth = 2.4;
@@ -7839,10 +9635,15 @@ export class Renderer {
       ctx.fillStyle = "#ffe9a8";
       ctx.fillRect(pt.x - fw / 4, pt.y - 5.4 * flick, fw / 2, 5 * flick);
     });
-    // janelas acesas das casas e obras
+    // janelas acesas das casas e obras (fonte/portão não têm janela)
     ctx.fillStyle = `rgba(255,214,120,${(0.92 * k).toFixed(3)})`;
+    let windows = 0;
+    const windowCap = lightCapForLod(this.entityLod);
     for (const b of s.buildings) {
+      if (windows >= windowCap) break;
       if (b.built < 1 || !inView(b.x, b.y)) continue;
+      if (b.type === "praca-fonte" || b.type === "portao-muralha") continue;
+      windows += 1;
       ctx.fillRect(b.x - 18, b.y + 1, 6.5, 6.5);
       ctx.fillRect(b.x + 12, b.y + 1, 6.5, 6.5);
     }
@@ -9047,22 +10848,12 @@ export class Renderer {
       // da ponte mesmo quando ela cruza o rio na vertical
       ctx.rotate(pos.ang);
       this.shadow(0, 10, 30, 5.5, 0.28);
-      // dois cavalos
-      for (const hx of [16, 34]) {
-        const step = Math.sin(this.time * 7 + hx) * 2.4;
-        ctx.strokeStyle = "#5d422a";
-        ctx.lineWidth = 3;
-        ctx.lineCap = "round";
-        for (const lx of [hx - 8, hx - 3, hx + 5, hx + 10]) {
-          ctx.beginPath(); ctx.moveTo(lx, 2); ctx.lineTo(lx + (lx % 2 ? step : -step), 9); ctx.stroke();
-        }
-        ctx.fillStyle = hx === 16 ? "#8a5a34" : "#6e4a26";
-        this.ell(hx, -3, 12, 6.6); ctx.fill();
-        ctx.strokeStyle = ctx.fillStyle;
-        ctx.lineWidth = 5.5;
-        ctx.beginPath(); ctx.moveTo(hx + 9, -6); ctx.lineTo(hx + 15, -11); ctx.stroke();
-        ctx.fillStyle = "#5d3d1e";
-        this.ell(hx + 17, -11, 5.5, 3.8, 0.35); ctx.fill();
+      // dois cavalos de tração (pelagens distintas, mesmo desenhista)
+      for (const [hx, hseed] of [[16, 34], [34, 18]] as const) {
+        this.drawAnimal("cavalos", hx, -3.5, 1, false, hseed, {
+          pose: animalPose(this.time * 3.2, hseed, 0, "cavalos"),
+          scale: 0.55, shadow: false, marker: false,
+        });
       }
       // carroça coberta com carga e bandeirinha da coroa
       ctx.strokeStyle = "#6e5233";
@@ -9090,14 +10881,33 @@ export class Renderer {
       }
       // escolta a cavalo atrás
       if (c.escort) {
-        for (const ex of [-52, -68]) {
-          ctx.fillStyle = "#7d4f2c";
-          this.ell(ex, -2, 10, 5.6); ctx.fill();
+        for (const [ex, eseed] of [[-52, 13], [-68, 31]] as const) {
+          this.drawAnimal("cavalos", ex, -3, 1, false, eseed, {
+            pose: animalPose(this.time * 3.4, eseed, 0, "cavalos"),
+            scale: 0.52, shadow: false, marker: false,
+          });
+          // manta, cavaleiro de elmo e espada
           ctx.fillStyle = "#a83232";
-          this.circ(ex + 1, -13, 4.6); ctx.fill();
-          this.rr(ex - 3.4, -11, 8, 9, 3); ctx.fill();
-          ctx.strokeStyle = "#d9d9d9"; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.moveTo(ex + 6, -14); ctx.lineTo(ex + 13, -24); ctx.stroke();
+          this.rr(ex - 6.4, -9.6, 12.8, 5.2, 2);
+          ctx.fill();
+          ctx.strokeStyle = "#7d4f2c";
+          ctx.lineWidth = 2.6;
+          ctx.lineCap = "round";
+          ctx.beginPath(); ctx.moveTo(ex + 1, -8); ctx.lineTo(ex + 3.4, -1); ctx.stroke();
+          ctx.fillStyle = "#a83232";
+          this.rr(ex - 3.2, -19.4, 7.6, 11, 3);
+          ctx.fill();
+          ctx.fillStyle = "#e8b88a";
+          this.circ(ex + 0.6, -22.6, 3.9);
+          ctx.fill();
+          ctx.fillStyle = "#b8bcc2";
+          ctx.beginPath();
+          ctx.arc(ex + 0.6, -23.4, 4.1, Math.PI, Math.PI * 2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = "#d9d9d9";
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(ex + 5, -16); ctx.lineTo(ex + 12.6, -25.4); ctx.stroke();
         }
       }
       ctx.restore();
@@ -9496,29 +11306,15 @@ export class Renderer {
       ctx.translate(pos.x, pos.y + (onBridge ? Math.sin(t * 11 + cr.phase * 30) * 1.1 - 1.5 : 0));
       ctx.rotate(going ? pos.ang : pos.ang + Math.PI);
       this.shadow(0, 9, 24, 5, 0.26);
-      // cavalo de tração
-      const step = Math.sin(t * 7 + cr.phase * 20) * 2.4;
+      // cavalo de tração: mesmo desenhista do rebanho, em trote
+      this.drawAnimal("cavalos", 22, -3, 1, false, 22, {
+        pose: animalPose(t * 3.2, 22, 0, "cavalos"),
+        scale: 0.58, shadow: false, marker: false,
+      });
+      // rédea do focinho até o cocheiro
       ctx.strokeStyle = "#5d422a";
-      ctx.lineWidth = 3;
-      ctx.lineCap = "round";
-      for (const lx of [13, 18, 26, 31]) {
-        ctx.beginPath();
-        ctx.moveTo(lx, 2);
-        ctx.lineTo(lx + (lx % 2 ? step : -step), 9);
-        ctx.stroke();
-      }
-      ctx.fillStyle = "#8a5a34";
-      this.ell(22, -3, 13, 7);
-      ctx.fill();
-      ctx.strokeStyle = "#8a5a34";
-      ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.moveTo(32, -6); ctx.lineTo(39, -11); ctx.stroke();
-      ctx.fillStyle = "#7d4f2c";
-      this.ell(41, -11, 6, 4, 0.35);
-      ctx.fill();
-      ctx.strokeStyle = "#4a3826";
-      ctx.lineWidth = 3.6;
-      ctx.beginPath(); ctx.moveTo(10, -7); ctx.quadraticCurveTo(4, -2, 5, 5); ctx.stroke();
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(37, -9); ctx.lineTo(-2, -12); ctx.stroke();
       // varais e carroça com carga
       ctx.strokeStyle = "#6e5233";
       ctx.lineWidth = 2.4;
@@ -9556,95 +11352,14 @@ export class Renderer {
       ctx.fill();
       ctx.restore();
     }
-    // cervos pastando na beira da floresta desta seed (nunca no rio)
-    const deerBase = WORLD.forests[0] ?? { x: capX() - 320, y: capY() - 160 };
-    for (let i = 0; i < 3; i++) {
-      let x = deerBase.x + (i - 1) * 64 + Math.sin(t * 0.05 + i * 2.4) * 22;
-      let y = deerBase.y + 70 + (i % 2) * 26 + Math.cos(t * 0.04 + i) * 8;
-      if (isWaterAt(x, y)) {
-        let dry = false;
-        for (const k of [0.7, 0.45, 0.2, 0]) {
-          const px = deerBase.x + (x - deerBase.x) * k;
-          const py = deerBase.y + (y - deerBase.y) * k;
-          if (!isWaterAt(px, py)) { x = px; y = py; dry = true; break; }
-        }
-        if (!dry) continue;
-      }
-      if (!inView(x, y, 40)) continue;
-      const graze = Math.sin(t * 0.55 + i * 2.2) > 0.1;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.scale(i === 1 ? -1 : 1, 1);
-      this.shadow(0, 10, 13, 3.6, 0.24);
-      ctx.strokeStyle = "#8a6540";
-      ctx.lineWidth = 2.6;
-      ctx.lineCap = "round";
-      for (const lx of [-8, -4, 6, 10]) {
-        ctx.beginPath(); ctx.moveTo(lx, 2); ctx.lineTo(lx, 10); ctx.stroke();
-      }
-      ctx.fillStyle = "#a87a52";
-      this.ell(0, -3, 13, 7);
-      ctx.fill();
-      ctx.fillStyle = "#f2ead8";
-      this.circ(-5, -5, 1.7); ctx.fill();
-      this.circ(1, -2, 1.5); ctx.fill();
-      const headY = graze ? 5 : -13;
-      ctx.strokeStyle = "#a87a52";
-      ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(10, -6); ctx.lineTo(16, headY); ctx.stroke();
-      ctx.fillStyle = "#96683c";
-      this.ell(18, headY, 5.4, 3.8, graze ? 0.7 : 0.2);
-      ctx.fill();
-      if (i === 0) {
-        ctx.strokeStyle = "#e8dcc0";
-        ctx.lineWidth = 1.9;
-        ctx.beginPath();
-        ctx.moveTo(15, headY - 3); ctx.quadraticCurveTo(11, headY - 11, 7, headY - 13);
-        ctx.moveTo(12, headY - 8); ctx.lineTo(9, headY - 14);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-    // cachorros rondando as casas da capital
-    for (let i = 0; i < 4; i++) {
-      const ang = t * (0.05 + i * 0.012) + i * 1.7;
-      let x = capX() + Math.cos(ang) * (118 + i * 17);
-      let y = capY() + Math.sin(ang) * (104 + i * 15) * 0.92;
-      // capital na margem: cachorro recua para a terra, não nada em círculo
-      if (isWaterAt(x, y)) {
-        let dry = false;
-        for (const k of [0.78, 0.6, 0.45, 0.32]) {
-          const px = capX() + (x - capX()) * k;
-          const py = capY() + (y - capY()) * k;
-          if (!isWaterAt(px, py)) { x = px; y = py; dry = true; break; }
-        }
-        if (!dry) continue;
-      }
-      if (!inView(x, y, 30)) continue;
-      const dir = Math.cos(ang) > 0 ? -1 : 1;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.scale(dir, 1);
-      if (lod === 2) this.shadow(0, 5, 8, 2.4, 0.24);
-      ctx.strokeStyle = "#7d5a36";
-      ctx.lineWidth = 2.2;
-      ctx.lineCap = "round";
-      const step = Math.sin(t * 9 + i * 3) * 2;
-      for (const lx of [-4.5, -1.5, 3.5, 6]) {
-        ctx.beginPath(); ctx.moveTo(lx, 1); ctx.lineTo(lx + step, 5.4); ctx.stroke();
-      }
-      ctx.fillStyle = i % 2 ? "#b08a5a" : "#8a6540";
-      this.ell(0, -2, 7.4, 4.2);
-      ctx.fill();
-      this.ell(8.4, -4.6, 3.8, 3);
-      ctx.fill();
-      ctx.strokeStyle = "#7d5a36";
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(-7, -3.4);
-      ctx.quadraticCurveTo(-11, -6 + Math.sin(t * 10 + i) * 2, -12, -3);
-      ctx.stroke();
-      ctx.restore();
+    // cervos pastando na beira da floresta + cachorros rondando as
+    // casas da capital: mesmo desenhista do rebanho (ambientAnimal-
+    // Placements é a fonte única de posição; o Pixi assa daí também)
+    for (const a of this.ambientAnimalPlacements()) {
+      this.drawAnimal(a.kind, a.x, a.y, a.dir, a.graze, a.seed, {
+        pose: animalPose(t, a.seed, a.grazeK, a.kind),
+        scale: animalYoungScale(a.seed),
+      });
     }
     // borboletas sobre flores e campos (primavera/verão, de dia; somem no longe)
     if (lod > 0 && s.season <= 1 && !this.isNight()) {
@@ -9793,6 +11508,15 @@ export class Renderer {
     };
     mix(s.totalDays); mix(s.season); mix(s.tier ?? 0); mix(lod);
     mix(s.forest ?? 80); mix(s.crisis);
+    // clima/seca/umidade mudam o solo dos campos assados (poça/rachadura)
+    for (let i = 0; i < this.weatherVis.length; i++) mix(this.weatherVis.charCodeAt(i));
+    mix(Math.round(drynessOf(s.dryDays, null) * 4));
+    if (s.fields.length > 0) {
+      mix(Math.round(
+        s.fields.reduce((a, f) => a + (f.moisture ?? 0.55), 0)
+        / s.fields.length * 5,
+      ));
+    }
     for (const b of s.buildings) {
       mix(b.x); mix(b.y); mix(b.built * 20); mix(b.level ?? 1);
       for (let i = 0; i < b.type.length; i++) mix(b.type.charCodeAt(i));
@@ -9940,23 +11664,131 @@ export class Renderer {
       if (lod === 0) {
         out.push({
           kind: `animal-marker:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
-          w: 40, h: 32, anchorFx: 0.5, anchorFy: 0.78,
-          key: `animal|marker|${a.kind}`,
+          w: 44, h: 36, anchorFx: 0.5, anchorFy: 0.78,
+          key: animalMarkerKey(a.kind),
           flipX: a.dir < 0,
-          draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, false, a.seed),
+          draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, false, a.seed,
+            { marker: true }),
         });
         continue;
       }
-      const bobBucket = lod === 2
-        ? Math.round(Math.sin(this.time * 2.2 + a.seed * 4) * 2) / 2 : 0;
+      // chave = espécie + variante de pelagem + pastar + pose (2
+      // quadros): teto de 16 texturas por espécie, sem seed na chave.
+      // Filhote escala o sprite (mesma textura), com o pé compensado.
+      const sc = animalYoungScale(a.seed);
+      const bucket = animalPoseBucket(this.time, a.seed, a.kind);
       out.push({
-        kind: `animal:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
-        w: 72, h: 56, anchorFx: 0.5, anchorFy: 0.78,
-        key: `animal|${a.kind}|${a.graze ? 1 : 0}|${Math.round(a.seed * 10) % 4}|${bobBucket}`,
+        kind: `animal:${a.kind}`,
+        x: a.x, y: a.y + ANIMAL_FEET_Y[a.kind] * (1 - sc), sortY: a.y + 4,
+        w: 76 * sc, h: 64 * sc, anchorFx: 0.5, anchorFy: 0.74,
+        key: animalBakeKey(a.kind, a.seed, a.graze, this.time),
         flipX: a.dir < 0,
-        shadowRx: lod === 2 ? 16 : 0, shadowRy: lod === 2 ? 4.6 : 0,
+        shadowRx: lod === 2
+          ? (a.kind === "galinhas" ? 8.5 : a.kind === "vacas" || a.kind === "cavalos" ? 17 : 14) * sc
+          : 0,
+        shadowRy: lod === 2 ? 4.6 * sc : 0,
         shadowAlpha: 0.24,
-        draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, a.graze, a.seed),
+        draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, a.graze, a.seed, {
+          pose: animalBakedPose(bucket, a.graze), scale: 1,
+        }),
+      });
+    }
+    return out;
+  }
+
+  // Cervos na beira da floresta e cachorros rondando a capital: as
+  // mesmas posições no Canvas (drawLife) e no Pixi (sprite assado do
+  // mesmo drawAnimal), com culling pela viewport+anel.
+  private ambientAnimalPlacements(): {
+    kind: AnimalKind; x: number; y: number; dir: number;
+    graze: boolean; grazeK: number; seed: number;
+  }[] {
+    const t = this.time;
+    const view = this.viewRect(160);
+    const out: {
+      kind: AnimalKind; x: number; y: number; dir: number;
+      graze: boolean; grazeK: number; seed: number;
+    }[] = [];
+    // seeds fixos: macho de galhada, fêmea e filhote
+    const deerSeeds = [4, 1, 10];
+    const deerBase = WORLD.forests[0] ?? { x: capX() - 320, y: capY() - 160 };
+    for (let i = 0; i < 3; i++) {
+      let x = deerBase.x + (i - 1) * 64 + Math.sin(t * 0.05 + i * 2.4) * 22;
+      let y = deerBase.y + 70 + (i % 2) * 26 + Math.cos(t * 0.04 + i) * 8;
+      if (isWaterAt(x, y)) {
+        let dry = false;
+        for (const k of [0.7, 0.45, 0.2, 0]) {
+          const px = deerBase.x + (x - deerBase.x) * k;
+          const py = deerBase.y + (y - deerBase.y) * k;
+          if (!isWaterAt(px, py)) { x = px; y = py; dry = true; break; }
+        }
+        if (!dry) continue;
+      }
+      if (!pointInView(x, y, view, 40)) continue;
+      const grazeK = clamp((Math.sin(t * 0.55 + i * 2.2) + 0.1) / 0.5, 0, 1);
+      out.push({
+        kind: "cervos", x, y, dir: i === 1 ? -1 : 1,
+        graze: grazeK > 0.5, grazeK, seed: deerSeeds[i]!,
+      });
+    }
+    // seeds fixos: as 4 pelagens, um filhote
+    const dogSeeds = [22, 6, 1, 5];
+    for (let i = 0; i < 4; i++) {
+      const ang = t * (0.05 + i * 0.012) + i * 1.7;
+      let x = capX() + Math.cos(ang) * (118 + i * 17);
+      let y = capY() + Math.sin(ang) * (104 + i * 15) * 0.92;
+      // capital na margem: cachorro recua para a terra, não nada em círculo
+      if (isWaterAt(x, y)) {
+        let dry = false;
+        for (const k of [0.78, 0.6, 0.45, 0.32]) {
+          const px = capX() + (x - capX()) * k;
+          const py = capY() + (y - capY()) * k;
+          if (!isWaterAt(px, py)) { x = px; y = py; dry = true; break; }
+        }
+        if (!dry) continue;
+      }
+      if (!pointInView(x, y, view, 30)) continue;
+      out.push({
+        kind: "cachorros", x, y, dir: Math.cos(ang) > 0 ? -1 : 1,
+        graze: false, grazeK: 0, seed: dogSeeds[i]!,
+      });
+    }
+    return out;
+  }
+
+  // Cervos/cachorros como entidades assáveis para o Pixi (antes só
+  // existiam no Canvas): mesmo desenhista, mesma chave quantizada.
+  ambientAnimalSprites(): EntSprite[] {
+    const lod = this.entityLod;
+    const out: EntSprite[] = [];
+    for (const a of this.ambientAnimalPlacements()) {
+      if (lod === 0) {
+        out.push({
+          kind: `animal-marker:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
+          w: 44, h: 36, anchorFx: 0.5, anchorFy: 0.78,
+          key: animalMarkerKey(a.kind),
+          flipX: a.dir < 0,
+          draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, false, a.seed,
+            { marker: true }),
+        });
+        continue;
+      }
+      const sc = animalYoungScale(a.seed);
+      const bucket = animalPoseBucket(this.time, a.seed, a.kind);
+      const dog = a.kind === "cachorros";
+      out.push({
+        kind: `animal:${a.kind}`,
+        x: a.x, y: a.y + ANIMAL_FEET_Y[a.kind] * (1 - sc), sortY: a.y + 4,
+        w: (dog ? 62 : 76) * sc, h: (dog ? 50 : 64) * sc,
+        anchorFx: 0.5, anchorFy: 0.74,
+        key: animalBakeKey(a.kind, a.seed, a.graze, this.time),
+        flipX: a.dir < 0,
+        shadowRx: lod === 2 ? (dog ? 11 : 15) * sc : 0,
+        shadowRy: lod === 2 ? 4.2 * sc : 0,
+        shadowAlpha: 0.24,
+        draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, a.graze, a.seed, {
+          pose: animalBakedPose(bucket, a.graze), scale: 1,
+        }),
       });
     }
     return out;
@@ -10022,53 +11854,253 @@ export class Renderer {
     return out;
   }
 
-  // Pontos de tocha/lamparina (brilho desenhado pelo Pixi à noite).
+  // Pontos de tocha/lamparina (halo quente nos dois modos à noite):
+  // Casa Central, praça da fonte, centro de treinamento, portão,
+  // taverna/mercado, casas/obras, estradas, aldeias, vizinhos e a
+  // tocha do guarda. Culling por viewport+anel e teto por LOD
+  // (40/64/96), com prioridade para os lugares de encontro/defesa.
   torchPoints(s: GameState): { x: number; y: number; r: number }[] {
     const view = this.viewportWorld();
     const vx0 = view.x - WORLD_OX - 70, vx1 = view.x - WORLD_OX + view.w + 70;
     const vy0 = view.y - WORLD_OY - 70, vy1 = view.y - WORLD_OY + view.h + 70;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
-    const points: { x: number; y: number; r: number }[] = [];
+    const cand: { x: number; y: number; r: number; prio: number }[] = [];
+    const add = (x: number, y: number, r: number, prio: number) => {
+      if (inView(x, y)) cand.push({ x, y, r, prio });
+    };
     const lampR = [52, 59, 67, 77, 87, 96][s.tier ?? 0] ?? 67;
     for (let i = 0; i < 6; i++) {
       const ang = (i / 6) * Math.PI * 2 + 0.4;
-      points.push({ x: capX() + Math.cos(ang) * lampR, y: capY() + 8 + Math.sin(ang) * lampR * 0.9, r: 44 });
+      add(capX() + Math.cos(ang) * lampR, capY() + 8 + Math.sin(ang) * lampR * 0.9, 44, 0);
     }
     for (const b of s.buildings) {
-      if (b.built < 1 || !inView(b.x, b.y)) continue;
-      points.push({ x: b.x + 15, y: b.y + 16, r: b.type === "taverna" || b.type === "mercado" ? 46 : 30 });
-      if (points.length > 64) break;
+      if (b.built < 1) continue;
+      if (b.type === "praca-fonte") {
+        add(b.x - 46, b.y - 2, 42, 0);
+        add(b.x + 46, b.y - 2, 42, 0);
+      } else if (b.type === "centro-treinamento") {
+        add(b.x - 52, b.y + 30, 42, 0);
+        add(b.x + 52, b.y + 30, 42, 0);
+      } else if (b.type === "portao-muralha") {
+        add(b.x - 44, b.y + 14, 44, 0);
+        add(b.x + 44, b.y + 14, 44, 0);
+      } else if (b.type === "taverna" || b.type === "mercado" || b.type === "escola") {
+        add(b.x + 15, b.y + 16, 46, 1);
+      } else {
+        add(b.x + 15, b.y + 16, 30, 3);
+      }
     }
     for (const d of s.drawings ?? []) {
       if (d.kind !== "estrada") continue;
       let acc = 0;
-      for (let i = 0; i + 1 < d.points.length && points.length <= 84; i++) {
+      for (let i = 0; i + 1 < d.points.length; i++) {
         const [x1, y1] = d.points[i]!, [x2, y2] = d.points[i + 1]!;
         const seg = Math.hypot(x2 - x1, y2 - y1);
         for (let dist = 90 - acc; dist < seg; dist += 180) {
-          const t = seg === 0 ? 0 : dist / seg;
-          const x = x1 + (x2 - x1) * t, y = y1 + (y2 - y1) * t;
-          if (inView(x, y) && !isWaterAt(x, y)) points.push({ x, y: y - 6, r: 36 });
+          const tt = seg === 0 ? 0 : dist / seg;
+          const x = x1 + (x2 - x1) * tt, y = y1 + (y2 - y1) * tt;
+          if (!isWaterAt(x, y)) add(x, y - 6, 36, 4);
         }
         acc = (acc + seg) % 180;
       }
     }
     for (const region of activeRegions()) {
-      if (s.villages.includes(region.id) && inView(region.x, region.y)) {
-        points.push({ x: region.x, y: region.y - 8, r: 46 });
-      }
+      if (s.villages.includes(region.id)) add(region.x, region.y - 8, 46, 2);
     }
     for (const def of activeNeighbors()) {
-      if (isDiscovered(s, def.id) && inView(def.x, def.y)) {
-        points.push({ x: def.x - 19, y: def.y + 6, r: 36 }, { x: def.x + 19, y: def.y + 6, r: 36 });
+      if (isDiscovered(s, def.id)) {
+        add(def.x - 19, def.y + 6, 36, 2);
+        add(def.x + 19, def.y + 6, 36, 2);
       }
     }
     for (const a of this.agents) {
-      if (a.role === "soldado" && inView(a.x, a.y)) {
-        points.push({ x: a.x + a.dir * 8, y: a.y - 14, r: 42 });
+      if (a.role === "soldado" && !a.inside) {
+        add(a.x + a.dir * 8, a.y - 14, 42, 1);
       }
     }
-    return points.slice(0, 96);
+    cand.sort((p, q) => p.prio - q.prio);
+    return cand.slice(0, lightCapForLod(this.entityLod))
+      .map(({ x, y, r }) => ({ x, y, r }));
+  }
+
+  // Batedores do estado (scouts): saem da capital, somem na mata e
+  // voltam — posição do estado manda se vier x/y; senão, vai-e-vem
+  // determinístico por índice (teto 6, culling na coleta).
+  scoutPlacements(s: GameState): {
+    x: number; y: number; dir: 1 | -1; seed: number; returning: boolean;
+  }[] {
+    const raw = phase2Of(s).scouts;
+    const count = scoutCountOf(raw);
+    const out: ReturnType<Renderer["scoutPlacements"]> = [];
+    for (let i = 0; i < count; i++) {
+      const item = Array.isArray(raw) ? asRecord(raw[i]) : null;
+      const sx = item ? numOf(item.x) : null;
+      const sy = item ? numOf(item.y) : null;
+      if (sx !== null && sy !== null) {
+        // Scout do engine: x/y atuais, targetX/Y e etaDays — voltando
+        // quando já passou da metade da viagem (olha para a capital)
+        const eta = item ? numOf(item.etaDays) : null;
+        const total = item ? numOf(item.totalDays) : null;
+        const returning = item?.returning === true
+          || (eta !== null && total !== null && total > 0 && eta < total / 2);
+        const tx = item ? numOf(item.targetX) : null;
+        const lookX = returning ? capX() : (tx ?? sx + 1);
+        out.push({
+          x: sx, y: sy, dir: lookX >= sx ? 1 : -1,
+          seed: i * 0.37 + 0.11, returning,
+        });
+        continue;
+      }
+      const ang = i * 2.4 + 0.7;
+      // ping-pong lento: 0 = portão da vila, 1 = longe na mata
+      const cycle = (this.time * 0.014 + i * 0.31) % 2;
+      const t = cycle < 1 ? cycle : 2 - cycle;
+      const ease = t * t * (3 - 2 * t);
+      const rad = 150 + ease * 430;
+      let x = capX() + Math.cos(ang) * rad;
+      let y = capY() + Math.sin(ang) * rad * 0.86;
+      if (isWaterAt(x, y)) {
+        for (const k of [0.78, 0.6, 0.44, 0.3]) {
+          const px = capX() + (x - capX()) * k;
+          const py = capY() + (y - capY()) * k;
+          if (!isWaterAt(px, py)) { x = px; y = py; break; }
+        }
+      }
+      const returning = cycle >= 1;
+      out.push({
+        x, y, seed: i * 0.37 + 0.11, returning,
+        dir: (Math.cos(ang) * (returning ? -1 : 1)) >= 0 ? 1 : -1,
+      });
+    }
+    return out;
+  }
+  private drawScoutFigure(
+    x: number, y: number, dir: 1 | -1, phase: number, thief = false,
+  ) {
+    const ctx = this.ctx;
+    if (this.entityLod === 0) {
+      ctx.fillStyle = thief ? "#2c2c34" : "#3f6a42";
+      ctx.fillRect(x - 4.4, y - 4, 8.8, 7.4);
+      ctx.fillStyle = thief ? "#1c1c22" : "#2e5232";
+      ctx.fillRect(x - 2.6, y - 8.2, 5.2, 5.2);
+      return;
+    }
+    const bob = Math.abs(Math.sin(phase)) * 2.2;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(dir * 0.52, 0.52);
+    this.shadow(0, 7, 9.4, 3.6, 0.3);
+    const cloak = thief ? "#2c2c34" : "#3f6a42";
+    const cloakDark = thief ? "#1c1c22" : "#2e5232";
+    // pernas em passo largo
+    const swing = Math.sin(phase) * 0.62;
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * 3.1, -4.6 - bob * 0.4);
+      ctx.rotate(swing * side);
+      ctx.fillStyle = thief ? "#3a3a44" : "#5a4632";
+      ctx.fillRect(-2.5, 0, 5, 9.6);
+      ctx.fillStyle = "#3a2c1e";
+      ctx.fillRect(-2.5, 9.2, 7.2, 3);
+      ctx.restore();
+    }
+    // manto/capa com capuz
+    this.poly([[-7.4, -18 - bob], [7.4, -18 - bob], [9.4, 2 - bob * 0.3],
+      [0, -1 - bob * 0.3], [-9.4, 2 - bob * 0.3]]);
+    ctx.fillStyle = cloak;
+    ctx.fill();
+    ctx.fillStyle = cloakDark;
+    ctx.fillRect(-7.4, -8 - bob, 14.8, 3);
+    // cabeça sob o capuz (ladrão: só os olhos na sombra)
+    ctx.fillStyle = thief ? "#241f1c" : "#e8b88a";
+    this.box(-5.6, -30 - bob, 11.6, 11, thief ? "#241f1c" : "#e8b88a", 3);
+    ctx.fillStyle = cloakDark;
+    ctx.fillRect(-6.6, -33.4 - bob, 13.6, 6.4);
+    ctx.fillRect(-6.6, -30 - bob, 3.6, 10);
+    if (thief) {
+      ctx.fillStyle = "#f2e8d8";
+      ctx.fillRect(1.4, -25.4 - bob, 2, 2);
+      ctx.fillRect(4.6, -25.4 - bob, 2, 2);
+      // saco de saque nas costas
+      ctx.fillStyle = "#8a7350";
+      this.ell(-10.4, -12 - bob, 6.4, 7.6, 0.4);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(74,56,38,0.7)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#2c2118";
+      ctx.fillRect(3, -25.6 - bob, 2.2, 3);
+      // arco nas costas + aljava e bolsa de mapa
+      ctx.strokeStyle = "#7d5a36";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(-8.6, -14 - bob, 11, Math.PI * 0.62, Math.PI * 1.5);
+      ctx.stroke();
+      ctx.fillStyle = "#a87e52";
+      this.rr(-11.4, -16 - bob, 5.4, 11, 2);
+      ctx.fill();
+      ctx.fillStyle = "#d9c9a0";
+      ctx.fillRect(3.4, -9 - bob, 6.4, 4.6);
+    }
+    ctx.restore();
+  }
+  // Feira no mercado: barracas coloridas, caixotes e bandeirolas.
+  // Canvas desenha antes das entidades; Pixi assa como cena "under".
+  drawMarketFair(s: GameState) {
+    const market = s.buildings.find((b) => b.type === "mercado" && b.built >= 1);
+    if (!market || !this.fairToday || this.isNight()) return;
+    const ctx = this.ctx;
+    const view = this.viewBounds(120);
+    if (!boundsHit(view, market.x - 130, market.y - 60, market.x + 130, market.y + 110)) return;
+    const cols = ["#b83a32", "#3f8a8a", "#e8b84a", "#9d4a72", "#7a9a3f", "#c96a3a"];
+    const stalls: [number, number][] = [
+      [-72, 44], [-38, 58], [0, 64], [38, 58], [72, 44], [-54, 82], [54, 82],
+    ];
+    stalls.forEach(([ox, oy], i) => {
+      const x = market.x + ox, y = market.y + oy;
+      this.shadow(x, y + 10, 19, 5, 0.22);
+      ctx.fillStyle = "#8a5f35";
+      this.rr(x - 16, y - 2, 32, 12, 3);
+      ctx.fill();
+      ctx.fillStyle = cols[i % cols.length]!;
+      this.poly([[x - 20, y - 2], [x + 20, y - 2], [x + 12, y - 18], [x - 12, y - 18]]);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,246,222,0.75)";
+      for (let stripe = 0; stripe < 3; stripe++) {
+        ctx.fillRect(x - 12 + stripe * 9, y - 15.4 + stripe * 0.4, 4.4, 11);
+      }
+      ctx.strokeStyle = INK_SOFT;
+      ctx.lineWidth = 1.2;
+      this.poly([[x - 20, y - 2], [x + 20, y - 2], [x + 12, y - 18], [x - 12, y - 18]]);
+      ctx.stroke();
+      // mercadoria colorida na banca + caixote ao lado
+      const goods = ["#d94f3d", "#e8b84a", "#7a9a3f", "#f2e4c0"];
+      for (let k = 0; k < 4; k++) {
+        ctx.fillStyle = goods[(i + k) % goods.length]!;
+        this.circ(x - 10 + k * 6.8, y + 3.4, 2.7);
+        ctx.fill();
+      }
+      ctx.fillStyle = "#a87e52";
+      this.rr(x + 14, y + 4, 11, 9, 2);
+      ctx.fill();
+    });
+    // bandeirolas entre as barracas
+    ctx.strokeStyle = "rgba(94,66,38,0.6)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(market.x - 78, market.y + 26);
+    ctx.quadraticCurveTo(market.x, market.y + 44, market.x + 78, market.y + 26);
+    ctx.stroke();
+    for (let i = 0; i < 11; i++) {
+      const t = i / 10;
+      const x = market.x - 78 + t * 156;
+      const y = market.y + 26 + Math.sin(t * Math.PI) * 13
+        + Math.sin(this.time * 4 + i * 1.4) * 1.6;
+      ctx.fillStyle = cols[i % cols.length]!;
+      this.poly([[x - 5, y], [x + 5, y], [x, y + 10]]);
+      ctx.fill();
+    }
   }
 
   // Cenas episódicas animadas (ameaça, caravanas, frotas, desastre,
@@ -10084,6 +12116,10 @@ export class Renderer {
     }
     if (s.festivalDays > 0) {
       out.push({ key: "festival", draw: () => this.drawFestival(s) });
+    }
+    if (this.fairToday && !this.isNight()
+      && s.buildings.some((b) => b.type === "mercado" && b.built >= 1)) {
+      out.push({ key: "market-fair", draw: () => this.drawMarketFair(s) });
     }
     if (s.threat) {
       out.push({ key: "threat", draw: () => this.drawThreat(s) });
@@ -10121,6 +12157,48 @@ export class Renderer {
   // ------------------------------------------------------------ clima
   private drawWeather(s: GameState, _dt: number) {
     const ctx = this.ctx;
+    const view = this.viewRect(60);
+    // véu do clima sobre a viewport: no LOD longe é ele (sem partícula)
+    // que conta chuva/neve; perto, só tinge e dá profundidade
+    const veil: Partial<Record<WeatherVisual, string>> = {
+      chuva: `rgba(70,96,120,${this.entityLod === 0 ? 0.2 : 0.1})`,
+      neve: `rgba(226,236,244,${this.entityLod === 0 ? 0.22 : 0.1})`,
+      nevasca: `rgba(232,240,248,${this.entityLod === 0 ? 0.34 : 0.2})`,
+      neblina: "rgba(220,228,224,0.14)",
+      areia: "rgba(222,178,104,0.12)",
+    };
+    const veilColor = veil[this.weatherVis];
+    if (veilColor) {
+      ctx.fillStyle = veilColor;
+      ctx.fillRect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
+    }
+    // rajadas da nevasca: riscos brancos rápidos mesmo sem partícula
+    if (this.weatherVis === "nevasca") {
+      ctx.strokeStyle = "rgba(255,255,255,0.55)";
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
+      const n = this.entityLod === 0 ? 26 : 16;
+      for (let i = 0; i < n; i++) {
+        const x = view.x0 + ((i * 173 + this.time * 520) % Math.max(60, view.x1 - view.x0 + 160)) - 80;
+        const y = view.y0 + ((i * 131) % Math.max(60, view.y1 - view.y0));
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - 34, y + 13);
+        ctx.stroke();
+      }
+    }
+    if (this.weatherVis === "neblina") {
+      // bancos também sobre a câmera (rio/lago/pântano ou onde ela estiver)
+      for (let i = 0; i < 10; i++) {
+        const fx = view.x0 + ((i * 211 + this.time * (9 + (i % 3) * 3)) % Math.max(80, view.x1 - view.x0 + 240)) - 120;
+        const fy = view.y0 + ((i * 97) % Math.max(60, view.y1 - view.y0)) + Math.sin(this.time * 0.22 + i * 1.9) * 12;
+        for (const [ox, k] of [[0, 1], [-58, 0.66], [60, 0.72]] as [number, number][]) {
+          ctx.fillStyle = "rgba(238,242,238,0.15)";
+          this.ell(fx + ox, fy, 82 * k, 18 * k);
+          ctx.fill();
+        }
+      }
+    }
     if (s.weather === "neblina") {
       // bancos de névoa deslizando sobre pântano, lago e rio oeste
       for (let i = 0; i < 14; i++) {

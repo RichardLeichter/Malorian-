@@ -963,12 +963,12 @@ input[type="range"] { accent-color: var(--wood-gold-2); }
 
    BREAKPOINTS (proporções próprias por tamanho de tela):
      celular ....... <680px   HUD compacto (pausa + popover Ritmo com
-                              todas as velocidades), doca inferior,
+                              todas as velocidades, igual ao PC), doca,
                               gaveta = sheet inferior sobre a doca,
                               placa MALORIA em arco, minimapa 76×52,
                               alvos de toque ≥44px nos painéis.
-     paisagem ...... 680–767  HUD já mostra a fileira de velocidades
-                              (min-[680px] no App); gaveta ainda sheet
+     paisagem ...... 680–767  mesmo controle de tempo do celular
+                              (pausa + popover Ritmo); gaveta ainda sheet
                               (396px de painel lateral espremeria o
                               mapa) e banner ainda em arco.
      tablet ........ 768–1279 banner MALORIA completo no topo com
@@ -1004,3 +1004,194 @@ input[type="range"] { accent-color: var(--wood-gold-2); }
 }
 
 .journey-tool:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ==================================================================
+   Contorno único por menu + feedback discreto (rodada QoL 2026-12-15)
+
+   CAUSA da "linha bugada" no topo da gaveta (print do celular):
+   1) a faixa de abas (.tab-nav) era um filho flexível com
+      overflow-x:auto — overflow não-visível zera o tamanho mínimo
+      automático, então com o conteúdo alto a faixa ENCOLHIA e as
+      abas vazavam cortadas atrás do primeiro card;
+   2) a gaveta empilhava panel-leather (borda+sombra+raio do tema)
+      com border/shadow-2xl/rounded-3xl do Tailwind;
+   3) o primeiro card (trilha) tinha borda própria a 12px da borda
+      da gaveta — duas linhas paralelas no topo.
+   Correção: abas shrink-0 (App), um só contorno por menu (aqui),
+   cards internos sem borda (fundo escuro basta) e overflow:hidden
+   recortando tudo no raio do contorno.
+   ================================================================== */
+.gov-drawer, .inbox-drawer, .confirm-bar {
+  overflow: hidden;
+}
+.gov-tabs {
+  /* faixa das abas dentro do contorno da gaveta: sem borda própria,
+     só um fundo levemente mais escuro separando do conteúdo */
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.22), rgba(0, 0, 0, 0.08));
+}
+.inbox-drawer {
+  /* Cartas encosta na direita e ocupa a altura toda: só a borda de
+     dentro existe — nada de linha no topo/pé encostando na tela */
+  border: 0;
+  border-left: 1px solid var(--gold-line);
+  border-radius: var(--radius-card) 0 0 var(--radius-card);
+}
+.inbox-head {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.05));
+}
+.panel-parchment { border-radius: var(--radius-card); }
+.trail-card { border: 0; box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.14); }
+
+/* Feedback discreto no lugar do popup inferior: ação rotineira pulsa
+   os recursos do HUD uma vez; autosave pulsa o ícone de salvar. */
+@keyframes hud-pulse {
+  0% { filter: brightness(1); transform: scale(1); }
+  35% { filter: brightness(1.45); transform: scale(1.04); }
+  100% { filter: brightness(1); transform: scale(1); }
+}
+.hud-pulse { animation: hud-pulse 0.45s ease both; }
+@keyframes save-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+.save-saving { animation: save-pulse 0.9s ease-in-out infinite; color: var(--accent-bright); }
+.save-done { animation: hud-pulse 0.5s ease both; color: var(--hope); }
+@media (prefers-reduced-motion: reduce) {
+  .hud-pulse, .save-saving, .save-done { animation: none; }
+}
+
+/* HUD grande (tablet/PC): recursos legíveis com respiro — o controle
+   de tempo é o mesmo do celular (pausa + popover Ritmo), sem fileira. */
+@media (min-width: 768px) {
+  .resource-chip { font-size: 13.5px; padding: 0.35rem 0.65rem; }
+  .hud-bar .font-display { font-size: 15px; }
+}
+@media (min-width: 1280px) {
+  .resource-chip { font-size: 14px; }
+}
+
+/* ==================================================================
+   Fase 2 (UI/SOM): previsão/rio na HUD, caverna por dentro, resumo
+   da estação. Mesmo sistema: madeira dourada/escura, pergaminho,
+   verde-musgo, um contorno só por menu. Escala de z: caverna e
+   resumo da estação ficam em 58 — sobre gaveta (50) e mapa do mundo
+   (55), abaixo de Cartas/evento (60) e do toast (70); nenhum dos
+   dois trava o tempo do reino.
+   ================================================================== */
+.cave-panel, .season-card { border-radius: var(--radius-card); }
+.cave-panel { box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.3), 0 22px 54px rgba(0, 0, 0, 0.65); }
+
+/* Interior da caverna: pedra escura em camadas, só CSS (leve no
+   celular, sem canvas extra disputando com o mapa atrás). */
+.cave-scene {
+  position: relative;
+  height: 11.5rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 90% 70% at 50% 108%, rgba(64, 48, 32, 0.9) 0%, transparent 62%),
+    radial-gradient(ellipse 60% 46% at 18% 62%, rgba(255, 166, 66, 0.16) 0%, transparent 70%),
+    linear-gradient(180deg, #07060d 0%, #100c18 42%, #1a1322 72%, #241a16 100%);
+  border-bottom: 1px solid var(--gold-line);
+}
+@media (min-width: 640px) {
+  .cave-scene { height: 13.5rem; }
+}
+.cave-stalactite {
+  position: absolute;
+  top: 0;
+  width: 30px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #2c2338 0%, #1b1526 70%, #120d1a 100%);
+  clip-path: polygon(0 0, 100% 0, 78% 46%, 56% 100%, 40% 58%, 18% 40%);
+}
+.cave-floor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 34px;
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.32) 0 12px, transparent 12px 26px),
+    linear-gradient(180deg, #3a2c1e 0%, #241a10 100%);
+  clip-path: polygon(0 42%, 12% 26%, 30% 44%, 48% 22%, 66% 40%, 84% 24%, 100% 42%, 100% 100%, 0 100%);
+}
+/* luz de tocha: halo quente respirando + chama tremulando */
+.cave-glow {
+  position: absolute;
+  left: 4%;
+  bottom: 12%;
+  width: 190px;
+  height: 190px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 178, 84, 0.42) 0%, rgba(255, 140, 50, 0.18) 42%, transparent 70%);
+  animation: cave-flicker 1.7s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes cave-flicker {
+  0%, 100% { opacity: 0.82; transform: scale(1); }
+  32% { opacity: 1; transform: scale(1.05); }
+  58% { opacity: 0.74; transform: scale(0.97); }
+  79% { opacity: 0.94; transform: scale(1.03); }
+}
+.cave-torch {
+  position: absolute;
+  left: 9%;
+  bottom: 15%;
+  width: 7px;
+  height: 44px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #6e4c2a, #3a2812);
+  transform: rotate(-7deg);
+}
+.cave-flame {
+  position: absolute;
+  left: 50%;
+  top: -19px;
+  width: 15px;
+  height: 22px;
+  transform: translateX(-50%);
+  border-radius: 50% 50% 50% 50% / 62% 62% 38% 38%;
+  background: radial-gradient(circle at 50% 72%, #fff3c4 0%, #ffc93e 42%, #ff8a2a 74%, rgba(255, 110, 30, 0) 100%);
+  animation: cave-flame 0.9s ease-in-out infinite alternate;
+  transform-origin: 50% 100%;
+}
+@keyframes cave-flame {
+  from { transform: translateX(-54%) scale(0.94) rotate(-3deg); }
+  to { transform: translateX(-46%) scale(1.07) rotate(3deg); }
+}
+/* veios: losangos com a cor real do minério (inline) brilhando devagar */
+.cave-gem {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  transform: rotate(45deg);
+  border-radius: 2.5px;
+  animation: cave-gem-glow 2.6s ease-in-out infinite alternate;
+}
+@keyframes cave-gem-glow {
+  from { filter: brightness(0.82); }
+  to { filter: brightness(1.28); }
+}
+/* morcegos leves: atravessam o teto só por transform (GPU) */
+.cave-bat {
+  position: absolute;
+  left: -8%;
+  width: 30px;
+  height: 16px;
+  opacity: 0.85;
+  animation: cave-bat-fly 11s linear infinite;
+  will-change: transform;
+}
+@keyframes cave-bat-fly {
+  0% { transform: translate3d(0, 0, 0) scaleX(1); }
+  22% { transform: translate3d(16vw, 12px, 0) scaleX(1); }
+  48% { transform: translate3d(34vw, -6px, 0) scaleX(1); }
+  50% { transform: translate3d(36vw, -4px, 0) scaleX(-1); }
+  74% { transform: translate3d(18vw, 10px, 0) scaleX(-1); }
+  100% { transform: translate3d(-2vw, 0, 0) scaleX(-1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cave-glow, .cave-flame, .cave-gem, .cave-bat { animation: none; }
+  .cave-bat { display: none; }
+}

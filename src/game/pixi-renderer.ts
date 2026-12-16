@@ -12,9 +12,12 @@
 // - cenas episódicas (ameaça, caravanas, frotas, desastre, festival):
 //   assadas em sprite a ~6 fps enquanto duram o evento.
 //
+// Animais (rebanho do cercado, cervos e cachorros ambientes) assam do
+// mesmo desenhista do Canvas (drawAnimal), com chave quantizada
+// espécie+variante+pastar+pose — teto de texturas conhecido, sem seed.
 // O que NÃO está aqui (fica no modo Canvas, documentado no README):
-// carroças/cervos/cachorros ambientes do drawLife e a fumaça animada
-// das chaminés (congelada no assado da obra).
+// carroças ambientes do drawLife e a fumaça animada das chaminés
+// (congelada no assado da obra).
 
 import "pixi.js/unsafe-eval";
 import {
@@ -28,7 +31,10 @@ import {
   BUILD_GRID_STEP, gridLinesInRange, pointInView, snapToBuildGrid,
 } from "./engine-core";
 import type { GameState } from "./engine";
-import { FISHING_SPOTS, type ChunkSprite, type EntSprite, type Renderer } from "./render";
+import {
+  FISHING_SPOTS, lightCapForLod,
+  type ChunkSprite, type EntSprite, type Renderer,
+} from "./render";
 import { supplySources } from "./engine";
 
 const clamp = (v: number, lo: number, hi: number) =>
@@ -180,6 +186,7 @@ export class PixiRenderer {
   private dotTexture: Texture;
   private frameCount = 0;
   private destroyed = false;
+  private photoProviderFn: (() => HTMLCanvasElement | null) | null = null;
   private contextLostHandler: ((event: Event) => void) | null = null;
   spritesDrawn = 0;
 
@@ -236,6 +243,10 @@ export class PixiRenderer {
     this.dotTexture = radialTexture(
       "rgba(255,255,255,1)", "rgba(255,255,255,0)", 64,
     );
+    // modo foto: o Renderer captura PNG por aqui no modo Pixi
+    // (capturePhotoPng), sem o App precisar conhecer o WebGL
+    this.photoProviderFn = () => this.captureCanvas();
+    renderer.photoProvider = this.photoProviderFn;
     if (onContextLost) {
       this.contextLostHandler = (event) => {
         event.preventDefault();
@@ -283,6 +294,10 @@ export class PixiRenderer {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    // solta o provedor de foto se ainda for o nosso (volta ao Canvas)
+    if (this.renderer.photoProvider === this.photoProviderFn) {
+      this.renderer.photoProvider = null;
+    }
     if (this.contextLostHandler) {
       this.app.canvas.removeEventListener(
         "webglcontextlost",
@@ -315,6 +330,20 @@ export class PixiRenderer {
     } catch {
       return null;
     }
+  }
+
+  // PNG do quadro atual (modo foto); o Renderer expõe o mesmo método
+  // para os dois modos via capturePhotoPng().
+  capturePng(): Promise<Blob | null> {
+    const source = this.captureCanvas();
+    if (!source) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      try {
+        source.toBlob((blob) => resolve(blob), "image/png");
+      } catch {
+        resolve(null);
+      }
+    });
   }
 
   snapshotThumb(): string | null {
@@ -464,7 +493,7 @@ export class PixiRenderer {
     section("estradas/campos/água", () => {
       this.syncChunks(this.overlayLayer, this.overlayChunkMap, r.overlayChunks(s, selected));
       this.drawBuildGrid();
-      this.drawWater();
+      this.drawWater(s);
       this.drawVale(s);
     });
 
@@ -632,6 +661,7 @@ export class PixiRenderer {
       sprite.zIndex = ent.sortY;
     };
     for (const ent of r.herdSprites(s)) place(ent);
+    for (const ent of r.ambientAnimalSprites()) place(ent);
     for (const ent of r.collectEntities(s, pal, selected)) place(ent);
     // sombras de chão da decoração
     for (const spot of r.groundShadowSpots()) {
@@ -664,7 +694,8 @@ export class PixiRenderer {
     const seen = this.scratchSeen;
     seen.clear();
     for (const scene of allScenes) {
-      if (which === "under" ? scene.key !== "caravans" : scene.key === "caravans") continue;
+      const under = scene.key === "caravans" || scene.key === "market-fair";
+      if (which === "under" ? !under : under) continue;
       seen.add(scene.key);
       let sprite = this.sceneSprites.get(scene.key);
       if (!sprite) {
@@ -691,7 +722,7 @@ export class PixiRenderer {
     }
   }
 
-  private drawWater() {
+  private drawWater(s: GameState) {
     const r = this.renderer;
     const g = this.waterGfx;
     g.clear();
@@ -699,12 +730,47 @@ export class PixiRenderer {
     const vx0 = view.x - WORLD_OX - 80, vx1 = view.x - WORLD_OX + view.w + 80;
     const vy0 = view.y - WORLD_OY - 80, vy1 = view.y - WORLD_OY + view.h + 80;
     const time = r.timeNow();
+    // rio que muda (fase 2): cheia alaga a margem, gelo cobre, e a
+    // correnteza acelera/espuma conforme o nível. A cheia pula os
+    // cruzamentos de ponte (tabuleiro assado no overlay, embaixo
+    // desta camada) para nunca cobrir a ponte.
+    const rv = r.riverVisual();
+    const bridges = rv.flood > 0.04 ? r.bridgeCrossings(s) : [];
+    const nearBridge = (x: number, y: number) =>
+      bridges.some((b) => Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 30);
     for (const river of RIVERS) {
       if (river.length < 2) continue;
       if (!river.some(([x, y]) => x > vx0 && x < vx1 && y > vy0 && y < vy1)) continue;
+      if (rv.flood > 0.04 && !rv.frozen) {
+        for (let i = 0; i + 1 < river.length; i++) {
+          const [x1, y1] = river[i]!;
+          const [x2, y2] = river[i + 1]!;
+          if (x1 < vx0 - 60 || x1 > vx1 + 60 || y1 < vy0 - 60 || y1 > vy1 + 60) continue;
+          if (nearBridge((x1 + x2) / 2, (y1 + y2) / 2)) continue;
+          g.moveTo(x1, y1);
+          g.lineTo(x2, y2);
+        }
+        g.stroke({
+          width: 36 + rv.flood * 22, color: 0x6ea5aa,
+          alpha: 0.14 + rv.flood * 0.18, cap: "round", join: "round",
+        });
+      }
+      if (rv.frozen) {
+        for (let i = 0; i + 1 < river.length; i++) {
+          const [x1, y1] = river[i]!;
+          const [x2, y2] = river[i + 1]!;
+          if (x1 < vx0 - 60 || x1 > vx1 + 60 || y1 < vy0 - 60 || y1 > vy1 + 60) continue;
+          g.moveTo(x1, y1);
+          g.lineTo(x2, y2);
+        }
+        g.stroke({
+          width: 17, color: 0xe6f2f8, alpha: 0.5,
+          cap: "round", join: "round",
+        });
+      }
       for (const [speed, alpha, width, dash] of WATER_PASSES) {
         // correnteza tracejada andando rio abaixo
-        let dist = -((time * speed) % (dash * 2 + 9));
+        let dist = -((time * speed * rv.speedK) % (dash * 2 + 9));
         for (let i = 0; i + 1 < river.length; i++) {
           const [x1, y1] = river[i]!;
           const [x2, y2] = river[i + 1]!;
@@ -721,7 +787,11 @@ export class PixiRenderer {
           }
           dist = d - seg;
         }
-        g.stroke({ width, color: 0xffffff, alpha, cap: "round" });
+        g.stroke({
+          width: width * (0.85 + rv.foam * 0.45), color: 0xffffff,
+          alpha: alpha * (rv.frozen ? 0.35 : 0.65 + rv.foam * 0.6),
+          cap: "round",
+        });
       }
     }
   }
@@ -1123,6 +1193,75 @@ export class PixiRenderer {
       x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
     };
+    // solo molhado/seco (poças com brilho, rachaduras) — mesma lista
+    // do Canvas, com culling/teto por LOD já aplicados na origem
+    for (const spot of r.groundWeatherSpots(s)) {
+      if (spot.kind === "poca") {
+        g.ellipse(spot.x, spot.y, spot.rx, spot.ry)
+          .fill({ color: 0x608ca5, alpha: 0.5 });
+        g.ellipse(spot.x - spot.rx * 0.28, spot.y - spot.ry * 0.3,
+          spot.rx * 0.42, spot.ry * 0.4)
+          .fill({ color: 0xdcf0fa, alpha: 0.55 });
+        if (r.weatherVisual() === "chuva") {
+          const rr = ((t * 9 + spot.seed * 7) % 1) * spot.rx * 0.8 + 2;
+          g.ellipse(spot.x, spot.y, rr, rr * 0.38)
+            .stroke({ width: 1.3, color: 0xebf8ff, alpha: 0.6 });
+        }
+      } else {
+        g.ellipse(spot.x, spot.y, spot.rx * 0.8, spot.ry * 0.7)
+          .fill({ color: 0xd6b680, alpha: 0.35 });
+        for (let branch = 0; branch < 3; branch++) {
+          const baseAng = spot.seed * 1.7 + branch * 2.1;
+          let x = spot.x, y = spot.y;
+          g.moveTo(x, y);
+          for (let seg = 1; seg <= 4; seg++) {
+            const ang = baseAng + Math.sin(spot.seed * 9 + seg * 2.3) * 0.55;
+            x += Math.cos(ang) * spot.rx * 0.34;
+            y += Math.sin(ang) * spot.ry * 0.5;
+            g.lineTo(x, y);
+          }
+        }
+        g.stroke({ width: 1.7, color: 0x604428, alpha: 0.72, cap: "round" });
+      }
+    }
+    // véu do clima sobre a viewport (no LOD longe conta a chuva/neve
+    // sem partícula; perto só tinge) — mesmos valores do Canvas
+    const lod = r.lodNow();
+    const veils: Record<string, { color: number; alpha: number }> = {
+      chuva: { color: 0x466078, alpha: lod === 0 ? 0.2 : 0.1 },
+      neve: { color: 0xe2ecf4, alpha: lod === 0 ? 0.22 : 0.1 },
+      nevasca: { color: 0xe8f0f8, alpha: lod === 0 ? 0.34 : 0.2 },
+      neblina: { color: 0xdce4e0, alpha: 0.14 },
+      areia: { color: 0xdeb268, alpha: 0.12 },
+    };
+    const veil = veils[r.weatherVisual()];
+    if (veil) {
+      g.rect(viewRect.x0, viewRect.y0, view.w, view.h)
+        .fill({ color: veil.color, alpha: veil.alpha });
+    }
+    if (r.weatherVisual() === "nevasca") {
+      const n = lod === 0 ? 26 : 16;
+      for (let i = 0; i < n; i++) {
+        const x = viewRect.x0
+          + ((i * 173 + t * 520) % Math.max(60, view.w + 160)) - 80;
+        const y = viewRect.y0 + ((i * 131) % Math.max(60, view.h));
+        g.moveTo(x, y);
+        g.lineTo(x - 34, y + 13);
+      }
+      g.stroke({ width: 2, color: 0xffffff, alpha: 0.55, cap: "round" });
+    }
+    if (r.weatherVisual() === "neblina") {
+      for (let i = 0; i < 10; i++) {
+        const fx = viewRect.x0
+          + ((i * 211 + t * (9 + (i % 3) * 3)) % Math.max(80, view.w + 240)) - 120;
+        const fy = viewRect.y0 + ((i * 97) % Math.max(60, view.h))
+          + Math.sin(t * 0.22 + i * 1.9) * 12;
+        for (const [ox, k] of FOG_LOBES) {
+          g.ellipse(fx + ox * 1.08, fy, 82 * k, 18 * k)
+            .fill({ color: 0xeef2ee, alpha: 0.15 });
+        }
+      }
+    }
     if (s.weather === "neblina") {
       for (let i = 0; i < 14; i++) {
         const fx = 40 + ((i * 97 + t * (6 + (i % 3) * 2.4)) % 460);
@@ -1275,10 +1414,15 @@ export class PixiRenderer {
         g.rect(pt.x - fw / 4, pt.y - 5.4 * flick, fw / 2, 5 * flick)
           .fill({ color: 0xffe9a8, alpha: 1 });
       });
-      // janelas acesas
+      // janelas acesas (teto por LOD; fonte/portão não têm janela)
       const view = r.viewportWorld();
+      let windows = 0;
+      const windowCap = lightCapForLod(r.lodNow());
       for (const b of s.buildings) {
+        if (windows >= windowCap) break;
         if (b.built < 1) continue;
+        if (b.type === "praca-fonte" || b.type === "portao-muralha") continue;
+        windows += 1;
         if (b.x + WORLD_OX < view.x - 70 || b.x + WORLD_OX > view.x + view.w + 70) continue;
         if (b.y + WORLD_OY < view.y - 70 || b.y + WORLD_OY > view.y + view.h + 70) continue;
         g.rect(b.x - 18, b.y + 1, 6.5, 6.5)

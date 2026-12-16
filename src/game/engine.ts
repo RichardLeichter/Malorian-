@@ -30,6 +30,9 @@ export interface FieldState {
   growth: number; progress: number; health: number; irrigated: boolean;
   terrain: TerrainId; level: number; // 0 terra bruta .. 3 terraço real
   moisture?: number; // umidade do solo 0..1: chuva molha, seca resseca
+  lastCropId?: string | null; // última cultura colhida (rotação x monocultura)
+  fatigue?: number; // fadiga do solo 0..1: monocultura/exigente cansa; pousio, legumes, pastagem e adubo aliviam
+  pest?: number; // pressão de pragas 0..0.6: sobe com fadiga/calor/umidade, cai com espantalho/colmeia/rotação
 }
 export interface BuildingState {
   slotId: string; type: string; x: number; y: number; built: number; // 0..1
@@ -68,6 +71,51 @@ export const FORAGE_LABELS: Record<ForageKind, { name: string; desc: string }> =
   cristais: { name: "Cristais da encosta", desc: "Pedrinhas que brilham: o mercado paga bem." },
 };
 export interface SeasonStats { foodIn: number; foodOut: number; goldIn: number; goldOut: number; deaths: number; births: number; harvests: number }
+
+// ------------------------------------------------- fase 2: cidade viva (v19)
+// Contrato consumido pelas outras frentes (UI/render): nomes exatos.
+// Pessoas são uma amostra representativa do povo (teto PEOPLE_CAP);
+// nascimentos/mortes da amostra e do tick agregado mexem no pop de
+// verdade, sem dupla contagem (ver syncPeopleToPop/tickPeople).
+export const PEOPLE_CAP = 240;
+export interface Person {
+  id: string; name: string; ageYears: number;
+  familyId: string; familyName: string;
+  partnerId?: string;
+  job: string; // JobId, ou "crianca" | "aposentado" | "ocioso" | "soldado" | "batedor"
+  mood: number; // 0..100
+  memory?: string; // último acontecimento marcante, em palavras
+  homeId?: string; // slotId da casa, ou "casa-central"
+  skillBonus?: number; // filho de ofício/escola: 0..0.15 de vantagem no ofício
+}
+export interface SoldierRanks { recrutas: number; soldados: number; guardasReais: number }
+export interface Scout {
+  id: string; name: string; x: number; y: number;
+  targetKind: "ruina" | "caverna" | "veio" | "fronteira";
+  etaDays: number; // dias até voltar com o relatório
+  targetId?: string; targetX?: number; targetY?: number; totalDays?: number;
+}
+export interface ThiefEvent {
+  id: string; kind: "ladrao" | "batedor-vizinho";
+  name: string; target: "celeiro" | "mercado" | "fronteira";
+  caught: boolean; day: number; amount: number; // ouro/comida em jogo
+  neighborId?: string;
+  choices: { label: string; desc: string }[]; // prisão/multa/soltar etc.
+}
+export interface CaveStateEntry { depth: number; lastDay: number; extracted: number }
+export interface SeasonSummary {
+  season: string; seasonIndex: number; year: number;
+  born: number; died: number;
+  harvested: number; // comida colhida dos campos na estação
+  harvests: number; // número de colheitas
+  goldDelta: number; goldIn: number; goldOut: number;
+  foodIn: number; foodOut: number; pop: number;
+  eraName: string; nextGoal: string; forecastLabel: string;
+}
+export interface SeasonCounters {
+  births: number; arrivals: number; deaths: number; departures: number;
+  harvestedFood: number;
+}
 
 // Manejo da mata: o jogador escolhe como os lenhadores tratam a floresta.
 export type ForestMode = "sustentavel" | "livre" | "preservar";
@@ -189,7 +237,27 @@ export const FELLED_TREE_CAP = 700;
 export const TRAIL_CAP = 280;
 export const TRAIL_CELL = 36;
 export const SAPLING_MATURE_DAYS = 90; // ~3 estações até adulta
+export const SAPLING_YOUNG_DAYS = 30; // muda -> jovem (1 estação boa)
+export type SaplingStage = "muda" | "jovem" | "adulta";
+// Fase legível da muda para UI/render (o render já escala pelo ageDays;
+// isto nomeia os três estágios sem recalcular regra fora do motor).
+export function saplingStage(sap: Sapling): SaplingStage {
+  return sap.ageDays >= SAPLING_MATURE_DAYS ? "adulta"
+    : sap.ageDays >= SAPLING_YOUNG_DAYS ? "jovem" : "muda";
+}
+export const saplingStageLabel = (sap: Sapling): string =>
+  saplingStage(sap) === "adulta" ? "árvore adulta"
+    : saplingStage(sap) === "jovem" ? "árvore jovem" : "muda";
+// Toco de árvore da seed volta a ser mata depois de ~5-7 estações
+// (150 dias + variação determinística pela posição): desmatar não é
+// irreversível, mas também não é grátis nem instantâneo.
+export const TREE_REGROW_DAYS = 150;
 export const treeKey = (x: number, y: number) => `${Math.round(x)},${Math.round(y)}`;
+function treeRegrowReadyDay(key: string, felledDay: number): number {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return felledDay + TREE_REGROW_DAYS + ((h >>> 0) % 61); // +0..60 dias, determinístico
+}
 
 export interface GameState {
   version: number;
@@ -286,6 +354,9 @@ export interface GameState {
   reserveTargets: ReserveTargets | null; // null = meta automática por etapa
   zones: WorkZone[];
   depletedNodes: Record<string, number>; // id do ponto -> dia em que regenera
+  nodeStock?: Record<string, number>; // id do ponto -> quanto resta no veio/mata/rocha (ausente = cheio, = node.amount)
+  felledTreeDays?: Record<string, number>; // chave "x,y" do toco -> dia em que caiu (regeneração da mata da seed)
+  fishStock?: number; // estoque de peixe do rio/lago/mar 0..1: pesca pesada esvazia, estação repõe
   markedNodes: string[]; // pontos marcados para derrubar/quebrar primeiro
   resourceDelta: Record<string, number>; // variação recente/dia (média móvel)
   lastForgeWarnDay?: number;
@@ -310,6 +381,22 @@ export interface GameState {
     treesFelled: number; treesPlanted: number; oresMined: number; barsForged: number; toolsForged: number;
     oresSoldGold: number; cavesFound: number };
   seasonStats: SeasonStats;
+  // Cidade viva (v19): famílias nomeadas, patentes, batedores, ladrões,
+  // interior de caverna e resumo da estação. Save v18 ganha tudo isto na
+  // migração derivado do pop/soldados existentes, sem perder nada.
+  people: Person[];
+  soldierRanks: SoldierRanks;
+  scouts: Scout[];
+  thiefEvent: ThiefEvent | null;
+  caveState: Record<string, CaveStateEntry>;
+  seasonSummary: SeasonSummary | null;
+  seasonCounters?: SeasonCounters;
+  poisDiscovered?: string[]; // POIs avistados aguardando expedição
+  thiefCooldownUntil?: number; // totalDays até o próximo ladrão poder tentar
+  lastFoodComplaintDay?: number;
+  lastFloodWarnDay?: number;
+  soldierTraining?: number; // fração acumulada de promoção de patente
+  demographicCarry?: { births: number; deaths: number }; // amostra > teto
   rng: number;
 }
 
@@ -368,6 +455,10 @@ export const JOB_HINTS: Record<JobId, string> = {
 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+// Comida por aldeão/dia (ração normal): 26 aldeões comem ~2,1/dia e um
+// hectare bom rende ~3,3/dia de média no ciclo — campo importa desde o
+// começo e o inverno pede estoque de verdade, sem fome instantânea.
+export const FOOD_PER_POP_DAY = 0.08;
 export function rand(s: GameState): number {
   s.rng = (s.rng + 0x6d2b79f5) >>> 0;
   let t = s.rng;
@@ -595,7 +686,9 @@ export const waterCap = (s: GameState) => (hasTech(s, "cisterna2") ? 150 : 100) 
 export const rainReserveCap = (s: GameState) =>
   12 + buildingCount(s, "barril-chuva") * 14 + buildingCount(s, "cisterna-chuva") * 70 + (s.tier ?? 0) * 4;
 export const firewoodCap = (s: GameState) => 120 + buildingCount(s, "armazem") * 160 + buildingCount(s, "patio") * 60;
-export const soldierCap = (s: GameState) => buildingCount(s, "quartel") * 25 + (s.tier >= 2 ? 6 : 0);
+export const soldierCap = (s: GameState) =>
+  buildingCount(s, "quartel") * 25 + buildingCount(s, "centro-treinamento") * 18
+  + buildingCount(s, "portao-muralha") * 8 + (s.tier >= 2 ? 6 : 0);
 export const workforce = (s: GameState) =>
   Math.floor(s.pop * (hasLaw(s, "infantil") ? 0.72 : 0.62));
 export const employed = (s: GameState) =>
@@ -1299,17 +1392,45 @@ export function toggleMarkNode(s: GameState, nodeId: string): string {
   s.markedNodes = [...s.markedNodes.slice(-59), nodeId];
   return `Marcado para trabalhar primeiro: ${name.toLowerCase()} (quando houver demanda).`;
 }
-// Esgota um ponto do tipo pedido (marcado primeiro, depois o mais perto
-// da Casa Central/zona, nunca em preservação): ele some do mapa, vira
-// entulho/toco e regenera depois de respawnDays.
-function depleteNode(s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind | null): ResourceNode | null {
-  if (!s.depletedNodes) s.depletedNodes = {};
+// Estado legível de um ponto de recurso para seleção/UI/render: quanto
+// resta no veio/mata/rocha, quanto é o cheio e, se esgotado, em quantos
+// dias ele volta (cheio). amount/maxAmount são a leitura oficial; o
+// registro interno é s.nodeStock (só pontos parcialmente gastos) +
+// s.depletedNodes (esgotados aguardando respawnDays).
+export interface NodeState {
+  amount: number; maxAmount: number; pct: number; // pct 0..1
+  depleted: boolean; respawnInDays: number; // 0 se não está esgotado
+  label: string;
+}
+export function ensureNodeState(s: GameState): void {
+  if (!s.depletedNodes || typeof s.depletedNodes !== "object") s.depletedNodes = {};
+  if (!s.nodeStock || typeof s.nodeStock !== "object") s.nodeStock = {};
+}
+export function nodeState(s: GameState, node: ResourceNode): NodeState {
+  const maxAmount = Math.max(1, node.amount);
+  if (nodeDepleted(s, node)) {
+    const left = Math.max(1, (s.depletedNodes[node.id] ?? s.totalDays) - s.totalDays);
+    return {
+      amount: 0, maxAmount, pct: 0, depleted: true, respawnInDays: left,
+      label: `esgotado · regenera em ~${left} dias e volta cheio (~${maxAmount})`,
+    };
+  }
+  const raw = s.nodeStock?.[node.id];
+  const amount = clamp(typeof raw === "number" && Number.isFinite(raw) ? raw : maxAmount, 0, maxAmount);
+  const pct = amount / maxAmount;
+  return {
+    amount, maxAmount, pct, depleted: false, respawnInDays: 0,
+    label: `restam ~${Math.ceil(amount)} de ${maxAmount} (${Math.round(pct * 100)}%) · esgotado, regenera em ~${node.respawnDays} dias`,
+  };
+}
+function nodeCandidates(
+  s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind | null,
+): ResourceNode[] {
   const marked = new Set(s.markedNodes ?? []);
   const candidates = resourceNodes().filter((n) =>
     kinds.includes(n.kind) && !nodeDepleted(s, n) && nodeExtractable(s, n)
     && zoneAt(s, n.x, n.y)?.kind !== "preservacao"
     && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
-  if (candidates.length === 0) return null;
   candidates.sort((a, b) => {
     const score = (n: ResourceNode) =>
       (marked.has(n.id) ? -10000 : 0)
@@ -1317,10 +1438,57 @@ function depleteNode(s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind
       + Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y);
     return score(a) - score(b);
   });
-  const node = candidates[0]!;
+  return candidates;
+}
+// Extrai de verdade dos pontos do mapa: o rendimento do dia sai do
+// estoque do ponto trabalhado (marcado primeiro, depois zona, depois o
+// mais perto; nunca em preservação nem veio bloqueado por etapa/caverna).
+// Ponto que zera vira entulho/toco e regenera cheio depois de
+// respawnDays (comum 2-3 estações, incomum ~4-5, raro 6-7, diamante ~9:
+// aprofundar é trocar de veio/marcá-lo, não esperar milagre). Sem ponto
+// ao alcance, sobra garimpo de superfície a 35% — nunca trava o reino,
+// mas rende bem menos que trabalhar um veio de verdade.
+export function extractFromNodes(
+  s: GameState, kinds: ResourceNodeKind[], amount: number,
+  zoneKind: ZoneKind | null = null, onlyNode?: ResourceNode,
+): number {
+  if (amount <= 0) return 0;
+  ensureNodeState(s);
+  const candidates = onlyNode
+    ? (nodeDepleted(s, onlyNode) || !nodeExtractable(s, onlyNode) ? [] : [onlyNode])
+    : nodeCandidates(s, kinds, zoneKind);
+  let need = amount;
+  let drawn = 0;
+  for (const node of candidates) {
+    if (need <= 0.001) break;
+    const left = nodeState(s, node).amount;
+    if (left <= 0.001) continue;
+    const take = Math.min(left, need);
+    drawn += take;
+    need -= take;
+    if (left - take <= 0.01) {
+      delete s.nodeStock![node.id];
+      s.depletedNodes[node.id] = s.totalDays + node.respawnDays;
+      if ((s.markedNodes ?? []).includes(node.id)) {
+        s.markedNodes = (s.markedNodes ?? []).filter((id) => id !== node.id);
+      }
+    } else {
+      s.nodeStock![node.id] = left - take;
+    }
+  }
+  return drawn + need * 0.35;
+}
+// Esgota um ponto do tipo pedido de uma vez (eventos pontuais): ele some
+// do mapa, vira entulho/toco e regenera depois de respawnDays.
+export function depleteNode(s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind | null): ResourceNode | null {
+  ensureNodeState(s);
+  const node = nodeCandidates(s, kinds, zoneKind)[0];
+  if (!node) return null;
+  delete s.nodeStock![node.id];
   s.depletedNodes[node.id] = s.totalDays + node.respawnDays;
-  if (marked.has(node.id)) s.markedNodes = (s.markedNodes ?? []).filter((id) => id !== node.id);
-  // teto do registro: só guarda o que ainda está regenerando
+  if ((s.markedNodes ?? []).includes(node.id)) {
+    s.markedNodes = (s.markedNodes ?? []).filter((id) => id !== node.id);
+  }
   const keys = Object.keys(s.depletedNodes);
   if (keys.length > 420) {
     for (const k of keys) if ((s.depletedNodes[k] ?? 0) <= s.totalDays) delete s.depletedNodes[k];
@@ -1329,9 +1497,9 @@ function depleteNode(s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind
 }
 export function prospectNode(s: GameState, node: ResourceNode): string {
   const def = RESOURCE_NODE_LABELS[node.kind];
-  if (nodeDepleted(s, node)) {
-    const left = Math.max(1, (s.depletedNodes[node.id] ?? s.totalDays) - s.totalDays);
-    return `${def.name} esgotado: regenera em ~${left} dias. ${def.desc}`;
+  const st = nodeState(s, node);
+  if (st.depleted) {
+    return `${def.name} ${st.label}. ${def.desc}`;
   }
   const zone = zoneAt(s, node.x, node.y);
   const zoneNote = zone ? ` Dentro de ${ZONE_LABELS[zone.kind].name.toLowerCase()}.` : "";
@@ -1342,7 +1510,7 @@ export function prospectNode(s: GameState, node: ResourceNode): string {
       ? ` Dentro de ${caves().find((c) => c.id === node.caveId)?.name ?? "uma caverna descoberta"}.`
       : " Dentro de uma caverna ainda não descoberta."
     : "";
-  return `${def.name} (${node.biome}): rende ~${node.amount} ao esgotar e regenera em ~${node.respawnDays} dias. ${def.desc}${zoneNote}${marked}${caveNote}${gate ? ` ${gate}` : ""}`;
+  return `${def.name} (${node.biome}): ${st.label}. ${def.desc}${zoneNote}${marked}${caveNote}${gate ? ` ${gate}` : ""}`;
 }
 
 // ------------------------------------------------------------- água viva
@@ -1351,7 +1519,7 @@ export function prospectNode(s: GameState, node: ResourceNode): string {
 // recente) não entrega nada até alguém quebrar o gelo.
 export function wellFrozen(s: GameState, b: BuildingState): boolean {
   if (b.type !== "poco" || b.covered) return false;
-  if (s.season !== 3 || s.weather !== "geada") return false;
+  if (s.season !== 3 || (s.weather !== "geada" && s.weather !== "nevasca")) return false;
   return s.totalDays - (b.iceBrokenDay ?? -99) > 6;
 }
 export function wellFlow(s: GameState, b: BuildingState): number {
@@ -1392,7 +1560,8 @@ export function rainOutlook(s: GameState): string {
   if (s.season === 1 && dry >= 8) return `Seca de verão (${dry} dias sem chuva): poços rendem menos e a reserva de chuva é o seguro do povo.`;
   if (dry >= 12) return `${dry} dias sem chuva de verdade: solo ressecando, campos pedindo balde.`;
   if (s.season === 0) return "Primavera costuma trazer chuva: deixe barris e cisterna prontos para guardar.";
-  if (s.season === 3) return "Inverno: chuva vira geada e poço descoberto pode congelar.";
+  if (s.weather === "nevasca") return "Nevasca: estradas fecham, caravanas atrasam e a lenha voa. Poço coberto e celeiro cheio seguram o povo.";
+  if (s.season === 3) return "Inverno: chuva vira geada/nevasca e poço descoberto pode congelar.";
   return dry > 0 ? `${dry} dia(s) sem chuva; a próxima frente decide.` : "Solo úmido e reserva cheia: o reino respira.";
 }
 export const moistureLabel = (m: number) =>
@@ -1567,8 +1736,8 @@ export function removeWaypoint(s: GameState, id: string): string {
 export const TIERS = [
   { name: "Acampamento", unlocks: "Demarcar campos, cortar madeira, casas, celeiro e curral" },
   { name: "Aldeia", unlocks: "Mercado, armazém, oficina, padaria, decretos e comércio de animais" },
-  { name: "Vila", unlocks: "Leis, templo, quartel, moinho, canais, diplomacia e fundar aldeias" },
-  { name: "Cidade", unlocks: "Biblioteca e ciência, porto e rotas além-mar, muralha, hospital" },
+  { name: "Vila", unlocks: "Leis, templo, quartel, centro de treinamento, escola, moinho, canais, diplomacia e fundar aldeias" },
+  { name: "Cidade", unlocks: "Biblioteca e ciência, porto e rotas além-mar, muralha e seu portão, hospital, caverna por dentro" },
   { name: "Capital", unlocks: "Aqueduto, estufas de vidro e farol do porto" },
   { name: "Reino", unlocks: "O povoado virou reino: tudo liberado, fronteiras largas" },
 ] as const;
@@ -1591,7 +1760,7 @@ export function approval(s: GameState): { total: number; parts: ApprovalPart[] }
     return v;
   };
   let total = 42;
-  const foodDays = s.food / Math.max(1, s.pop * 0.065);
+  const foodDays = s.food / Math.max(1, s.pop * FOOD_PER_POP_DAY);
   total += add(
     foodDays >= 30 ? "Celeiro cheio" : foodDays >= 14 ? "Comida garantida" : foodDays >= 7 ? "Despensa apertada" : "Fome rondando",
     foodDays >= 45 ? 10 : foodDays >= 30 ? 7 : foodDays >= 18 ? 4 : foodDays >= 10 ? 0 : foodDays >= 5 ? -8 : -16,
@@ -1600,6 +1769,9 @@ export function approval(s: GameState): { total: number; parts: ApprovalPart[] }
   total += add("Mesa variada (vinho, queijo, mel…)", Math.min(6, variety * 2));
   if (buildingCount(s, "padaria") > 0) total += add("Pão quente da padaria", 2);
   if (buildingCount(s, "taverna") > 0) total += add("Taverna aberta", 3);
+  if (buildingCount(s, "praca-fonte") > 0) total += add("Praça da fonte viva", 3);
+  if (buildingCount(s, "escola") > 0) total += add("Escola para as crianças", 2);
+  if (buildingCount(s, "centro-treinamento") > 0) total += add("Guarda treinada e visível", 1);
   if (buildingCount(s, "joalheria") > 0
     && GEM_ORES.some((id) => (s.oreStock?.[id] ?? 0) >= 1)) {
     total += add("Joias da coroa na vitrine", 2);
@@ -1694,26 +1866,26 @@ function progressionReqsFor(s: GameState, targetTier: number): ProgressionReq[] 
     case 3: return [
       req("pop", `220 aldeões (${s.pop}/220)`, s.pop, 220),
       req("casas", `9 casas de família (${casas}/9)`, casas, 9),
-      req("obra", "Templo ou quartel", buildingCount(s, "templo") + buildingCount(s, "quartel"), 1),
+      req("obra", "Templo, quartel ou centro de treinamento", buildingCount(s, "templo") + buildingCount(s, "quartel") + buildingCount(s, "centro-treinamento"), 1),
       aprovReq(55),
       req("tema-metal", `6 barras fundidas na forja (${Math.floor(s.stats.barsForged ?? 0)}/6) — ferro, cobre, bronze…`,
         s.stats.barsForged ?? 0, 6),
     ];
     case 4: return [
-      req("pop", `380 aldeões (${s.pop}/380)`, s.pop, 380),
-      req("casas", `14 casas de família (${casas}/14)`, casas, 14),
+      req("pop", `340 aldeões (${s.pop}/340)`, s.pop, 340),
+      req("casas", `12 casas de família (${casas}/12)`, casas, 12),
       req("obra", "Muralha ou biblioteca", buildingCount(s, "muralha") + buildingCount(s, "biblioteca"), 1),
-      aprovReq(58),
+      aprovReq(56),
       req("tema-pesquisa", `2 pesquisas concluídas (tesouro de prestígio conta como uma) (${Math.min(2, s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0))}/2)`,
         s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0), 2),
     ];
     case 5: return [
-      req("pop", `600 aldeões (${s.pop}/600)`, s.pop, 600),
-      req("casas", `20 casas de família (${casas}/20)`, casas, 20),
+      req("pop", `540 aldeões (${s.pop}/540)`, s.pop, 540),
+      req("casas", `18 casas de família (${casas}/18)`, casas, 18),
       req("obra", `2 aldeias fundadas (${s.villages.length}/2)`, s.villages.length, 2),
-      aprovReq(62),
-      req("tema-fronteira", `Descobrir 1 caverna ou guardar 1 diamante (${Math.min(1, (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 ? 1 : 0))}/1)`,
-        (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 ? 1 : 0), 1),
+      aprovReq(60),
+      req("tema-fronteira", `Descobrir 1 caverna ou guardar 1 esmeralda/diamante (${Math.min(1, (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 || s.oreStock.esmeralda >= 1 ? 1 : 0))}/1)`,
+        (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 || s.oreStock.esmeralda >= 1 ? 1 : 0), 1),
     ];
     default: return [];
   }
@@ -1726,8 +1898,8 @@ export function nextTierReqs(s: GameState): TierReq[] {
 // mais os sistemas nomeados. Fonte única para progressão e recompensa.
 const STAGE_SYSTEMS: Record<number, string[]> = {
   1: ["Mercado e comércio de animais", "Decretos", "Forja e ferramentas de metal", "Venda de minérios no mercado"],
-  2: ["Leis do reino", "Diplomacia e fundar aldeias nas regiões", "Joalheria e lapidação de gemas"],
-  3: ["Biblioteca e ciência", "Porto e rotas além-mar", "Ferraria real e aço", "Extração de diamante em caverna"],
+  2: ["Leis do reino", "Diplomacia e fundar aldeias nas regiões", "Joalheria e lapidação de gemas", "Soldados com patentes, batedores e patrulha noturna", "Famílias nomeadas, casamentos e filhos de ofício"],
+  3: ["Biblioteca e ciência", "Porto e rotas além-mar", "Ferraria real e aço", "Extração de diamante em caverna", "Expedição ao interior da caverna (profundidade 1–3)"],
   4: ["Aqueduto, estufas e farol", "Fundição real e platina", "Aço temperado com níquel"],
   5: ["Fronteiras largas e tudo liberado", "A Ilha Longínqua como último desafio"],
 };
@@ -1806,19 +1978,19 @@ export const CENTRAL_LEVELS = [
 export const centralName = (s: GameState) => CENTRAL_LEVELS[s.tier ?? 0]?.name ?? CENTRAL_LEVELS[0].name;
 export function centralUpgradeCost(s: GameState): { gold: number; wood: number; stone: number } {
   return [
-    { gold: 30, wood: 85, stone: 22 },
-    { gold: 70, wood: 130, stone: 80 },
-    { gold: 140, wood: 170, stone: 160 },
-    { gold: 260, wood: 220, stone: 280 },
-    { gold: 450, wood: 300, stone: 450 },
+    { gold: 20, wood: 70, stone: 22 },
+    { gold: 60, wood: 110, stone: 60 },
+    { gold: 120, wood: 150, stone: 110 },
+    { gold: 260, wood: 200, stone: 180 },
+    { gold: 450, wood: 270, stone: 300 },
   ][s.tier ?? 0] ?? { gold: 0, wood: 0, stone: 0 };
 }
 export const canUpgradeCentral = (s: GameState) =>
   (s.tier ?? 0) < 5 && !s.centralUpgrade && nextTierReqs(s).every((r) => r.done);
 // Dias de trabalho de construtor para cada ampliação: a Casa Central não
 // sobe num clique — vira obra, com andaime, e só então o povoado muda de
-// etapa. Com 4 construtores a primeira leva ~10 dias; a última pede equipe.
-export const CENTRAL_BUILDER_DAYS = [40, 64, 90, 130, 180] as const;
+// etapa. Com 3-4 construtores a primeira leva ~8-10 dias; a última pede equipe.
+export const CENTRAL_BUILDER_DAYS = [30, 48, 72, 104, 144] as const;
 export function centralUpgradeEta(s: GameState): number | null {
   if (!s.centralUpgrade) return null;
   const crew = Math.min(12, s.jobs.construtores);
@@ -1856,7 +2028,7 @@ function tickCentralUpgrade(s: GameState, msgs: string[]) {
   s.tier = (s.tier ?? 0) + 1;
   s.centralReadyNotified = false;
   const def = TIERS[s.tier]!;
-  const goldReward = s.tier * 40;
+  const goldReward = s.tier * 25;
   applyEffects(s, { hope: 6 + s.tier * 2, gold: goldReward });
   s.decreePoints += 1; // a nova etapa assina o primeiro decreto de graça
   const unlocks = unlockNamesForTier(s.tier);
@@ -1899,9 +2071,9 @@ export function jobCap(s: GameState, job: JobId): number {
     // vaga para conduzir aguardando e capturar, mesmo antes do 1º animal
     case "vaqueiros": return 2 + Math.ceil((herdTotal(s) + herdWaitingTotal(s)) / 9)
       + buildingCount(s, "curral") * 3 + buildingCount(s, "estabulo") * 4;
-    case "comerciantes": return buildingCount(s, "mercado") * 8 + buildingCount(s, "porto") * 10 + buildingCount(s, "farol") * 4 + buildingCount(s, "taverna") * 3;
+    case "comerciantes": return buildingCount(s, "mercado") * 8 + buildingCount(s, "porto") * 10 + buildingCount(s, "farol") * 4 + buildingCount(s, "taverna") * 3 + buildingCount(s, "praca-fonte") * 2;
     case "sacerdotes": return buildingCount(s, "templo") * 7;
-    case "escribas": return buildingCount(s, "biblioteca") * 7;
+    case "escribas": return buildingCount(s, "biblioteca") * 7 + buildingCount(s, "escola") * 3;
   }
 }
 // Área do campo em "hectares de jogo": 120×84 é a unidade que as culturas
@@ -1992,8 +2164,14 @@ function recordPrices(s: GameState) {
 }
 
 export function defensePower(s: GameState): number {
-  let p = s.soldiers * 2.2 + s.pop * 0.045 + Math.min(14, drawingLength(s, "cerca") / 90); + Math.min(24, Math.floor(s.herds.cavalos ?? 0)) * 1.6; // cavalaria
+  syncSoldierRanks(s);
+  const ranks = s.soldierRanks ?? { recrutas: s.soldiers, soldados: 0, guardasReais: 0 };
+  let p = s.soldiers * 2.2 + ranks.soldados * 0.5 + ranks.guardasReais * 1.4
+    + s.pop * 0.045 + Math.min(14, drawingLength(s, "cerca") / 90)
+    + Math.min(24, Math.floor(s.herds.cavalos ?? 0)) * 1.6; // cavalaria
   if (buildingCount(s, "muralha") > 0) p *= 1.4;
+  if (buildingCount(s, "portao-muralha") > 0) p *= 1.18;
+  if (buildingCount(s, "centro-treinamento") > 0) p *= 1.1;
   if (buildingCount(s, "torre") > 0) p *= 1.3;
   if (hasTech(s, "muralhas2")) p *= 1.3;
   if (hasLaw(s, "milicia")) p *= 1.25;
@@ -2064,10 +2242,14 @@ function forageZones(): { kind: ForageKind[]; x: [number, number]; y: [number, n
 // Coleta no mapa acompanha o tamanho do mundo: Pequeno ~12 pontos,
 // Médio ~20, Grande ~34 — sempre há o que achar explorando.
 export const forageTarget = (): number => Math.round(12 * Math.sqrt(worldAreaK())) + 2;
-export function spawnForage(s: GameState, target = forageTarget()) {
+export function spawnForage(s: GameState, target = forageTarget(), maxNew = Infinity) {
   if (!Array.isArray(s.forage)) s.forage = [];
+  // arbusto coletado demais some do mapa: o alvo acompanha o bushStock
+  // (coleta custa 0,09; rebrota 0,03/dia na primavera, 0,012 no verão)
+  const effective = Math.round(target * clamp(s.bushStock ?? 0.9, 0.05, 1));
   let guard = 0;
-  while (s.forage.length < target && guard < target * 9) {
+  let born = 0;
+  while (s.forage.length < effective && born < maxNew && guard < target * 9) {
     guard += 1;
     const zones = forageZones();
     const zone = zones[Math.floor(rand(s) * zones.length)]!;
@@ -2084,6 +2266,7 @@ export function spawnForage(s: GameState, target = forageTarget()) {
     if (s.buildings.some((b) => Math.hypot(b.x - x, b.y - y) < 52)) continue;
     if (s.forage.some((f) => Math.hypot(f.x - x, f.y - y) < 70)) continue;
     s.forage.push({ id: `coleta-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`, kind, x: Math.round(x), y: Math.round(y) });
+    born += 1;
   }
 }
 export function collectForage(s: GameState, id: string): string {
@@ -2095,42 +2278,52 @@ export function collectForage(s: GameState, id: string): string {
   const label = FORAGE_LABELS[spot.kind].name;
   let gain = "";
   switch (spot.kind) {
-    case "cogumelos": s.food = clamp(s.food + 14, 0, foodCap(s)); s.gold += 6; gain = "+14 comida, +6 ouro"; break;
+    case "cogumelos": s.food = clamp(s.food + 14, 0, foodCap(s)); s.gold += 3; gain = "+14 comida, +3 ouro"; break;
     case "frutas": s.food = clamp(s.food + 12, 0, foodCap(s)); s.seeds += 4; gain = "+12 comida, +4 sementes"; break;
     case "ervas": addGood(s, "remedios", 3); gain = "+3 remédios de ervas"; break;
-    case "conchas": s.gold += 16; gain = "+16 ouro de colecionadores"; break;
+    case "conchas": s.gold += 8; gain = "+8 ouro de colecionadores"; break;
     case "castanhas": s.food = clamp(s.food + 18, 0, foodCap(s)); gain = "+18 comida guardável"; break;
     case "flores": applyEffects(s, { hope: 2 }); addFriendship(s, 1.2); gain = "+2 esperança, o povo sorriu"; break;
     case "mel-silvestre": addGood(s, "mel", 4); gain = "+4 de mel no armazém"; break;
-    case "cristais": s.gold += 26; addGood(s, "gemas", 1); gain = "+26 ouro, +1 gema"; break;
+    case "cristais": s.gold += 12; gain = "+12 ouro de cristais da encosta"; break;
   }
   if (spot.kind !== "flores" && rand(s) < 0.35) addFriendship(s, 0.6);
-  // arbusto coletado esgota um pouco e rebrota na estação certa
-  s.bushStock = clamp((s.bushStock ?? 0.9) - 0.045, 0.1, 1);
-  spawnForage(s);
+  // arbusto coletado esgota e rebrota na estação certa: sem reposição
+  // instantânea — o próximo ponto nasce no tick, aos poucos
+  s.bushStock = clamp((s.bushStock ?? 0.9) - 0.09, 0.08, 1);
+  extractFromNodes(s, ["arbusto"], 2, "coleta");
   return `${label}: ${gain}.`;
 }
 
-// Ruínas e lugares antigos: explorar o lugar (a névoa abrir sobre ele)
-// rende a recompensa uma vez e entra para a crônica. É o prêmio de
-// construir estrada para longe em mundo grande.
+// Lugares antigos: explorar (a névoa abrir sobre ele) descobre o POI.
+// Natureza (bosque/fonte/farol) celebra na chegada; tesouro (ruína,
+// túmulo, mina, torre, círculo) aguarda ruinExpedition com escolha.
 export function claimExploredPois(s: GameState): string[] {
   if (!Array.isArray(s.poisClaimed)) s.poisClaimed = [];
   const msgs: string[] = [];
   for (const poi of WORLD.pois ?? []) {
     if (s.poisClaimed.includes(poi.id)) continue;
     if (!exploredAt(s, poi.x, poi.y)) continue;
+    // lugar antigo com tesouro não se saqueia sozinho: descoberto fica
+    // aguardando a expedição da coroa (cautela ou ousadia)
+    if (poi.kind === "ruina" || poi.kind === "tumulo" || poi.kind === "mina"
+      || poi.kind === "torre" || poi.kind === "circulo") {
+      if (!Array.isArray(s.poisDiscovered)) s.poisDiscovered = [];
+      if (!s.poisDiscovered.includes(poi.id)) {
+        s.poisDiscovered.push(poi.id);
+        msgs.push(`🏛 ${poi.name} (${POI_LABELS[poi.kind].toLowerCase()}) descoberto! Mande uma expedição — com cautela ou ousadia — para explorar.`);
+        chronicle(s, `Exploradores avistaram ${poi.name}; a coroa ainda decide como entrar.`, "reino");
+      }
+      continue;
+    }
     s.poisClaimed.push(poi.id);
     let gain = "";
+    // bosque/fonte/farol são natureza: chegar já celebra (fase 1).
+    // Tesouro antigo espera ruinExpedition, acima.
     switch (poi.kind) {
-      case "ruina": s.gold += 85; addGood(s, "gemas", 1); gain = "+85 ouro e uma gema entre as pedras"; break;
-      case "mina": s.iron += 22; s.stone += 60; gain = "+22 ferro e +60 pedra das galerias velhas"; break;
       case "bosque": applyEffects(s, { hope: 4 }); addFriendship(s, 2); gain = "+4 esperança: o povo faz festa sob as copas"; break;
-      case "torre": s.gold += 45; gain = "+45 ouro no cofre do vigia e vista para o vale inteiro"; break;
       case "fonte": s.water = clamp(s.water + 26, 0, waterCap(s)); applyEffects(s, { hope: 2 }); gain = "+26 de água pura da fonte"; break;
-      case "tumulo": s.gold += 130; addGood(s, "gemas", 2); gain = "+130 ouro e 2 gemas do enxoval do rei antigo"; break;
       case "farol": s.gold += 60; addGood(s, "sal", 8); gain = "+60 ouro e +8 sal guardados no farol"; break;
-      case "circulo": applyEffects(s, { hope: 3 }); s.decreePoints += 1; gain = "+3 esperança e +1 ponto de decreto sob as pedras"; break;
     }
     msgs.push(`🏛 ${poi.name} (${POI_LABELS[poi.kind].toLowerCase()}) explorado: ${gain}.`);
     chronicle(s, `Exploradores da coroa chegaram a ${poi.name}: ${gain}.`, "reino");
@@ -2223,7 +2416,7 @@ export function generateRequest(s: GameState): VillagerRequest | null {
     id: `pedido-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`,
     from, text: pickOpt.text, kind: pickOpt.kind, resId: pickOpt.resId,
     qty: pickOpt.qty,
-    rewardGold: Math.max(10, Math.round(baseValue * 1.45 + ri(s, 3, 10))),
+    rewardGold: Math.max(8, Math.round(baseValue * 1.05 + ri(s, 2, 6))),
     expiresDay: s.totalDays + ri(s, 6, 10),
   };
   s.requests.push(req);
@@ -2273,6 +2466,7 @@ export function fishCatch(s: GameState, quality: number, spotName: string): stri
   const weatherBonus = s.weather === "chuva" ? 1.25 : s.weather === "vento" ? 1.12 : 1;
   const food = Math.max(3, Math.round((5 + quality * 17) * weatherBonus * (s.season === 3 ? 0.75 : 1)));
   s.food = clamp(s.food + food, 0, foodCap(s));
+  s.fishStock = clamp((s.fishStock ?? 0.9) - 0.01, 0.08, 1);
   s.stats.fishCaught = (s.stats.fishCaught ?? 0) + 1;
   let extra = "";
   const roll = rand(s);
@@ -2305,7 +2499,7 @@ export function newGame(opts: {
   // poucas famílias, quase nada no estoque e nenhum campo demarcado.
   // Tudo — casas, celeiro, mercado, leis, porto — é construído pelo jogador.
   const s: GameState = {
-    version: 17,
+    version: 19,
     kingdomName: opts.kingdomName.trim() || suggestKingdomName(worldSeed),
     kingName: opts.kingName.trim() || suggestKingName(`${worldSeed}-coroa`),
     kingAge: 34, heirName: "Princesa Lia", heirAge: 12,
@@ -2353,7 +2547,8 @@ export function newGame(opts: {
     oreStock: emptyOreStock(), cavesFound: [], orePrestige: [],
     bars: { cobre: 0, aco: 0, ouro: 0, bronze: 0, prata: 0, platina: 0 },
     equipment: emptyEquipment(), forgeQueue: [], forgeProgress: 0,
-    reserveTargets: null, zones: [], depletedNodes: {}, markedNodes: [],
+    reserveTargets: null, zones: [], depletedNodes: {}, nodeStock: {},
+    felledTreeDays: {}, fishStock: 0.9, markedNodes: [],
     resourceDelta: {},
     explored: emptyExplored(), discovered: [], waypoints: [],
     friendship: 24, requests: [], forage: [], fishCastsToday: 0, poisClaimed: [],
@@ -2366,6 +2561,11 @@ export function newGame(opts: {
       treesFelled: 0, treesPlanted: 0, oresMined: 0, barsForged: 0, toolsForged: 0,
       oresSoldGold: 0, cavesFound: 0 },
     seasonStats: { foodIn: 0, foodOut: 0, goldIn: 0, goldOut: 0, deaths: 0, births: 0, harvests: 0 },
+    people: [], soldierRanks: { recrutas: 0, soldados: 0, guardasReais: 0 },
+    scouts: [], thiefEvent: null, caveState: {}, seasonSummary: null,
+    seasonCounters: { births: 0, arrivals: 0, deaths: 0, departures: 0, harvestedFood: 0 },
+    poisDiscovered: [], thiefCooldownUntil: 0, soldierTraining: 0,
+    demographicCarry: { births: 0, deaths: 0 },
     rng: seed,
   };
   // relações iniciais também nascem da seed: mesmo mundo, mesmos vizinhos
@@ -2386,6 +2586,7 @@ export function newGame(opts: {
   chronicle(s, "O mapa da coroa começa quase em branco: estradas revelam o mundo. Abra o minimapa para ver o que já se conhece — e construa caminho até o desconhecido.", "reino");
   spawnForage(s);
   generateRequest(s);
+  ensurePhase2(s); // famílias nomeadas derivadas dos 26 aldeões
   return s;
 }
 
@@ -2623,6 +2824,27 @@ export function migrateSave(raw: GameState): GameState {
   if (!Array.isArray(s.zones)) s.zones = [];
   s.zones = s.zones.filter((z) => z && typeof z.x === "number" && typeof z.w === "number").slice(0, 24);
   if (!s.depletedNodes || typeof s.depletedNodes !== "object") s.depletedNodes = {};
+  // balanceamento v18: veio/mata/rocha começam cheios (nodeStock vazio),
+  // toco antigo conta o prazo de volta a partir da migração (nada volta
+  // de uma vez), peixe cheio e campo sem fadiga/praga inventadas
+  if (!s.nodeStock || typeof s.nodeStock !== "object") s.nodeStock = {};
+  for (const k of Object.keys(s.nodeStock)) {
+    const v = s.nodeStock[k];
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) delete s.nodeStock[k];
+  }
+  if (!s.felledTreeDays || typeof s.felledTreeDays !== "object") s.felledTreeDays = {};
+  for (const key of s.felledTrees ?? []) {
+    if (typeof s.felledTreeDays[key] !== "number") s.felledTreeDays[key] = s.totalDays ?? 0;
+  }
+  if (typeof s.fishStock !== "number" || !Number.isFinite(s.fishStock)) s.fishStock = 0.9;
+  s.fishStock = clamp(s.fishStock, 0.08, 1);
+  for (const f of s.fields) {
+    if (typeof f.fatigue !== "number" || !Number.isFinite(f.fatigue)) f.fatigue = 0;
+    f.fatigue = clamp(f.fatigue, 0, 1);
+    if (typeof f.pest !== "number" || !Number.isFinite(f.pest)) f.pest = 0;
+    f.pest = clamp(f.pest, 0, 0.6);
+    if (f.lastCropId === undefined) f.lastCropId = f.cropId ?? null;
+  }
   if (!Array.isArray(s.markedNodes)) s.markedNodes = [];
   if (!s.resourceDelta || typeof s.resourceDelta !== "object") s.resourceDelta = {};
   for (const k of ["oresMined", "barsForged", "toolsForged"] as const) {
@@ -2653,13 +2875,17 @@ export function migrateSave(raw: GameState): GameState {
   // acima da capacidade não perde nada — o excedente vai para
   // herdsWaiting e os vaqueiros conduzem de volta quando houver vaga
   // em curral ou cerca fechada. Save já migrado passa sem mudança.
+  // cidade viva (v19): famílias derivadas do pop, patentes dos soldados
+  // existentes, batedores/ladrões/caverna/resumo nascem vazios — nada do
+  // reinado se perde, a amostra só ganha nome e rosto.
+  ensurePhase2(s as GameState);
   const herdMoved = reconcileHerds(s as GameState);
   if (herdMoved >= 1) {
     chronicle(s as GameState,
       `Os vaqueiros recolheram ${Math.floor(herdMoved)} cabeças que viviam sem cercado: ficam aguardando — levante um curral ou feche uma cerca e elas entram aos poucos, sem se perder nenhuma.`,
       "reino");
   }
-  s.version = 17;
+  s.version = 19;
   return s;
 }
 
@@ -2791,27 +3017,1170 @@ export const WEATHER_LABELS: Record<string, { name: string; effect: string }> = 
   calor: { name: "Calor forte", effect: "Solo resseca, campos sem água sofrem e o povo bebe mais. Sombra de árvore ajuda as casas." },
   vento: { name: "Vento", effect: "Velas cheias: comércio e pesca rendem mais. Mata perto do campo quebra o vento." },
   geada: { name: "Geada", effect: "Crescimento lento e poço descoberto pode congelar: quebre o gelo ou cubra o poço." },
+  nevasca: { name: "Nevasca", effect: "Neve fechando estradas: caravanas e imigração atrasam, campos dormem sob o manto e a lenha queima mais rápido. Poço descoberto congela." },
   neblina: { name: "Neblina", effect: "Pântano e lago úmidos: arroz e ervas agradecem; comércio anda devagar." },
   "tempestade-areia": { name: "Tempestade de areia", effect: "Deserto castigado, Cisterna evapora e rotas atrasam." },
 };
+// Frente climática determinística (v19): o clima de uma frente é função
+// pura de hash(seed do mundo + dia absoluto em que a frente começa +
+// estação/crise daquele dia). weatherForecast deriva as próximas frentes
+// com a MESMA função que rollWeather usa quando a frente vira — olhar a
+// previsão não consome rng nem muda o jogo, e o que ela mostra é o que
+// vai acontecer (a crise futura é projetada: +7 a cada virada de ano,
+// igual ao endSeason). Frente dura 3–6 dias, também por hash.
+function frontHash(s: GameState, startDay: number, salt: number): number {
+  let h = 2166136261 ^ Math.imul(startDay + 1, 2654435761) ^ Math.imul(salt + 1, 40503);
+  const seed = s.worldSeed ?? "";
+  for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
+  h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+export function weatherFrontLength(s: GameState, startDay: number): number {
+  return 3 + Math.floor(frontHash(s, startDay, 7) * 4); // 3..6 dias
+}
+function weatherForFront(s: GameState, startDay: number, season: number, crisis: number): string {
+  const r = frontHash(s, startDay, 13);
+  if (season === 0) return r < 0.36 ? "chuva" : r < 0.5 ? "neblina" : r < 0.82 ? "sol" : "vento";
+  if (season === 1) {
+    const sand = 0.1 + crisis / 400;
+    return r < 0.1 ? "chuva" : r < 0.1 + sand ? "tempestade-areia"
+      : r < 0.58 + crisis / 250 ? "calor" : "sol";
+  }
+  if (season === 2) return r < 0.26 ? "chuva" : r < 0.42 ? "neblina" : r < 0.78 ? "sol" : "vento";
+  // inverno: nevasca entra na roda (estrada fecha, lenha voa)
+  return r < 0.16 ? "nevasca" : r < 0.38 ? "geada" : r < 0.5 ? "neblina" : r < 0.68 ? "chuva" : "sol";
+}
 function rollWeather(s: GameState) {
-  // frente climática: o tempo que chega fica de 3 a 6 dias — dá para
-  // planejar plantio, obra e caravana sem o céu trocar todo amanhecer.
-  s.weatherDaysLeft = ri(s, 3, 6);
-  const r = rand(s);
-  if (s.season === 0) s.weather = r < 0.36 ? "chuva" : r < 0.5 ? "neblina" : r < 0.82 ? "sol" : "vento";
-  else if (s.season === 1) {
-    const sand = 0.1 + s.crisis / 400;
-    s.weather = r < 0.1 ? "chuva" : r < 0.1 + sand ? "tempestade-areia"
-      : r < 0.58 + s.crisis / 250 ? "calor" : "sol";
-  } else if (s.season === 2) s.weather = r < 0.26 ? "chuva" : r < 0.42 ? "neblina" : r < 0.78 ? "sol" : "vento";
-  else s.weather = r < 0.24 ? "geada" : r < 0.36 ? "neblina" : r < 0.58 ? "chuva" : "sol";
+  s.weatherDaysLeft = weatherFrontLength(s, s.totalDays);
+  s.weather = weatherForFront(s, s.totalDays, s.season, s.crisis);
+}
+export const WEATHER_ICONS: Record<string, string> = {
+  sol: "☀️", chuva: "🌧️", calor: "🔥", vento: "💨", geada: "❄️",
+  neblina: "🌫️", "tempestade-areia": "🏜️", nevasca: "🌨️",
+};
+// Estação/crise no dia `offset` à frente, na régua do tick (a virada de
+// estação acontece no fim do dia 30; o clima daquele dia ainda é o da
+// estação que termina).
+function seasonCrisisAtOffset(s: GameState, offset: number): { season: number; crisis: number } {
+  if (offset <= 0) return { season: s.season, crisis: s.crisis };
+  const steps = Math.floor((s.day + offset - 1) / SEASON_DAYS);
+  const total = s.season + steps;
+  return {
+    season: ((total % 4) + 4) % 4,
+    crisis: clamp(s.crisis + 7 * Math.floor(total / 4), 0, 100),
+  };
+}
+export function weatherForecast(
+  s: GameState, days = 3,
+): { dayOffset: number; weather: string; label: string; icon: string }[] {
+  const n = clamp(Math.floor(days) || 3, 1, 14);
+  const left = Math.max(1, Math.floor(s.weatherDaysLeft ?? 1));
+  const out: { dayOffset: number; weather: string; label: string; icon: string }[] = [];
+  // frentes futuras: a primeira começa quando a atual acaba
+  let frontStart = s.totalDays + left;
+  let frontWeather = "";
+  let frontEnd = frontStart; // exclusivo, em dia absoluto
+  for (let offset = 0; offset < n; offset++) {
+    let weather: string;
+    if (offset < left) {
+      weather = s.weather;
+    } else {
+      const absDay = s.totalDays + offset;
+      while (absDay >= frontEnd) {
+        frontStart = frontEnd;
+        const { season, crisis } = seasonCrisisAtOffset(s, frontStart - s.totalDays);
+        frontWeather = weatherForFront(s, frontStart, season, crisis);
+        frontEnd = frontStart + weatherFrontLength(s, frontStart);
+      }
+      weather = frontWeather;
+    }
+    out.push({
+      dayOffset: offset, weather,
+      label: WEATHER_LABELS[weather]?.name ?? weather,
+      icon: WEATHER_ICONS[weather] ?? "🌤️",
+    });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------- rio vivo
+// Nível 0..1,6 por estação + clima + seca + variação semanal da seed.
+// Primavera derrete e enche (cheia inunda campo baixo, mas deixa solo
+// fértil); verão/seca baixam o rio e o moinho/pesca rendem menos.
+export function riverState(s: GameState): { level: number; label: string; flood: boolean; flow: number } {
+  const base = [1.05, 0.62, 0.8, 0.72][s.season] ?? 0.8;
+  let level = base;
+  if (s.season === 0) level += 0.2 * (1 - s.day / SEASON_DAYS); // degelo do começo da primavera
+  level += s.weather === "chuva" ? 0.28
+    : s.weather === "neblina" ? 0.08
+    : s.weather === "nevasca" ? -0.12
+    : s.weather === "geada" ? -0.15
+    : s.weather === "calor" ? -0.14
+    : s.weather === "tempestade-areia" ? -0.1 : 0;
+  level -= Math.min(0.25, Math.max(0, (s.dryDays ?? 0) - 3) * 0.012);
+  level += (frontHash(s, Math.floor(s.totalDays / 7) * 7, 29) - 0.5) * 0.16;
+  level = clamp(level, 0.15, 1.6);
+  const flow = clamp(Math.pow(level, 1.2), 0.1, 1.55);
+  const flood = level >= 1.28;
+  const label = flood ? "cheia do rio"
+    : level >= 1.05 ? "rio cheio"
+    : level >= 0.75 ? "rio normal"
+    : level >= 0.45 ? "rio baixo" : "rio quase seco";
+  return { level: Math.round(level * 100) / 100, label, flood, flow: Math.round(flow * 100) / 100 };
+}
+
+
+// ------------------------------------------------- fase 2: cidade viva
+// Famílias nomeadas, soldados com patente, batedores, ladrões, ruínas
+// com escolha, caverna por dentro e resumo da estação. Tudo roda no
+// tick diário (nada por frame) e é determinístico: rand(s) do estado ou
+// hash da seed — mesmo save clonado, mesmo desfecho.
+const P2_FIRST_NAMES = [
+  "Ana", "Bento", "Clara", "Duarte", "Elisa", "Fábio", "Graça", "Heitor",
+  "Inês", "João", "Lia", "Miguel", "Nina", "Otávio", "Pilar", "Rui",
+  "Sara", "Tomás", "Uma", "Vera", "André", "Beatriz", "Caio", "Dora",
+  "Elias", "Flora", "Gael", "Helena", "Ivo", "Júlia", "Kaique", "Luna",
+  "Marta", "Nuno", "Olga", "Paulo", "Quitéria", "Renata", "Simão", "Teresa",
+  "Ubiratan", "Valéria", "Wilson", "Ximena", "Yara", "Zeca", "Amélia", "Breno",
+];
+const P2_SURNAMES = [
+  "Ferreira", "do Rio", "Carvalho", "Pedra Alta", "Moinho", "da Ponte",
+  "Salgado", "Trigueiro", "do Lago", "Ferraz", "Almeida", "Barqueiro",
+  "da Mata", "Candeia", "Ribeiro", "do Porto", "Serra", "Vale Verde",
+  "Fonte Clara", "Pedreira", "Olival", "Maré Alta", "Forja", "Celeiro",
+];
+const P2_TRADES: JobId[] = [
+  "agricultores", "lenhadores", "construtores", "pescadores", "vaqueiros",
+  "mineiros", "comerciantes", "ferreiros", "sacerdotes", "escribas",
+];
+function p2Hash(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function p2Rng(seedText: string): () => number {
+  let state = p2Hash(seedText) || 1;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+export function emptySeasonCounters(): SeasonCounters {
+  return { births: 0, arrivals: 0, deaths: 0, departures: 0, harvestedFood: 0 };
+}
+// Deriva as famílias do pop existente (migração/novo jogo): casais,
+// filhos e um avô ou outro, idades plausíveis, ofícios seguindo a
+// distribuição de s.jobs. Determinístico pela seed: mesmo mundo, mesma
+// gente. Amostra com teto PEOPLE_CAP quando o pop passa disso.
+function derivePeople(s: GameState): Person[] {
+  const target = clamp(Math.floor(s.pop), 0, PEOPLE_CAP);
+  const rnd = p2Rng(`${s.worldSeed ?? "maloria"}-familias`);
+  const houses = (s.buildings ?? []).filter((b) => b.type === "casa" && b.built >= 1);
+  // fila de ofícios conforme os empregos designados (o resto é ocioso)
+  const jobQueue: string[] = [];
+  for (const job of P2_TRADES) {
+    const n = Math.min(s.jobs?.[job] ?? 0, target);
+    for (let i = 0; i < n; i++) jobQueue.push(job);
+  }
+  const people: Person[] = [];
+  let familySeq = 0;
+  while (people.length < target) {
+    familySeq += 1;
+    const familyName = P2_SURNAMES[Math.floor(rnd() * P2_SURNAMES.length)]!;
+    const familyId = `familia-${familySeq}`;
+    const homeId = houses.length
+      ? houses[(familySeq - 1) % houses.length]!.slotId : "casa-central";
+    const room = target - people.length;
+    const size = Math.min(room, 2 + Math.floor(rnd() * 4)); // 2..5
+    const adults = Math.min(size, rnd() < 0.82 ? 2 : 1);
+    const hasElder = size > adults && rnd() < 0.22;
+    const family: Person[] = [];
+    for (let i = 0; i < size; i++) {
+      const idx = people.length + family.length;
+      const first = P2_FIRST_NAMES[(Math.floor(rnd() * P2_FIRST_NAMES.length) + idx) % P2_FIRST_NAMES.length]!;
+      let ageYears: number;
+      let job: string;
+      if (i < adults) {
+        ageYears = 20 + Math.floor(rnd() * 30); // 20..49
+        job = jobQueue.shift() ?? "ocioso";
+      } else if (hasElder && i === size - 1) {
+        ageYears = 63 + Math.floor(rnd() * 18); // 63..80
+        job = "aposentado";
+      } else {
+        ageYears = 1 + Math.floor(rnd() * 15); // 1..15
+        job = "crianca";
+      }
+      family.push({
+        id: `pessoa-${idx + 1}`,
+        name: `${first} ${familyName}`,
+        ageYears, familyId, familyName, job,
+        mood: 45 + Math.floor(rnd() * 30),
+        homeId,
+      });
+    }
+    if (family.length >= 2 && adults >= 2) {
+      family[0]!.partnerId = family[1]!.id;
+      family[1]!.partnerId = family[0]!.id;
+    }
+    people.push(...family);
+  }
+  return people;
+}
+export function ensurePhase2(s: GameState): void {
+  if (!Array.isArray(s.people) || s.people.length === 0) {
+    s.people = s.pop > 0 ? derivePeople(s) : [];
+  } else {
+    // saneia amostra vinda de save editado/antigo sem apagar ninguém
+    s.people = s.people.filter((p) => p && typeof p.id === "string" && typeof p.name === "string")
+      .slice(0, PEOPLE_CAP);
+    for (const p of s.people) {
+      if (typeof p.ageYears !== "number" || !Number.isFinite(p.ageYears)) p.ageYears = 30;
+      p.ageYears = clamp(p.ageYears, 0, 110);
+      if (typeof p.mood !== "number" || !Number.isFinite(p.mood)) p.mood = 55;
+      p.mood = clamp(p.mood, 0, 100);
+      if (typeof p.job !== "string" || !p.job) p.job = p.ageYears < 16 ? "crianca" : "ocioso";
+      if (typeof p.familyId !== "string" || !p.familyId) p.familyId = `familia-${p.id}`;
+      if (typeof p.familyName !== "string" || !p.familyName) p.familyName = "do Reino";
+    }
+  }
+  if (!s.soldierRanks || typeof s.soldierRanks !== "object") {
+    s.soldierRanks = { recrutas: Math.max(0, Math.floor(s.soldiers ?? 0)), soldados: 0, guardasReais: 0 };
+  }
+  syncSoldierRanks(s);
+  if (!Array.isArray(s.scouts)) s.scouts = [];
+  s.scouts = s.scouts.filter((sc) => sc && typeof sc.id === "string").slice(0, 6);
+  if (s.thiefEvent === undefined) s.thiefEvent = null;
+  if (!s.caveState || typeof s.caveState !== "object") s.caveState = {};
+  for (const k of Object.keys(s.caveState)) {
+    const e = s.caveState[k];
+    if (!e || typeof e !== "object") { delete s.caveState[k]; continue; }
+    e.depth = clamp(Math.floor(e.depth ?? 0), 0, 3);
+    e.lastDay = typeof e.lastDay === "number" ? e.lastDay : -999;
+    e.extracted = Math.max(0, e.extracted ?? 0);
+  }
+  if (s.seasonSummary === undefined) s.seasonSummary = null;
+  if (!s.seasonCounters || typeof s.seasonCounters !== "object") {
+    s.seasonCounters = emptySeasonCounters();
+  }
+  if (!Array.isArray(s.poisDiscovered)) s.poisDiscovered = [];
+  if (typeof s.thiefCooldownUntil !== "number") s.thiefCooldownUntil = 0;
+  if (typeof s.soldierTraining !== "number" || !Number.isFinite(s.soldierTraining)) s.soldierTraining = 0;
+  if (!s.demographicCarry || typeof s.demographicCarry !== "object") {
+    s.demographicCarry = { births: 0, deaths: 0 };
+  }
+}
+export function personById(s: GameState, id: string): Person | undefined {
+  ensurePhase2(s);
+  return s.people.find((p) => p.id === id);
+}
+export function familyOf(s: GameState, personId: string): Person[] {
+  ensurePhase2(s);
+  const person = s.people.find((p) => p.id === personId);
+  if (!person) return [];
+  return s.people.filter((p) =>
+    p.familyId === person.familyId || p.id === person.partnerId || p.partnerId === person.id);
+}
+// Vantagem média dos filhos de ofício num emprego (0..~0,10): entra na
+// velocidade de plantar/cortar/minerar sem quebrar o balanceamento.
+export function peopleSkillMult(s: GameState, job: string): number {
+  const crew = (s.people ?? []).filter((p) => p.job === job && (p.skillBonus ?? 0) > 0);
+  if (crew.length === 0) return 1;
+  const avg = crew.reduce((a, p) => a + (p.skillBonus ?? 0), 0) / Math.max(4, crew.length);
+  return 1 + clamp(avg, 0, 0.1);
+}
+function newPersonId(s: GameState): string {
+  return `pessoa-${s.totalDays}-${Math.floor(rand(s) * 1e9)}`;
+}
+function addBaby(s: GameState): Person | null {
+  const couples = s.people.filter((p) =>
+    p.partnerId && p.ageYears >= 18 && p.ageYears <= 45
+    && s.people.some((q) => q.id === p.partnerId));
+  const parent = couples.length ? couples[Math.floor(rand(s) * couples.length)] : undefined;
+  const familyName = parent?.familyName
+    ?? P2_SURNAMES[Math.floor(rand(s) * P2_SURNAMES.length)]!;
+  const baby: Person = {
+    id: newPersonId(s),
+    name: `${P2_FIRST_NAMES[Math.floor(rand(s) * P2_FIRST_NAMES.length)]} ${familyName}`,
+    ageYears: 0,
+    familyId: parent?.familyId ?? `familia-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`,
+    familyName, job: "crianca", mood: 70,
+    memory: "Nasceu em Maloria, com a casa cheia de vizinhos.",
+    homeId: parent?.homeId ?? "casa-central",
+  };
+  s.people.push(baby);
+  if (parent) {
+    parent.mood = clamp(parent.mood + 8, 0, 100);
+    parent.memory = `Nasceu ${baby.name.split(" ")[0]}, o bebê da família ${familyName}.`;
+    const partner = s.people.find((p) => p.id === parent.partnerId);
+    if (partner) {
+      partner.mood = clamp(partner.mood + 8, 0, 100);
+      partner.memory = parent.memory;
+    }
+  }
+  return baby;
+}
+function addImmigrantFamily(s: GameState, count: number): void {
+  const familyName = P2_SURNAMES[Math.floor(rand(s) * P2_SURNAMES.length)]!;
+  const familyId = `familia-chegada-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`;
+  const houses = (s.buildings ?? []).filter((b) => b.type === "casa" && b.built >= 1);
+  const homeId = houses.length
+    ? houses[Math.floor(rand(s) * houses.length)]!.slotId : "casa-central";
+  const made: Person[] = [];
+  for (let i = 0; i < count; i++) {
+    const adult = i < 2;
+    const jobPool = P2_TRADES.filter((j) => (s.tier ?? 0) >= JOB_TIER[j]);
+    made.push({
+      id: newPersonId(s),
+      name: `${P2_FIRST_NAMES[Math.floor(rand(s) * P2_FIRST_NAMES.length)]} ${familyName}`,
+      ageYears: adult ? 21 + Math.floor(rand(s) * 24) : 3 + Math.floor(rand(s) * 12),
+      familyId, familyName,
+      job: adult ? (jobPool[Math.floor(rand(s) * jobPool.length)] ?? "ocioso") : "crianca",
+      mood: 58 + Math.floor(rand(s) * 18),
+      memory: "Chegou pela estrada e escolheu ficar: havia teto, comida e esperança.",
+      homeId,
+    });
+  }
+  if (made.length >= 2) {
+    made[0]!.partnerId = made[1]!.id;
+    made[1]!.partnerId = made[0]!.id;
+  }
+  s.people.push(...made);
+}
+function removePerson(s: GameState, person: Person): void {
+  s.people = s.people.filter((p) => p.id !== person.id);
+  for (const p of s.people) {
+    if (p.partnerId === person.id) delete p.partnerId;
+  }
+}
+function removeForDeath(s: GameState): Person | null {
+  if (s.people.length === 0) return null;
+  // morte agregada (doença/fome/velhice) colhe sobretudo os mais
+  // velhos, mas sem varrer os adultos da amostra: a estrutura etária
+  // precisa sobreviver a anos de simulação (casal não some em meses)
+  const elders = s.people.filter((p) => p.ageYears >= 65);
+  const older = s.people.filter((p) => p.ageYears >= 50);
+  const roll = rand(s);
+  const pool = elders.length && roll < 0.72 ? elders
+    : older.length && roll < 0.9 ? older : s.people;
+  const victim = pool[Math.floor(rand(s) * pool.length)]!;
+  removePerson(s, victim);
+  const kin = s.people.find((p) => p.familyId === victim.familyId);
+  if (kin) {
+    kin.mood = clamp(kin.mood - 10, 0, 100);
+    kin.memory = `Perdeu ${victim.name} e ainda guarda o luto.`;
+  }
+  return victim;
+}
+function removeForDeparture(s: GameState): Person | null {
+  const adults = s.people.filter((p) => p.ageYears >= 16 && p.ageYears <= 50);
+  const pool = adults.length ? adults : s.people;
+  if (pool.length === 0) return null;
+  const gone = pool[Math.floor(rand(s) * pool.length)]!;
+  removePerson(s, gone);
+  return gone;
+}
+// Sincroniza a amostra com o pop depois do tick agregado. Abaixo do
+// teto é 1:1 (nasceu = bebê na família, morreu = sai da amostra).
+// Acima do teto a amostra gira proporcionalmente (carry fracionário):
+// nascimento/morte continuam mexendo no pop de verdade pelo tick, e a
+// composição da amostra acompanha sem crescer sem fim.
+export function syncPeopleToPop(
+  s: GameState,
+  delta: { births: number; arrivals: number; deaths: number; departures: number },
+  msgs?: string[],
+): void {
+  ensurePhase2(s);
+  const target = clamp(Math.floor(s.pop), 0, PEOPLE_CAP);
+  if (s.pop <= PEOPLE_CAP) {
+    let guard = 0;
+    while (s.people.length < target && guard++ < PEOPLE_CAP + 8) {
+      if (delta.births > 0) { addBaby(s); delta = { ...delta, births: delta.births - 1 }; }
+      else if (delta.arrivals > 0) {
+        const n = Math.min(delta.arrivals, target - s.people.length, 2 + Math.floor(rand(s) * 3));
+        addImmigrantFamily(s, Math.max(1, n));
+        delta = { ...delta, arrivals: delta.arrivals - n };
+      } else addImmigrantFamily(s, 1);
+    }
+    guard = 0;
+    while (s.people.length > target && guard++ < PEOPLE_CAP + 8) {
+      const victim = delta.departures > 0 && delta.deaths === 0
+        ? removeForDeparture(s) : removeForDeath(s);
+      if (victim && victim.ageYears >= 72 && msgs && rand(s) < 0.5) {
+        msgs.push(`${victim.name}, ${Math.floor(victim.ageYears)} anos, morreu em paz cercado(a) pela família ${victim.familyName}.`);
+        chronicle(s, `${victim.name} morreu aos ${Math.floor(victim.ageYears)} anos; a família ${victim.familyName} guardou o nome na memória do reino.`, "reino");
+      }
+      if (delta.deaths > 0) delta = { ...delta, deaths: delta.deaths - 1 };
+      else if (delta.departures > 0) delta = { ...delta, departures: delta.departures - 1 };
+    }
+    return;
+  }
+  // pop acima do teto: gira a amostra na proporção cap/pop
+  const share = PEOPLE_CAP / Math.max(1, s.pop);
+  const carry = s.demographicCarry!;
+  carry.births += (delta.births + delta.arrivals) * share;
+  carry.deaths += (delta.deaths + delta.departures) * share;
+  while (carry.births >= 1) {
+    carry.births -= 1;
+    if (s.people.length >= PEOPLE_CAP) removeForDeparture(s); // sai da amostra, não do reino
+    if (delta.births > 0) addBaby(s); else addImmigrantFamily(s, 1);
+  }
+  while (carry.deaths >= 1) {
+    carry.deaths -= 1;
+    removeForDeath(s);
+    addImmigrantFamily(s, 1); // outro aldeão entra na amostra nomeada
+  }
+  while (s.people.length > PEOPLE_CAP) removeForDeparture(s);
+  while (s.people.length < PEOPLE_CAP) addImmigrantFamily(s, 1);
+}
+function tickPeople(s: GameState, msgs: string[]): void {
+  ensurePhase2(s);
+  // amostra acompanha mudanças de pop vindas de eventos/ameaças/ações
+  syncPeopleToPop(s, { births: 0, arrivals: 0, deaths: 0, departures: 0 }, msgs);
+  const foodDays = s.food / Math.max(1, s.pop * FOOD_PER_POP_DAY);
+  const hasPraca = buildingCount(s, "praca-fonte") > 0;
+  const hasEscola = buildingCount(s, "escola") > 0;
+  const moodTarget = clamp(
+    30 + s.hope * 0.45 - s.discontent * 0.22
+    + (foodDays >= 18 ? 8 : foodDays >= 8 ? 2 : foodDays < 4 ? -16 : -6)
+    + (s.water > 40 ? 4 : s.water < 18 ? -10 : 0)
+    + (hasPraca ? 4 : 0) + (hasEscola ? 2 : 0)
+    + (buildingCount(s, "taverna") > 0 ? 3 : 0)
+    + (s.festivalDays > 0 ? 10 : 0)
+    + (s.weather === "nevasca" ? -5 : s.weather === "chuva" ? -1 : s.weather === "sol" ? 2 : 0)
+    + (s.pop > housingCap(s) ? -8 : 0),
+    2, 98);
+  for (const p of [...s.people]) {
+    const before = p.ageYears;
+    p.ageYears = Math.min(110, p.ageYears + 1 / 120); // ano = 120 dias
+    // filho de ofício faz 16: herda o ofício de um dos pais (escola
+    // capricha) e ganha skillBonus; sem pai de ofício, escolhe um
+    if (before < 16 && p.ageYears >= 16 && p.job === "crianca") {
+      const parents = s.people.filter((q) =>
+        q.familyId === p.familyId && q.ageYears >= 30
+        && (P2_TRADES as string[]).includes(q.job));
+      const parent = parents[0];
+      if (parent) {
+        p.job = parent.job;
+        p.skillBonus = hasEscola ? 0.12 : 0.08;
+        p.memory = `Aprendeu ${JOB_LABELS[parent.job as JobId]?.toLowerCase() ?? parent.job} com a família e começou a trabalhar.`;
+        msgs.push(`${p.name} fez 16 anos e entrou para o ofício da família (${JOB_LABELS[parent.job as JobId] ?? parent.job})${hasEscola ? ", com o capricho da escola" : ""}.`);
+      } else {
+        const pool = P2_TRADES.filter((j) => (s.tier ?? 0) >= JOB_TIER[j]);
+        p.job = pool[Math.floor(rand(s) * pool.length)] ?? "ocioso";
+        p.skillBonus = hasEscola ? 0.06 : 0.02;
+        p.memory = "Cresceu e escolheu um ofício no povoado.";
+      }
+    }
+    if (p.ageYears >= 62 && p.job !== "aposentado" && p.job !== "crianca") {
+      p.job = "aposentado";
+      p.memory = "Aposentou-se depois de uma vida de trabalho; agora conta histórias na praça.";
+      if (rand(s) < 0.6) msgs.push(`${p.name} se aposentou aos ${Math.floor(p.ageYears)} anos. A família ${p.familyName} fez sopa e festa pequena.`);
+    }
+    // morte de velhice: risco só depois dos 75, limitado e nomeado —
+    // mexe no pop de verdade (a amostra não é enfeite)
+    if (p.ageYears >= 75) {
+      const risk = Math.min(0.004, 0.0006 + (p.ageYears - 75) * 0.00025)
+        * (buildingCount(s, "hospital") > 0 ? 0.7 : 1);
+      if (rand(s) < risk && s.pop > 12) {
+        removePerson(s, p);
+        s.pop = Math.max(0, s.pop - 1);
+        s.seasonStats.deaths += 1;
+        if (s.seasonCounters) s.seasonCounters.deaths += 1;
+        chronicle(s, `${p.name} morreu de velhice aos ${Math.floor(p.ageYears)} anos. ${p.memory ?? "O reino guardou o nome."}`, "reino");
+        msgs.push(`${p.name}, ${Math.floor(p.ageYears)} anos, morreu de velhice. A família ${p.familyName} está de luto.`);
+        continue;
+      }
+    }
+    p.mood = clamp(p.mood + (moodTarget - p.mood) * 0.04 + (rand(s) - 0.5) * 0.6, 0, 100);
+  }
+  // casamentos: solteiros adultos se encontram (praça/taverna ajudam).
+  // No máximo um por dia e só com gente e comida — sem explosão.
+  const singles = s.people.filter((p) =>
+    !p.partnerId && p.ageYears >= 18 && p.ageYears <= 45);
+  const marryChance = singles.length >= 2 && foodDays > 6
+    ? 0.02 + (hasPraca ? 0.015 : 0) + (buildingCount(s, "taverna") > 0 ? 0.008 : 0)
+      + (s.festivalDays > 0 ? 0.02 : 0)
+    : 0;
+  if (marryChance > 0 && rand(s) < marryChance) {
+    const a = singles[Math.floor(rand(s) * singles.length)]!;
+    const partners = singles.filter((p) => p.id !== a.id && p.familyId !== a.familyId);
+    const b = partners.length ? partners[Math.floor(rand(s) * partners.length)] : undefined;
+    if (b) {
+      a.partnerId = b.id;
+      b.partnerId = a.id;
+      a.mood = clamp(a.mood + 12, 0, 100);
+      b.mood = clamp(b.mood + 12, 0, 100);
+      a.memory = `Casou-se com ${b.name}${hasPraca ? " na praça da fonte" : ""}.`;
+      b.memory = `Casou-se com ${a.name}${hasPraca ? " na praça da fonte" : ""}.`;
+      chronicle(s, `${a.name} e ${b.name} se casaram${hasPraca ? " junto à fonte da praça" : ""}; o povoado inteiro comeu bolo.`, "corte");
+      msgs.push(`💍 Casamento: ${a.name} e ${b.name} juntaram as casas.`);
+      addFriendship(s, 0.8);
+    }
+  }
+  // reclamação nomeada quando a comida aperta: carta no sino com nome
+  // e rosto, no máximo uma a cada 10 dias
+  if (foodDays < 7 && s.requests.length < 3
+    && s.totalDays - (s.lastFoodComplaintDay ?? -99) >= 10) {
+    const complainer = s.people.find((p) => p.ageYears >= 18 && p.mood < 55)
+      ?? s.people.find((p) => p.ageYears >= 18);
+    if (complainer) {
+      s.lastFoodComplaintDay = s.totalDays;
+      complainer.memory = "Reclamou da despensa vazia e pediu ajuda à coroa.";
+      complainer.mood = clamp(complainer.mood - 4, 0, 100);
+      const qty = Math.round(16 + s.pop * 0.12);
+      s.requests.push({
+        id: `pedido-fome-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`,
+        from: `${complainer.name}, da família ${complainer.familyName}`,
+        text: `A despensa da família ${complainer.familyName} está vazia e as crianças perguntam pelo jantar. A coroa pode separar comida?`,
+        kind: "food", qty, rewardGold: Math.max(8, Math.round(qty * 0.7)),
+        expiresDay: s.totalDays + 8,
+      });
+      msgs.push(`Carta no sino: ${complainer.name} reclama da despensa vazia e pede ${qty} de comida.`);
+    }
+  }
+  if (hasPraca && s.totalDays % 6 === 0) addFriendship(s, 0.25);
+}
+
+
+// ------------------------------------------------- soldados e patrulha
+// soldierRanks soma sempre s.soldiers: caminho antigo que mexe só em
+// s.soldiers (decreto, mercenário, perda em guerra) é reconciliado
+// aqui — recruta entra por baixo, perda sai do recruta primeiro.
+export function syncSoldierRanks(s: GameState): void {
+  if (!s.soldierRanks || typeof s.soldierRanks !== "object") {
+    s.soldierRanks = { recrutas: 0, soldados: 0, guardasReais: 0 };
+  }
+  const r = s.soldierRanks;
+  r.recrutas = Math.max(0, Math.floor(r.recrutas ?? 0));
+  r.soldados = Math.max(0, Math.floor(r.soldados ?? 0));
+  r.guardasReais = Math.max(0, Math.floor(r.guardasReais ?? 0));
+  const total = Math.max(0, Math.floor(s.soldiers ?? 0));
+  const have = r.recrutas + r.soldados + r.guardasReais;
+  if (have < total) r.recrutas += total - have;
+  else if (have > total) {
+    let excess = have - total;
+    const cut = (key: keyof SoldierRanks) => {
+      const take = Math.min(r[key], excess);
+      r[key] -= take;
+      excess -= take;
+    };
+    cut("recrutas"); cut("soldados"); cut("guardasReais");
+  }
+}
+export function patrolStrength(s: GameState): number {
+  syncSoldierRanks(s);
+  const r = s.soldierRanks;
+  const eqBonus = (kind: ToolKind) => {
+    const eq = s.equipment?.[kind];
+    return eq && eq.tier > 0
+      ? equipmentCoverage(s, kind, Math.max(1, s.soldiers)) * eq.tier * 3 : 0;
+  };
+  return Math.round((
+    r.recrutas * 1 + r.soldados * 1.8 + r.guardasReais * 3
+    + buildingCount(s, "torre") * 4
+    + buildingCount(s, "muralha") * 6
+    + buildingCount(s, "portao-muralha") * 5
+    + buildingCount(s, "centro-treinamento") * 3
+    + buildingCount(s, "quartel") * 2
+    + eqBonus("arco") + eqBonus("armadura")
+  ) * 10) / 10;
+}
+// Recruta gente ociosa: custa ouro, comida e arma da forja (arco em
+// estoque é entregue ao recruta; sem arco, uma barra de ferro vira
+// lança). Sem arma nem barra, não recruta — a forja faz parte da cadeia.
+export function recruitSoldiers(s: GameState, n: number): string {
+  ensurePhase2(s);
+  const want = clamp(Math.floor(n) || 0, 0, 40);
+  if (want <= 0) return "Quantos recrutas? Peça pelo menos 1.";
+  if ((s.tier ?? 0) < 2) {
+    return "Soldado de verdade é coisa de Vila: cresça o povoado e levante quartel ou centro de treinamento.";
+  }
+  const capRoom = soldierCap(s) - s.soldiers;
+  if (capRoom <= 0) {
+    return `Sem vaga na guarda (${s.soldiers}/${soldierCap(s)}): construa quartel, centro de treinamento ou portão da muralha.`;
+  }
+  const idle = idleWorkers(s);
+  if (idle <= 0) return "Ninguém ocioso para recrutar: libere aldeões dos ofícios primeiro (aba Reino).";
+  const count = Math.min(want, capRoom, idle);
+  const goldCost = count * 10;
+  const foodCost = count * 8;
+  if (s.gold < goldCost) return `Recrutar ${count} pede ${goldCost} ouro de soldo adiantado (você tem ${Math.floor(s.gold)}).`;
+  if (s.food < foodCost) return `Recrutar ${count} pede ${foodCost} de comida para o rancho (você tem ${Math.floor(s.food)}).`;
+  const bows = Math.floor(s.equipment?.arco?.count ?? 0);
+  const bowsUsed = Math.min(bows, count);
+  const ironNeeded = count - bowsUsed;
+  if (s.iron < ironNeeded) {
+    return `Faltam armas: ${count} recrutas pedem ${count} arcos/lanças da forja (tem ${bows} arcos e ${Math.floor(s.iron)} barras de ferro). Encomende arco na fila da forja ou funda barras.`;
+  }
+  s.gold -= goldCost;
+  s.food -= foodCost;
+  if (s.equipment?.arco) {
+    s.equipment.arco.count = Math.max(0, s.equipment.arco.count - bowsUsed);
+    if (s.equipment.arco.count === 0) s.equipment.arco.tier = 0;
+  }
+  s.iron -= ironNeeded;
+  s.soldiers += count;
+  s.soldierRanks.recrutas += count;
+  // alguns recrutas ganham rosto na amostra
+  let named = 0;
+  for (const p of s.people) {
+    if (named >= count) break;
+    if (p.ageYears >= 18 && p.ageYears <= 40 && (p.job === "ocioso" || named < 2)) {
+      p.job = "soldado";
+      p.memory = "Pegou lança e escudo e entrou para a guarda do reino.";
+      named += 1;
+    }
+  }
+  chronicle(s, `${count} recrutas pegaram armas da forja e entraram para a guarda${buildingCount(s, "centro-treinamento") > 0 ? ", treinando no centro de treinamento" : ""}.`, "guerra");
+  return `⚔️ ${count} recrutas na guarda (−${goldCost} ouro, −${foodCost} comida, ${bowsUsed} arcos e ${ironNeeded} barras de ferro em lanças). Patrulha noturna: força ${patrolStrength(s)}. Treino diário promove recruta a soldado e soldado a guarda real.`;
+}
+function tickSoldiers(s: GameState, msgs: string[]): void {
+  syncSoldierRanks(s);
+  const r = s.soldierRanks;
+  if (s.soldiers <= 0) return;
+  const centro = buildingCount(s, "centro-treinamento");
+  const quartel = buildingCount(s, "quartel");
+  // treino diário: centro de treinamento acelera de verdade
+  const trainRate = 0.012 + centro * 0.035 + quartel * 0.012;
+  s.soldierTraining = (s.soldierTraining ?? 0) + r.recrutas * trainRate;
+  while ((s.soldierTraining ?? 0) >= 1 && r.recrutas > 0) {
+    s.soldierTraining = (s.soldierTraining ?? 0) - 1;
+    r.recrutas -= 1;
+    r.soldados += 1;
+    if (rand(s) < 0.35) msgs.push("Um recruta completou o treino e virou soldado da guarda.");
+  }
+  // guarda real: poucos, veteranos, com centro de treinamento ou Cidade
+  const royalCap = Math.max(0, Math.floor(s.soldiers / 4));
+  if (r.soldados > 0 && r.guardasReais < royalCap
+    && (centro > 0 || (s.tier ?? 0) >= 3)
+    && rand(s) < 0.004 + centro * 0.006) {
+    r.soldados -= 1;
+    r.guardasReais += 1;
+    msgs.push("Um soldado veterano recebeu o manto da guarda real.");
+    chronicle(s, "Um veterano da guarda foi elevado a guarda real diante da Casa Central.", "guerra");
+  }
+  // patrulha noturna visível acalma a rua
+  if (patrolStrength(s) >= 18 && s.totalDays % 15 === 0) {
+    applyEffects(s, { hope: 0.6, discontent: -0.6 });
+  }
+}
+
+// ------------------------------------------------- batedores
+export function dispatchScout(s: GameState): string {
+  ensurePhase2(s);
+  if ((s.tier ?? 0) < 1) return "Batedor pede um povoado de verdade (Aldeia): cresça primeiro, explore depois.";
+  const maxScouts = 2 + buildingCount(s, "centro-treinamento");
+  if (s.scouts.length >= maxScouts) {
+    return `Já há ${s.scouts.length} batedores fora. Espere um voltar com o relatório.`;
+  }
+  const goldCost = 18, foodCost = 12;
+  if (s.gold < goldCost || s.food < foodCost) {
+    return `Mandar batedor pede ${goldCost} ouro e ${foodCost} de comida para a viagem.`;
+  }
+  // alvo: o desconhecido mais próximo — ruína, caverna ou veio raro
+  type Target = { kind: Scout["targetKind"]; id?: string; x: number; y: number; name: string };
+  const targets: Target[] = [];
+  for (const poi of WORLD.pois ?? []) {
+    if ((s.poisClaimed ?? []).includes(poi.id)) continue;
+    if (exploredAt(s, poi.x, poi.y)) continue;
+    targets.push({ kind: "ruina", id: poi.id, x: poi.x, y: poi.y, name: poi.name });
+  }
+  for (const cave of caves()) {
+    if ((s.cavesFound ?? []).includes(cave.id)) continue;
+    targets.push({ kind: "caverna", id: cave.id, x: cave.x, y: cave.y, name: cave.name });
+  }
+  for (const node of resourceNodes()) {
+    if (!node.ore || node.caveId) continue;
+    const rarity = oreDef(node.ore).rarity;
+    if (rarity !== "raro" && rarity !== "lendario") continue;
+    if (exploredAt(s, node.x, node.y)) continue;
+    targets.push({ kind: "veio", id: node.id, x: node.x, y: node.y, name: RESOURCE_NODE_LABELS[node.kind].name });
+  }
+  targets.sort((a, b) =>
+    Math.hypot(a.x - CAPITAL.x, a.y - CAPITAL.y) - Math.hypot(b.x - CAPITAL.x, b.y - CAPITAL.y));
+  const target: Target = targets[0] ?? (() => {
+    const ang = rand(s) * Math.PI * 2;
+    return {
+      kind: "fronteira" as const,
+      x: Math.round(CAPITAL.x + Math.cos(ang) * 900),
+      y: Math.round(CAPITAL.y + Math.sin(ang) * 700),
+      name: "a fronteira",
+    };
+  })();
+  const dist = Math.hypot(target.x - CAPITAL.x, target.y - CAPITAL.y);
+  const etaDays = clamp(Math.ceil(dist / 170) + 3, 4, 14);
+  s.gold -= goldCost;
+  s.food -= foodCost;
+  const name = `${P2_FIRST_NAMES[Math.floor(rand(s) * P2_FIRST_NAMES.length)]} ${P2_SURNAMES[Math.floor(rand(s) * P2_SURNAMES.length)]}`;
+  s.scouts.push({
+    id: `batedor-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`,
+    name, x: CAPITAL.x, y: CAPITAL.y,
+    targetKind: target.kind, etaDays,
+    targetId: target.id, targetX: target.x, targetY: target.y, totalDays: etaDays,
+  });
+  return `🧭 ${name} partiu como batedor (−${goldCost} ouro, −${foodCost} comida). Volta em ~${etaDays} dias com relatório do que achar: ruína, caverna ou veio raro.`;
+}
+function tickScouts(s: GameState, msgs: string[]): void {
+  if (!Array.isArray(s.scouts) || s.scouts.length === 0) return;
+  const done: Scout[] = [];
+  for (const scout of s.scouts) {
+    const total = Math.max(1, scout.totalDays ?? scout.etaDays);
+    const prog = clamp(1 - scout.etaDays / total, 0, 1);
+    const tx = scout.targetX ?? scout.x, ty = scout.targetY ?? scout.y;
+    // vai até o alvo na primeira metade e volta na segunda, revelando
+    const leg = prog < 0.5 ? prog * 2 : (1 - prog) * 2;
+    scout.x = Math.round(CAPITAL.x + (tx - CAPITAL.x) * leg);
+    scout.y = Math.round(CAPITAL.y + (ty - CAPITAL.y) * leg);
+    revealAround(s, scout.x, scout.y, 165);
+    scout.etaDays -= 1;
+    if (scout.etaDays <= 0) done.push(scout);
+  }
+  for (const scout of done) {
+    s.scouts = s.scouts.filter((x) => x.id !== scout.id);
+    const tx = scout.targetX ?? CAPITAL.x, ty = scout.targetY ?? CAPITAL.y;
+    revealAround(s, tx, ty, 270);
+    let report = `${scout.name} voltou da fronteira: mapa desenhado, nada de extraordinário desta vez.`;
+    if (scout.targetKind === "caverna" && scout.targetId) {
+      const caveMsgs = discoverCaves(s);
+      const cave = caves().find((c) => c.id === scout.targetId);
+      report = caveMsgs.length
+        ? `Relatório de ${scout.name}: achou a entrada de ${cave?.name ?? "uma caverna"} e marcou o caminho no mapa!`
+        : `Relatório de ${scout.name}: farejou ar frio de caverna perto de ${cave?.name ?? "umas pedras"}, mas a entrada segue escondida.`;
+      msgs.push(...caveMsgs);
+    } else if (scout.targetKind === "ruina" && scout.targetId) {
+      const poi = (WORLD.pois ?? []).find((p) => p.id === scout.targetId);
+      if (poi && !(s.poisClaimed ?? []).includes(poi.id)) {
+        if (!s.poisDiscovered!.includes(poi.id)) s.poisDiscovered!.push(poi.id);
+        report = `Relatório de ${scout.name}: ${poi.name} (${POI_LABELS[poi.kind].toLowerCase()}) existe e está no mapa. Mande uma expedição — com cautela ou ousadia.`;
+      }
+    } else if (scout.targetKind === "veio" && scout.targetId) {
+      const node = resourceNodes().find((n) => n.id === scout.targetId);
+      if (node) {
+        if (!(s.markedNodes ?? []).includes(node.id)) s.markedNodes.push(node.id);
+        report = `Relatório de ${scout.name}: veio de ${node.ore ? oreDef(node.ore).name.toLowerCase() : "minério raro"} marcado no mapa para os mineiros trabalharem primeiro.`;
+      }
+    }
+    for (const name of refreshDiscovery(s)) {
+      msgs.push(`🗺️ O batedor ${scout.name} avistou ${name}! Entrou no mapa da coroa.`);
+    }
+    msgs.push(`🧭 ${report}`);
+    chronicle(s, report, "reino");
+  }
+}
+
+// ------------------------------------------------- ladrões e batedor vizinho
+// Raro, com cooldown longo e só quando já existe defesa possível
+// (Vila: quartel/centro/torre). Patrulha e tochas (torre, muralha,
+// portão, centro) derrubam a tentativa e sobem a captura. Capturado
+// vira decisão do jogador (thiefEvent + pendingEvent); sucesso rouba
+// pouco e nunca esvazia o celeiro/cofre.
+export function tickThieves(s: GameState, msgs: string[]): void {
+  if (s.thiefEvent || s.pendingEvent) return;
+  if ((s.tier ?? 0) < 2 || s.totalDays < 60) return;
+  if (s.totalDays < (s.thiefCooldownUntil ?? 0)) return;
+  const patrol = patrolStrength(s);
+  const torches = buildingCount(s, "torre") + buildingCount(s, "muralha")
+    + buildingCount(s, "portao-muralha") + buildingCount(s, "centro-treinamento");
+  const wealth = clamp((s.food + Math.max(0, s.gold)) / 1400, 0, 0.5);
+  const attemptChance = 0.0055 * (1 + wealth)
+    * clamp(1 - patrol / 90, 0.35, 1)
+    * clamp(1 - torches * 0.09, 0.55, 1);
+  const roll = rand(s);
+  // batedor vizinho ocasional, ainda mais raro que ladrão
+  if (roll < 0.0016 && s.neighbors.some((n) => !n.conquered)) {
+    const neighbor = pick(s, s.neighbors.filter((n) => !n.conquered && n.id !== ISLAND_NEIGHBOR_ID));
+    const def = neighbor ? NEIGHBORS.find((d) => d.id === neighbor.id) : undefined;
+    if (neighbor && def) {
+      s.thiefCooldownUntil = s.totalDays + 55;
+      s.thiefEvent = {
+        id: `batedor-vizinho-${s.totalDays}`, kind: "batedor-vizinho",
+        name: `Batedor de ${def.name}`, target: "fronteira", caught: true,
+        day: s.totalDays, amount: 0, neighborId: neighbor.id,
+        choices: [
+          { label: "Acolher com pão e vinho", desc: "Relação melhora e ele conta o que viu" },
+          { label: "Interrogar e soltar", desc: "Relação esfria, mas o mapa ganha um ponto" },
+          { label: "Expulsar da fronteira", desc: "Relação piora, o povo aprova a firmeza" },
+        ],
+      };
+      s.pendingEvent = { eventId: "batedor-vizinho" };
+      msgs.push(`🧭 Um batedor de ${def.name} foi avistado desenhando suas estradas. Decida o que fazer com ele.`);
+      chronicle(s, `Batedores de ${def.name} rondaram a fronteira de ${s.kingdomName}.`, "guerra");
+      return;
+    }
+  }
+  if (roll >= attemptChance) return;
+  s.thiefCooldownUntil = s.totalDays + ri(s, 45, 75);
+  const target: "celeiro" | "mercado" = s.food >= 120 && (s.gold < 150 || rand(s) < 0.55)
+    ? "celeiro" : "mercado";
+  const captureChance = clamp(0.22 + patrol / 55 + torches * 0.05, 0.18, 0.92);
+  const thiefName = `${P2_FIRST_NAMES[Math.floor(rand(s) * P2_FIRST_NAMES.length)]} Mão-Leve`;
+  if (rand(s) < captureChance) {
+    const amount = target === "celeiro"
+      ? Math.round(clamp(s.food * 0.05, 12, 55))
+      : Math.round(clamp(Math.max(0, s.gold) * 0.05, 10, 60));
+    s.thiefEvent = {
+      id: `ladrao-${s.totalDays}`, kind: "ladrao", name: thiefName,
+      target, caught: true, day: s.totalDays, amount,
+      choices: [
+        { label: "Prisão exemplar", desc: "Esperança sobe um pouco, descontentamento também" },
+        { label: "Multa e trabalho", desc: `Ele paga ${amount} ouro e varre a praça por uma estação` },
+        { label: "Soltar com aviso", desc: "Misericórdia: amizade e esperança sobem" },
+      ],
+    };
+    s.pendingEvent = { eventId: "ladrao-capturado" };
+    msgs.push(`🚨 A patrulha capturou ${thiefName} tentando o ${target === "celeiro" ? "celeiro" : "mercado"} de noite! Decida o destino dele.`);
+    chronicle(s, `A patrulha noturna capturou ${thiefName} junto ao ${target}.`, "guerra");
+    return;
+  }
+  // sucesso: roubo limitado, com o remédio no texto
+  if (target === "celeiro") {
+    const stolen = Math.min(s.food, Math.round(clamp(s.food * 0.06, 10, 45 + (s.tier ?? 0) * 12)));
+    s.food -= stolen;
+    msgs.push(`🌙 Ladrões levaram ${stolen} de comida do celeiro de noite. Patrulha mais forte (soldados, centro de treinamento) e tochas (torre, muralha, portão) derrubam esse risco.`);
+    chronicle(s, `Ladrões esvaziaram um canto do celeiro antes do amanhecer.`, "crise");
+  } else {
+    const stolen = Math.min(Math.max(0, s.gold), Math.round(clamp(Math.max(0, s.gold) * 0.05, 8, 55)));
+    s.gold -= stolen;
+    msgs.push(`🌙 Ladrões levaram ${stolen} ouro do mercado de noite. Patrulha mais forte (soldados, centro de treinamento) e tochas (torre, muralha, portão) derrubam esse risco.`);
+    chronicle(s, `O cofre do mercado amanheceu mais leve: ladrões na noite.`, "crise");
+  }
+  applyEffects(s, { hope: -2, discontent: 2 });
+}
+function resolveThiefChoice(s: GameState, choiceIdx: number): string | null {
+  const ev = s.thiefEvent;
+  if (!ev) return null;
+  s.thiefEvent = null;
+  s.pendingEvent = null;
+  s.stats.decisions += 1;
+  if (ev.kind === "batedor-vizinho") {
+    const neighbor = s.neighbors.find((n) => n.id === ev.neighborId);
+    const def = NEIGHBORS.find((d) => d.id === ev.neighborId);
+    if (choiceIdx === 0) {
+      if (neighbor) neighbor.relation = clamp(neighbor.relation + 6, -100, 100);
+      s.food = Math.max(0, s.food - 10);
+      revealAround(s, CAPITAL.x + 500, CAPITAL.y - 320, 240);
+      chronicle(s, `Acolheu o batedor de ${def?.name ?? "um vizinho"} com pão e vinho; ele contou o que viu na estrada.`, "corte");
+      return `O batedor comeu, bebeu e falou: relação com ${def?.name ?? "o vizinho"} melhorou e um pedaço do mapa se abriu.`;
+    }
+    if (choiceIdx === 1) {
+      if (neighbor) neighbor.relation = clamp(neighbor.relation - 4, -100, 100);
+      const poi = (WORLD.pois ?? []).find((p) => !(s.poisClaimed ?? []).includes(p.id) && !exploredAt(s, p.x, p.y));
+      if (poi) {
+        revealAround(s, poi.x, poi.y, 240);
+        if (!s.poisDiscovered!.includes(poi.id)) s.poisDiscovered!.push(poi.id);
+      }
+      chronicle(s, `Interrogou e soltou o batedor de ${def?.name ?? "um vizinho"} com um recado.`, "corte");
+      return poi
+        ? `Ele desenhou ${poi.name} no mapa antes de ir embora. Relação esfriou um pouco.`
+        : "Ele foi embora com um recado: a fronteira tem olhos.";
+    }
+    if (neighbor) neighbor.relation = clamp(neighbor.relation - 8, -100, 100);
+    applyEffects(s, { hope: 2 });
+    chronicle(s, `Expulsou o batedor de ${def?.name ?? "um vizinho"} da fronteira.`, "guerra");
+    return `Batedor expulso. ${def?.name ?? "O vizinho"} não gostou; o povo, sim.`;
+  }
+  if (choiceIdx === 0) {
+    applyEffects(s, { hope: 2, discontent: 1 });
+    chronicle(s, `${ev.name} foi preso em praça pública; o ${ev.target} dormiu tranquilo.`, "lei");
+    return `${ev.name} preso. A patrulha ganhou moral e o povo dormiu melhor.`;
+  }
+  if (choiceIdx === 1) {
+    s.gold += ev.amount;
+    applyEffects(s, { hope: 1 });
+    chronicle(s, `${ev.name} pagou multa de ${ev.amount} ouro e varreu a praça por uma estação.`, "lei");
+    return `Multa cobrada: +${ev.amount} ouro e ${ev.name} varrendo a praça. Justiça com vassoura.`;
+  }
+  applyEffects(s, { hope: 3, discontent: -2 });
+  addFriendship(s, 2);
+  chronicle(s, `Soltou ${ev.name} com um aviso e um pão. A misericórdia correu o povoado.`, "corte");
+  return `${ev.name} foi solto com aviso. O povo comentou a misericórdia da coroa por dias.`;
+}
+
+// ------------------------------------------------- ruínas com escolha
+// POI descoberto não se saqueia sozinho: a coroa manda expedição e
+// escolhe cautela (custa mais, rende certo) ou ousadia (barata, rende
+// mais, pode machucar). Retorna string de erro ou null no sucesso —
+// o resultado entra na crônica e nos estoques.
+export function ruinExpedition(
+  s: GameState, poiId: string, choice: "cautela" | "ousadia",
+): string | null {
+  ensurePhase2(s);
+  const poi = (WORLD.pois ?? []).find((p) => p.id === poiId);
+  if (!poi) return "Lugar antigo inválido.";
+  if (choice !== "cautela" && choice !== "ousadia") return "Escolha cautela ou ousadia para a expedição.";
+  if ((s.poisClaimed ?? []).includes(poi.id)) {
+    return `${poi.name} já foi explorado: o que havia lá já virou história do reino.`;
+  }
+  const discovered = exploredAt(s, poi.x, poi.y) || (s.poisDiscovered ?? []).includes(poi.id);
+  if (!discovered) {
+    return `${poi.name} ainda não foi descoberto: explore o mapa ou mande um batedor antes de expedir.`;
+  }
+  const goldCost = choice === "cautela" ? 25 : 10;
+  const foodCost = choice === "cautela" ? 20 : 10;
+  if (s.gold < goldCost || s.food < foodCost) {
+    return `Expedição com ${choice} a ${poi.name} pede ${goldCost} ouro e ${foodCost} de comida.`;
+  }
+  s.gold -= goldCost;
+  s.food -= foodCost;
+  s.poisClaimed.push(poi.id);
+  revealAround(s, poi.x, poi.y, 240);
+  const mult = choice === "cautela" ? 0.85 : 1.6;
+  let mishap = "";
+  let rewardMult = mult;
+  if (choice === "ousadia" && rand(s) < 0.3) {
+    rewardMult = 0.8;
+    if (s.soldiers > 0) {
+      s.soldiers -= 1;
+      syncSoldierRanks(s);
+      mishap = " Uma parede caiu: um guarda ficou ferido e a guarda perdeu um homem.";
+    } else {
+      applyEffects(s, { hope: -3 });
+      mishap = " Uma parede caiu e a turma voltou mancando e de mãos meio vazias.";
+    }
+  }
+  let gain = "";
+  const gold = (base: number) => Math.round(base * rewardMult);
+  switch (poi.kind) {
+    case "ruina":
+      s.gold += gold(85); addGood(s, "gemas", 1);
+      gain = `+${gold(85)} ouro e uma gema entre as pedras`;
+      break;
+    case "mina":
+      s.iron += gold(22); s.stone += gold(60);
+      creditOre(s, "ferro", Math.round(6 * rewardMult));
+      gain = `+${gold(22)} ferro, +${gold(60)} pedra e minério das galerias velhas`;
+      break;
+    case "tumulo":
+      s.gold += gold(130); addGood(s, "gemas", 2);
+      gain = `+${gold(130)} ouro e 2 gemas do enxoval do rei antigo`;
+      break;
+    case "torre":
+      s.gold += gold(45);
+      gain = `+${gold(45)} ouro no cofre do vigia e vista para o vale inteiro`;
+      break;
+    case "circulo":
+      applyEffects(s, { hope: 3 });
+      s.decreePoints = Math.min(3, s.decreePoints + 1);
+      gain = "+3 esperança e +1 ponto de decreto sob as pedras";
+      break;
+    case "bosque":
+      applyEffects(s, { hope: 4 }); addFriendship(s, 2);
+      gain = "+4 esperança: o povo fez festa sob as copas";
+      break;
+    case "fonte":
+      s.water = clamp(s.water + 26, 0, waterCap(s));
+      applyEffects(s, { hope: 2 });
+      gain = "+26 de água pura da fonte";
+      break;
+    case "farol":
+      s.gold += gold(60); addGood(s, "sal", 8);
+      gain = `+${gold(60)} ouro e +8 sal guardados no farol`;
+      break;
+  }
+  // história/tecnologia: inscrições viram pesquisa ou decreto
+  let lore = "";
+  if (poi.kind === "ruina" || poi.kind === "tumulo" || poi.kind === "circulo") {
+    if (s.research) {
+      s.research.progress += choice === "ousadia" ? 6 : 4;
+      lore = " Inscrições antigas adiantaram a pesquisa dos escribas.";
+    } else if (rand(s) < 0.5) {
+      s.decreePoints = Math.min(3, s.decreePoints + 1);
+      lore = " Uma tábua de leis antigas rendeu +1 ponto de decreto.";
+    } else {
+      applyEffects(s, { hope: 2 });
+      lore = " A história do lugar virou conto de fogueira e esperança.";
+    }
+  }
+  chronicle(s, `Expedição com ${choice} a ${poi.name}: ${gain}.${lore}${mishap}`, "reino");
+  return null;
+}
+
+// ------------------------------------------------- caverna por dentro
+const CAVE_COOLDOWN: Record<number, number> = { 1: 6, 2: 10, 3: 14 };
+const CAVE_RISK: Record<number, number> = { 1: 0.04, 2: 0.1, 3: 0.18 };
+export function caveInterior(s: GameState, caveId: string): {
+  caveId: string; name: string; found: boolean;
+  depth: number; lastDay: number; extracted: number;
+  cooldownDaysLeft: number;
+  veins: { ore: OreId; label: string; qty: number }[];
+  riskByDepth: Record<number, number>;
+} {
+  ensurePhase2(s);
+  const cave = caves().find((c) => c.id === caveId);
+  const entry = s.caveState[caveId] ?? { depth: 0, lastDay: -999, extracted: 0 };
+  const veins = resourceNodes()
+    .filter((n) => n.caveId === caveId && n.ore)
+    .map((n) => ({
+      ore: n.ore!,
+      label: RESOURCE_NODE_LABELS[n.kind].name,
+      qty: Math.round(nodeState(s, n).amount),
+    }));
+  const cooldown = entry.depth > 0 ? (CAVE_COOLDOWN[entry.depth] ?? 6) : 0;
+  return {
+    caveId,
+    name: cave?.name ?? "Caverna desconhecida",
+    found: (s.cavesFound ?? []).includes(caveId),
+    depth: entry.depth,
+    lastDay: entry.lastDay,
+    extracted: entry.extracted,
+    cooldownDaysLeft: Math.max(0, entry.lastDay + cooldown - s.totalDays),
+    veins,
+    riskByDepth: { ...CAVE_RISK },
+  };
+}
+export function caveExpedition(s: GameState, caveId: string, depth: 1 | 2 | 3): string {
+  ensurePhase2(s);
+  const cave = caves().find((c) => c.id === caveId);
+  if (!cave) return "Caverna inválida.";
+  if (!(s.cavesFound ?? []).includes(caveId)) {
+    return `${cave.name} ainda não foi descoberta: explore o mapa ou mande um batedor achar a entrada.`;
+  }
+  if (![1, 2, 3].includes(depth)) return "Profundidade da caverna é 1, 2 ou 3.";
+  const minersNeeded = depth === 1 ? 2 : depth === 2 ? 4 : 6;
+  if (s.jobs.mineiros < minersNeeded) {
+    return `Descer à profundidade ${depth} de ${cave.name} pede ${minersNeeded} mineiros designados (você tem ${s.jobs.mineiros}).`;
+  }
+  if (depth >= 2 && (s.tier ?? 0) < 3) {
+    return `Profundidade ${depth} é trabalho de Cidade: diamante só sai com estrutura, corda e escoramento. Na profundidade 1 já saem gemas menores.`;
+  }
+  const entry = s.caveState[caveId] ?? { depth: 0, lastDay: -999, extracted: 0 };
+  const cooldownLeft = entry.depth > 0
+    ? Math.max(0, entry.lastDay + (CAVE_COOLDOWN[entry.depth] ?? 6) - s.totalDays) : 0;
+  if (cooldownLeft > 0) {
+    return `${cave.name} precisa descansar: escoramentos e poeira assentam em ${cooldownLeft} dia(s). Volte depois.`;
+  }
+  const pick = s.equipment?.picareta;
+  const toolFactor = 0.7 + (pick?.tier ?? 0) * 0.22
+    + equipmentCoverage(s, "picareta", Math.max(1, s.jobs.mineiros)) * 0.3;
+  const minerFactor = 0.6 + Math.min(10, s.jobs.mineiros) / 12;
+  const msgs: string[] = [];
+  let extractedNow = 0;
+  const gains: string[] = [];
+  // diamante: só Cidade em diante (minTier do minério), mais fundo = mais
+  if ((s.tier ?? 0) >= 3) {
+    const potential = [0, 0.3, 0.6, 1.0][depth]! * minerFactor * toolFactor;
+    const diamonds = Math.floor(potential * (0.7 + rand(s) * 0.8));
+    if (diamonds > 0) {
+      creditOre(s, "diamante", diamonds, msgs);
+      extractedNow += diamonds;
+      gains.push(`${diamonds} diamante(s)`);
+    }
+  }
+  const gemPool: OreId[] = depth === 1
+    ? ["ametista", "topazio"]
+    : depth === 2 ? ["ametista", "rubi", "esmeralda"] : ["rubi", "esmeralda"];
+  const gemCount = Math.max(1, Math.round(depth * minerFactor * toolFactor * (0.6 + rand(s) * 0.8)));
+  for (let i = 0; i < gemCount; i++) {
+    const ore = gemPool[Math.floor(rand(s) * gemPool.length)]!;
+    creditOre(s, ore, 1, msgs);
+    extractedNow += 1;
+  }
+  gains.push(`${gemCount} gema(s) de ${gemPool.map((o) => oreDef(o).name.toLowerCase()).join("/")}`);
+  // desabamento: risco cresce com a profundidade, picareta boa e
+  // hospital seguram o estrago (ferimento/perda limitada, nunca wipe)
+  const risk = (CAVE_RISK[depth] ?? 0.1)
+    * clamp(1.15 - (pick?.tier ?? 0) * 0.18, 0.55, 1.15);
+  let accident = "";
+  if (rand(s) < risk) {
+    if (s.jobs.mineiros > 1) s.jobs.mineiros -= 1;
+    applyEffects(s, { hope: buildingCount(s, "hospital") > 0 ? -1 : -3 });
+    accident = buildingCount(s, "hospital") > 0
+      ? " Um desabamento feriu um mineiro, tratado no hospital; a equipe perdeu um homem por ora."
+      : " Um desabamento feriu um mineiro e a equipe perdeu um homem por ora. Picareta melhor e hospital reduzem o estrago.";
+    chronicle(s, `Desabamento na profundidade ${depth} de ${cave.name}: um mineiro ferido, mas a turma saiu.`, "crise");
+  }
+  s.caveState[caveId] = {
+    depth: Math.max(entry.depth, depth),
+    lastDay: s.totalDays,
+    extracted: entry.extracted + extractedNow,
+  };
+  s.stats.oresMined = (s.stats.oresMined ?? 0) + extractedNow;
+  chronicle(s, `Expedição à profundidade ${depth} de ${cave.name} voltou com ${gains.join(" e ")}.${accident}`, "reino");
+  return `🕳️ ${cave.name}, profundidade ${depth}: ${gains.join(", ")} para o estoque de minérios.${msgs.length ? ` ${msgs.join(" ")}` : ""}${accident} A caverna descansa ${CAVE_COOLDOWN[depth]} dias.`;
+}
+
+// ------------------------------------------------- resumo da estação
+export function dismissSeasonSummary(s: GameState): string {
+  ensurePhase2(s);
+  if (!s.seasonSummary) return "";
+  s.seasonSummary = null;
+  return "Resumo da estação guardado na crônica.";
+}
+function buildSeasonSummary(
+  s: GameState, endedSeason: number, endedYear: number,
+  stats: SeasonStats = s.seasonStats,
+  counters: SeasonCounters = s.seasonCounters ?? emptySeasonCounters(),
+): SeasonSummary {
+  const st = stats;
+  const forecast = weatherForecast(s, 3);
+  const river = riverState(s);
+  return {
+    season: SEASONS[endedSeason] ?? "Primavera",
+    seasonIndex: endedSeason,
+    year: endedYear,
+    born: counters.births + counters.arrivals,
+    died: counters.deaths + counters.departures,
+    harvested: Math.round(counters.harvestedFood),
+    harvests: st.harvests,
+    goldDelta: Math.round(st.goldIn - st.goldOut),
+    goldIn: Math.round(st.goldIn),
+    goldOut: Math.round(st.goldOut),
+    foodIn: Math.round(st.foodIn),
+    foodOut: Math.round(st.foodOut),
+    pop: s.pop,
+    eraName: tierName(s),
+    nextGoal: progressionState(s).shortGoal,
+    forecastLabel: `${forecast.map((f) => `${f.icon} ${f.label}`).join(" → ")} · ${river.label}`,
+  };
+}
+
+// ------------------------------------------------- rio no tick
+function tickRiver(s: GameState, msgs: string[]): void {
+  const river = riverState(s);
+  if (river.level > 1.05) {
+    // margem fértil: campo baixo bebe e engorda o solo
+    for (const f of s.fields) {
+      const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+      if (f.terrain === "delta" || distToRiver(cx, cy) < 130) {
+        f.moisture = clamp((f.moisture ?? 0.55) + 0.03, 0.02, 1);
+        f.soil = clamp(f.soil + 0.0018, 0.15, 1);
+      }
+    }
+  }
+  if (!river.flood) return;
+  // cheia: campo baixo inundado perde um pouco de saúde (com piso),
+  // mas o lodo deixa solo fértil e úmido para depois — dano limitado,
+  // obra nenhuma cai por causa do rio
+  const flooded = s.fields.filter((f) => {
+    const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    return (f.terrain === "delta" || distToRiver(cx, cy) < 110)
+      && (f.stage === "crescendo" || f.stage === "pronto" || f.stage === "plantando");
+  });
+  for (const f of flooded) {
+    f.health = clamp(f.health - 0.012, 0.35, 1);
+    f.moisture = clamp((f.moisture ?? 0.55) + 0.08, 0.02, 1);
+    f.soil = clamp(f.soil + 0.003, 0.15, 1);
+  }
+  if (flooded.length > 0 && s.totalDays - (s.lastFloodWarnDay ?? -99) >= 7) {
+    s.lastFloodWarnDay = s.totalDays;
+    msgs.push(`🌊 Cheia do rio (nível ${river.level.toFixed(2)}): ${flooded.length} campo(s) baixo(s) inundado(s) — a cultura sofre um pouco, mas o lodo deixa o solo fértil e úmido para a próxima semeadura.`);
+    chronicle(s, "O rio cheio invadiu os campos baixos e deixou lodo fértil na margem.", "crise");
+  }
+}
+function tickPhase2Daily(s: GameState, msgs: string[]): void {
+  ensurePhase2(s);
+  tickRiver(s, msgs);
+  tickPeople(s, msgs);
+  tickSoldiers(s, msgs);
+  tickScouts(s, msgs);
+  tickThieves(s, msgs);
 }
 
 // ------------------------------------------------------------------ tick dia
 export function tickDay(s: GameState): string[] {
   const msgs: string[] = [];
   if (s.gameOver && !s.continueSandbox) return msgs;
+  ensurePhase2(s);
   s.totalDays += 1;
   s.day += 1;
   if (typeof s.weatherDaysLeft !== "number") s.weatherDaysLeft = 0;
@@ -2824,16 +4193,23 @@ export function tickDay(s: GameState): string[] {
   // trilha sem uso some devagar; trilha pisada vira caminho de verdade
   for (const t of s.trails) t.wear = Math.max(0, t.wear - 0.012);
   s.trails = s.trails.filter((t) => t.wear > 0.04);
-  // natureza se recupera devagar, na estação certa
-  s.rockStock = clamp((s.rockStock ?? 0.9) + 0.004, 0.08, 1);
+  // natureza se recupera devagar, na estação certa: rocha/veio é o
+  // ritmo geológico curto do jogo (o estoque de cada ponto é nodeStock),
+  // arbusto rebrota na primavera/outono e peixe volta com a estação.
+  s.rockStock = clamp((s.rockStock ?? 0.9) + 0.01, 0.08, 1);
   s.bushStock = clamp((s.bushStock ?? 0.9)
-    + (s.season === 0 ? 0.02 : s.season === 1 ? 0.008 : s.season === 2 ? 0.012 : -0.006), 0.1, 1);
+    + (s.season === 0 ? 0.03 : s.season === 1 ? 0.012 : s.season === 2 ? 0.018 : -0.004), 0.08, 1);
+  if (typeof s.fishStock !== "number" || !Number.isFinite(s.fishStock)) s.fishStock = 0.9;
+  s.fishStock = clamp(s.fishStock
+    + (s.season === 0 ? 0.016 : s.season === 1 ? 0.011 : s.season === 2 ? 0.013 : 0.005), 0.08, 1);
   // vida no vale: vara descansada, coleta renovada, cartas no quadro
   s.fishCastsToday = 0;
   if (!Array.isArray(s.forage)) s.forage = [];
   if (!Array.isArray(s.requests)) s.requests = [];
   if (typeof s.friendship !== "number") s.friendship = 24;
-  spawnForage(s);
+  spawnForage(s, forageTarget(),
+    (s.bushStock ?? 0.9) > 0.5 ? 2 : (s.bushStock ?? 0.9) > 0.25 ? 1
+      : s.totalDays % 3 === 0 ? 1 : 0); // coleta rebrota aos poucos, não repõe tudo num dia
   msgs.push(...claimExploredPois(s));
   msgs.push(...discoverCaves(s));
   {
@@ -2844,13 +4220,13 @@ export function tickDay(s: GameState): string[] {
       for (const r of expired) msgs.push(`Pedido vencido: ${r.from.split(",")[0]} desistiu de esperar (${requestNeedLabel(r)}).`);
     }
     // carta nova a cada poucos dias: o sino avisa, sem pipocar na tela
-    if (s.requests.length < 3 && rand(s) < (buildingCount(s, "caixa-entregas") > 0 ? 0.34 : 0.22)) {
+    if (s.requests.length < 3 && rand(s) < (buildingCount(s, "caixa-entregas") > 0 ? 0.14 : 0.09)) {
       const req = generateRequest(s);
       if (req) msgs.push(`Carta no sino: ${req.from} pede ${requestNeedLabel(req)} e paga ${req.rewardGold} ouro.`);
     }
     // colmeias e composteiras trabalham quietinhas
     const hives = buildingCount(s, "colmeia");
-    if (hives > 0) addGood(s, "mel", hives * (s.season === 3 ? 0.08 : 0.34));
+    if (hives > 0) addGood(s, "mel", hives * (s.season === 3 ? 0.05 : 0.2));
     const compost = buildingCount(s, "composteira");
     if (compost > 0) s.estrume = Math.min(400, s.estrume + compost * 0.9);
     // galpão da fazenda: perto de curral o esterco vira adubo organizado;
@@ -2861,7 +4237,7 @@ export function tickDay(s: GameState): string[] {
         b.type === "curral" && b.built >= 1
         && Math.hypot(b.x - sh.x, b.y - sh.y) <= 340)).length;
       if (nearCorral > 0) s.estrume = Math.min(400, s.estrume + nearCorral * 0.6);
-      if (s.season === 2) s.seeds += sheds.length * 0.25;
+      if (s.season === 2) s.seeds += sheds.length * 0.12;
     }
     // amizade esfria devagar se ninguém cuida do povo
     if (s.totalDays % 12 === 0) addFriendship(s, -0.5);
@@ -2883,7 +4259,8 @@ export function tickDay(s: GameState): string[] {
   // --- campos: plantar, crescer, colher
   const planting = s.fields.filter((f) => f.stage === "plantando");
   const harvesting = s.fields.filter((f) => f.stage === "colhendo" || f.stage === "pronto");
-  const plantSpeed = toolSpeedMult(s, "foice", farmers) * (hasTech(s, "arados") ? 1.4 : 1) * (hasLaw(s, "jornada") ? 1.2 : 1) *
+  const plantSpeed = toolSpeedMult(s, "foice", farmers) * peopleSkillMult(s, "agricultores")
+    * (hasTech(s, "arados") ? 1.4 : 1) * (hasLaw(s, "jornada") ? 1.2 : 1) *
     (1 + Math.min(0.35, Math.floor(s.herds.vacas ?? 0) * 0.02)); // bois no arado
   for (const f of s.fields) {
     const crop = cropById(f.cropId);
@@ -2892,6 +4269,7 @@ export function tickDay(s: GameState): string[] {
     {
       if (typeof f.moisture !== "number") f.moisture = 0.55;
       let delta = s.weather === "chuva" ? 0.17
+        : s.weather === "nevasca" ? 0.012
         : s.weather === "neblina" ? 0.05
         : s.weather === "calor" ? -0.075
         : s.weather === "tempestade-areia" ? -0.06
@@ -2929,7 +4307,10 @@ export function tickDay(s: GameState): string[] {
     } else if (f.stage === "crescendo" && crop) {
       const hasCanals = buildingCount(s, "canais") > 0;
       const watered = f.irrigated || hasCanals || s.weather === "chuva";
-      let rate = seasonGrowth * (0.55 + f.soil * 0.6) * (1 + f.level * 0.12);
+      if (typeof f.fatigue !== "number") f.fatigue = 0;
+      if (typeof f.pest !== "number") f.pest = 0;
+      let rate = seasonGrowth * (0.55 + f.soil * 0.6) * (1 + f.level * 0.12)
+        * (1 - f.fatigue * 0.25); // solo cansado cresce devagar, não morre
       if (crop.terrain.includes(f.terrain)) rate *= 1.18; // solo certo: cresce um pouco mais rápido (o rendimento é que ganha +30%)
       if (f.terrain === "deserto" && crop.waterNeed > 0.6 && !watered) rate *= 0.55;
       if (watered) rate *= 1.14;
@@ -2945,19 +4326,25 @@ export function tickDay(s: GameState): string[] {
         f.health = clamp(f.health + 0.004, 0, 1);
       }
       if (s.season === 1 && crop.waterNeed > 0.6 && !watered) {
-        rate *= 0.45;
+        rate *= 0.6;
         const dmg = (hasTech(s, "sementes") ? 0.5 : 1) * (buildingCount(s, "estufa") > 0 ? 0.6 : 1);
-        f.health = clamp(f.health - 0.012 * dmg * (1 + s.crisis / 120), 0.25, 1);
+        f.health = clamp(f.health - 0.008 * dmg * (1 + s.crisis / 120), 0.25, 1);
       }
-      if (s.weather === "calor" && !watered) f.health = clamp(f.health - 0.006, 0.25, 1);
+      if (s.weather === "calor" && !watered) f.health = clamp(f.health - 0.004, 0.25, 1);
       if (s.weather === "chuva") { f.health = clamp(f.health + 0.012, 0, 1); rate *= 1.14; }
       if (s.weather === "neblina" && (f.terrain === "pantano" || f.terrain === "delta" || f.terrain === "floresta")) {
         f.health = clamp(f.health + 0.008, 0, 1); rate *= 1.14;
       }
       if (s.weather === "tempestade-areia" && f.terrain === "deserto") {
-        f.health = clamp(f.health - 0.014, 0.25, 1); rate *= 0.7;
+        f.health = clamp(f.health - 0.01, 0.25, 1); rate *= 0.7;
       }
       if (s.weather === "geada" && buildingCount(s, "estufa") === 0) rate *= 0.72;
+      if (s.weather === "nevasca" && buildingCount(s, "estufa") === 0) rate *= 0.5;
+      // seca prolongada: depois de 10 dias sem chuva o crescimento
+      // definha até -25% (chuva guardada/irrigação aliviam pelo moisture)
+      if ((s.dryDays ?? 0) >= 10 && !watered) {
+        rate *= 1 - Math.min(0.25, ((s.dryDays ?? 0) - 10) * 0.012);
+      }
       // cuidar também pede gente: área crescendo sem agricultores definha
       const growingArea = s.fields.filter((x) => x.stage === "crescendo")
         .reduce((a, x) => a + fieldArea(x), 0);
@@ -2972,6 +4359,19 @@ export function tickDay(s: GameState): string[] {
         if (bees) { f.health = clamp(f.health + 0.003, 0, 1); rate *= 1.05; }
         // galpão da fazenda por perto: ferramenta à mão, muda cuidada
         if (farmShedCovers(s, fx, fy)) { rate *= 1.08; f.health = clamp(f.health + 0.003, 0, 1); }
+        // pragas: monocultura/solo cansado, calor e umidade chamam;
+        // espantalho, abelhas e rotação espantam. Dano é lento e com
+        // piso de saúde — aviso vem antes de virar desastre.
+        const pestBefore = f.pest ?? 0;
+        f.pest = clamp(pestBefore
+          + (f.fatigue ?? 0) * 0.004
+          + (s.season === 1 || s.season === 2 ? 0.002 : 0)
+          + ((f.moisture ?? 0.55) > 0.82 ? 0.002 : 0)
+          - (scare ? 0.003 : 0) - (bees ? 0.002 : 0) - 0.0018, 0, 0.6);
+        if (f.pest > 0.25) f.health = clamp(f.health - (f.pest - 0.25) * 0.01, 0.25, 1);
+        if (pestBefore < 0.35 && f.pest >= 0.35) {
+          msgs.push(`Pragas em ${f.name}: folhas comidas e bicho no talo. Espantalho/colmeia por perto, rotação de cultura e pousio depois da colheita resolvem sem veneno.`);
+        }
       }
       f.growth = clamp(f.growth + rate / crop.growDays, 0, 1);
       if (f.growth >= 1) {
@@ -2990,11 +4390,16 @@ export function tickDay(s: GameState): string[] {
       f.progress += Math.min(0.34, (crew * plantSpeed * 1.18 * shedMult) / Math.max(1, fieldArea(f) * 5));
       if (f.progress >= 1) harvestField(s, f, msgs);
     } else if (f.stage === "pousio") {
+      // pousio de uma estação: solo +0,12 e fadiga -0,36 (legível no painel)
       f.soil = clamp(f.soil + 0.004 * (hasTech(s, "rodizio") ? 1.8 : 1), 0, 1);
+      f.fatigue = clamp((f.fatigue ?? 0) - 0.012 * (hasTech(s, "rodizio") ? 1.5 : 1), 0, 1);
+      f.pest = clamp((f.pest ?? 0) - 0.01, 0, 0.6);
       f.progress += 1 / SEASON_DAYS;
       if (f.progress >= 1) { f.stage = "vazio"; f.progress = 0; }
     } else if (f.stage === "vazio") {
       f.soil = clamp(f.soil + 0.0015, 0, 1);
+      f.fatigue = clamp((f.fatigue ?? 0) - 0.004, 0, 1);
+      f.pest = clamp((f.pest ?? 0) - 0.006, 0, 0.6);
     }
   }
 
@@ -3033,32 +4438,35 @@ export function tickDay(s: GameState): string[] {
   const forestHealth = clamp((s.forest ?? 80) / 100, 0.12, 1);
   const mode = s.forestMode ?? "sustentavel";
   const modeMult = mode === "preservar" ? 0 : mode === "livre" ? 1.16 : 0.93;
-  const woodRaw = s.jobs.lenhadores * 0.78 * prodMult * modeMult * (0.35 + forestHealth * 0.65)
+  const woodRaw = s.jobs.lenhadores * 0.92 * prodMult * peopleSkillMult(s, "lenhadores") * modeMult * (0.35 + forestHealth * 0.65)
     * toolSpeedMult(s, "machado", s.jobs.lenhadores)
     * (hasZone(s, "floresta") ? 1.18 : 1)
     * (1 - preserved * 0.7)
     * (1 + Math.min(0.54, suppliedCount(s, "serraria") * 0.18) + Math.min(0.36, suppliedCount(s, "lenhadora") * 0.12));
-  const woodIn = demand.madeira.active ? Math.min(woodRaw, demand.madeira.need + 1.5) : 0;
+  const woodWanted = demand.madeira.active ? Math.min(woodRaw, demand.madeira.need) : 0;
   const woodBefore = s.wood;
+  // a madeira sai da mata densa do mapa (nodeStock): mata esgotada vira
+  // clareira temporária e regenera em ~60 dias; sem mata ao alcance,
+  // garimpo de galhos rende 35% (ver extractFromNodes)
+  const woodIn = woodWanted > 0 ? extractFromNodes(s, ["mata"], woodWanted, "floresta") : 0;
   s.wood += woodIn;
-  if (woodIn > 0) {
-    wearEquipment(s, "machado", s.jobs.lenhadores, msgs);
-    // mata densa esgota aos poucos e regenera; marcada cai primeiro
-    if (rand(s) < Math.min(0.5, woodIn / 26)) depleteNode(s, ["mata"], "floresta");
-  }
+  if (woodIn > 0) wearEquipment(s, "machado", s.jobs.lenhadores, msgs);
   // galhos caídos viram lenha — também só até a meta (preservar junta mais)
   const branchRate = mode === "preservar" ? 0.34 : mode === "sustentavel" ? 0.2 : 0.1;
   const firewoodBefore = s.firewood ?? 0;
   const branchIn = demand.lenha.active
-    ? Math.min(s.jobs.lenhadores * branchRate * (0.5 + forestHealth * 0.5), demand.lenha.need + 1)
+    ? Math.min(s.jobs.lenhadores * branchRate * (0.5 + forestHealth * 0.5), demand.lenha.need)
     : 0;
   s.firewood = clamp(firewoodBefore + branchIn, 0, firewoodCap(s));
   const cutting = woodIn > 0.01;
+  // saúde da floresta responde ao corte real: sustentável repõe quase
+  // tudo (replantio), livre cobra ~2,5x mais por madeira tirada
+  const regrow = (s.season === 0 ? 0.32 : s.season === 3 ? 0.08 : 0.2) + preserved * 0.12;
   const forestDelta = mode === "preservar" || !cutting
-    ? 0.3 * (s.season === 0 ? 1.6 : 1) + s.jobs.lenhadores * 0.012 + preserved * 0.12
+    ? regrow + s.jobs.lenhadores * 0.012
     : mode === "livre"
-      ? -s.jobs.lenhadores * 0.04 + 0.1 * (s.season === 0 ? 1.6 : 1)
-      : -s.jobs.lenhadores * 0.011 + 0.2 * (s.season === 0 ? 1.6 : 1);
+      ? regrow * 0.5 - woodIn * 0.03
+      : regrow - woodIn * 0.012;
   s.forest = clamp((s.forest ?? 80) + forestDelta, 4, 100);
   // mudas crescem em estágios pelas estações; adulta entra na mata plantada
   if (Array.isArray(s.saplings) && s.saplings.length > 0) {
@@ -3074,6 +4482,54 @@ export function tickDay(s: GameState): string[] {
       } else stillYoung.push(sap);
     }
     s.saplings = stillYoung;
+  }
+  // A mata se repõe sozinha, devagar e com teto: na primavera/outono uma
+  // muda natural nasce perto de mata densa/árvore plantada (espaçamento e
+  // teto por chunk de plantSapling valem; longe de obra/campo/estrada).
+  // Preservar com lenhadores planta mais; corte livre quase não brota.
+  {
+    if (!Array.isArray(s.saplings)) s.saplings = [];
+    const sproutChance = (s.forest ?? 80) >= 96 ? 0
+      : s.season === 0 ? (mode === "preservar" ? 0.5 : mode === "sustentavel" ? 0.34 : 0.08)
+      : s.season === 2 ? (mode === "preservar" ? 0.3 : mode === "sustentavel" ? 0.18 : 0.04)
+      : 0;
+    if (sproutChance > 0 && s.saplings.length < SAPLING_CAP && rand(s) < sproutChance) {
+      const mothers = resourceNodes().filter((n) =>
+        n.kind === "mata" && !nodeDepleted(s, n)
+        && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
+      const mother = mothers.length
+        ? mothers[Math.floor(rand(s) * mothers.length)]!
+        : (s.plantedTrees ?? [])[Math.floor(rand(s) * Math.max(1, (s.plantedTrees ?? []).length))];
+      if (mother) {
+        plantSapling(s, mother.x, mother.y,
+          "biome" in mother ? mother.biome === "taiga" || mother.biome === "montanha" : mother.pine,
+          rand(s));
+      }
+    }
+    // toco da seed: carimba quem caiu (o render registra a queda; o
+    // motor guarda o dia) e devolve a árvore depois de 150-210 dias se
+    // o lugar continua livre — obra/campo/estrada/clareira adiam a volta
+    if (!Array.isArray(s.felledTrees)) s.felledTrees = [];
+    if (!s.felledTreeDays || typeof s.felledTreeDays !== "object") s.felledTreeDays = {};
+    for (const key of s.felledTrees) {
+      if (typeof s.felledTreeDays[key] !== "number") s.felledTreeDays[key] = s.totalDays;
+    }
+    if (s.felledTrees.length > 0) {
+      const back: string[] = [];
+      for (const key of s.felledTrees) {
+        if (treeRegrowReadyDay(key, s.felledTreeDays[key] ?? s.totalDays) > s.totalDays) continue;
+        const [tx, ty] = key.split(",").map(Number);
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) { back.push(key); continue; }
+        if (saplingSpotOk(s, tx!, ty!)) back.push(key);
+        else s.felledTreeDays[key] = s.totalDays - TREE_REGROW_DAYS + 30; // tenta de novo em ~30 dias
+      }
+      if (back.length > 0) {
+        const gone = new Set(back);
+        s.felledTrees = s.felledTrees.filter((k) => !gone.has(k));
+        for (const k of back) delete s.felledTreeDays[k];
+        s.forest = clamp((s.forest ?? 80) + back.length * 0.05, 4, 100);
+      }
+    }
   }
   // Mineração: pedra + os 15 minérios conforme os veios reais do mapa.
   // Ferro/cobre/carvão seguem a meta de reserva; os outros 12 vêm como
@@ -3093,7 +4549,7 @@ export function tickDay(s: GameState): string[] {
     * (1 - preserved * 0.7)
     * (0.45 + (s.rockStock ?? 0.9) * 0.55); // veio esgotado rende menos
   const mineTotal = mineWanted
-    ? s.jobs.mineiros * 0.62 * prodMult * mineMult * toolSpeedMult(s, "picareta", s.jobs.mineiros)
+    ? s.jobs.mineiros * 0.7 * prodMult * peopleSkillMult(s, "mineiros") * mineMult * toolSpeedMult(s, "picareta", s.jobs.mineiros)
     : 0;
   const stoneBefore = s.stone;
   ensureOreState(s);
@@ -3101,16 +4557,24 @@ export function tickDay(s: GameState): string[] {
   const carvaoBefore = s.goods.carvao ?? 0;
   if (mineTotal > 0) {
     const oreBoost = hasTech(s, "forjas") ? 1.5 : 1;
-    const addCapped = (need: number, raw: number, apply: (v: number) => void) => {
-      const v = Math.min(raw, Math.max(0, need) + 1);
+    // cada saída sai do estoque do ponto correspondente do mapa
+    // (rocha/veio): veio que zera regenera no prazo dele; sem veio ao
+    // alcance, garimpo a 35% (extractFromNodes)
+    const addCapped = (
+      need: number, raw: number, kinds: ResourceNodeKind[],
+      apply: (v: number) => void,
+    ) => {
+      const wanted = Math.min(raw, Math.max(0, need));
+      if (wanted <= 0) return 0;
+      const v = extractFromNodes(s, kinds, wanted, "mineracao");
       if (v > 0) apply(v);
       return v;
     };
     let mined = 0;
-    mined += addCapped(demand.pedra.need, mineTotal * 0.52, (v) => { s.stone += v; });
-    mined += addCapped(demand.minerioFerro.need, mineTotal * 0.2 * oreBoost, (v) => creditOre(s, "ferro", v));
-    mined += addCapped(demand.minerioCobre.need, mineTotal * 0.11, (v) => creditOre(s, "cobre", v));
-    mined += addCapped(demand.carvao.need, mineTotal * 0.15, (v) => creditOre(s, "carvao", v));
+    mined += addCapped(demand.pedra.need, mineTotal * 0.55, ["rocha"], (v) => { s.stone += v; });
+    mined += addCapped(demand.minerioFerro.need, mineTotal * 0.2 * oreBoost, ["veio-ferro"], (v) => creditOre(s, "ferro", v));
+    mined += addCapped(demand.minerioCobre.need, mineTotal * 0.12, ["veio-cobre"], (v) => creditOre(s, "cobre", v));
+    mined += addCapped(demand.carvao.need, mineTotal * 0.15, ["veio-carvao"], (v) => creditOre(s, "carvao", v));
     // veio acompanhante: um dos outros minérios dos pontos reais ao
     // alcance, ponderado por raridade (marcado pelo jogador vem primeiro
     // e rende em dobro). Sem veio extraível, sem minério inventado.
@@ -3134,13 +4598,11 @@ export function tickDay(s: GameState): string[] {
         const rate = rarity === "comum" ? 0.07 : rarity === "incomum" ? 0.045
           : rarity === "raro" ? 0.025 : 0.012;
         const marked = (s.markedNodes ?? []).includes(chosen.id);
-        const amount = mineTotal * rate * (marked ? 2 : 1);
-        if (amount > 0) {
+        const wanted = mineTotal * rate * (marked ? 2 : 1);
+        if (wanted > 0) {
+          const amount = extractFromNodes(s, [chosen.kind], wanted, "mineracao", chosen);
           creditOre(s, chosen.ore!, amount, msgs);
           mined += amount;
-          if (rand(s) < Math.min(0.3, amount * 1.2)) {
-            depleteNode(s, [chosen.kind], "mineracao");
-          }
         }
       }
     }
@@ -3148,27 +4610,32 @@ export function tickDay(s: GameState): string[] {
     // com pedreira/zona — só depois que a etapa libera ouro (Aldeia)
     if ((s.tier ?? 0) >= 1
       && rand(s) < 0.012 + suppliedCount(s, "pedreira") * 0.008 + (hasZone(s, "mineracao") ? 0.01 : 0)) {
-      if (rand(s) < 0.62) { creditOre(s, "ouro", 1); msgs.push("Veio de ouro! Os mineiros trouxeram minério de ouro para a forja."); }
-      else { addGood(s, "gemas", 1); msgs.push("Gemas na rocha! Uma pedra de cor profunda foi para o armazém."); }
-      depleteNode(s, ["veio-ouro", "veio-ametista", "veio-topazio"], "mineracao");
+      if (rand(s) < 0.62) {
+        extractFromNodes(s, ["veio-ouro"], 1, "mineracao");
+        creditOre(s, "ouro", 1);
+        msgs.push("Veio de ouro! Os mineiros trouxeram minério de ouro para a forja.");
+      } else {
+        extractFromNodes(s, ["veio-ametista", "veio-topazio"], 1, "mineracao");
+        addGood(s, "gemas", 1);
+        msgs.push("Gemas na rocha! Uma pedra de cor profunda foi para o armazém.");
+      }
     }
     if (mined > 0) {
       wearEquipment(s, "picareta", s.jobs.mineiros, msgs);
       s.stats.oresMined = (s.stats.oresMined ?? 0) + mined;
-      if (rand(s) < Math.min(0.5, mined / 22)) {
-        depleteNode(s, ["rocha", "veio-ferro", "veio-cobre", "veio-carvao"], "mineracao");
-      }
     }
   }
-  s.rockStock = clamp((s.rockStock ?? 0.9) - (mineTotal > 0 ? s.jobs.mineiros * 0.0016 : 0), 0.08, 1);
+  s.rockStock = clamp((s.rockStock ?? 0.9) - (mineTotal > 0 ? s.jobs.mineiros * 0.0012 : 0), 0.08, 1);
   // coleta rebrotando e pontos regenerando: registro limpo todo dia
-  if (s.depletedNodes) {
-    for (const k of Object.keys(s.depletedNodes)) {
-      if ((s.depletedNodes[k] ?? 0) <= s.totalDays) delete s.depletedNodes[k];
+  ensureNodeState(s);
+  for (const k of Object.keys(s.depletedNodes)) {
+    if ((s.depletedNodes[k] ?? 0) <= s.totalDays) {
+      delete s.depletedNodes[k]; // regenerou: volta cheio (sem nodeStock)
+      delete s.nodeStock![k];
     }
   }
   if (hasZone(s, "coleta")) {
-    s.bushStock = clamp((s.bushStock ?? 0.9) + 0.012, 0.1, 1);
+    s.bushStock = clamp((s.bushStock ?? 0.9) + 0.012, 0.08, 1);
   }
   // forja trabalha a fila com os ferreiros designados
   tickForge(s, msgs);
@@ -3189,30 +4656,32 @@ export function tickDay(s: GameState): string[] {
   const surplus = clamp((s.food - s.pop * 1.4) / Math.max(60, s.pop * 2), 0, 1) * 0.7 +
     clamp(goodsTotal(s) / 160, 0, 1) * 0.5;
   let goldIn = buildingCount(s, "mercado") > 0
-    ? s.jobs.comerciantes * 0.34 * clamp(surplus, 0.06, 1.15)
+    ? s.jobs.comerciantes * 0.19 * clamp(surplus, 0.06, 1.15)
       * (suppliedCount(s, "mercado") > 0 ? 1 : 0.45) // mercado sem rede: freguês não chega
     : 0;
-  if (buildingCount(s, "porto") > 0) goldIn *= 1.7;
-  if (buildingCount(s, "farol") > 0) goldIn *= 1.4;
-  if (buildingCount(s, "tecelagem") > 0) goldIn *= 1.45;
+  if (buildingCount(s, "porto") > 0) goldIn *= 1.45;
+  if (buildingCount(s, "farol") > 0) goldIn *= 1.3;
+  if (buildingCount(s, "tecelagem") > 0) goldIn *= 1.3;
   if (hasLaw(s, "feiras")) goldIn *= 1.3;
   if (hasLaw(s, "imposto-vinho")) goldIn += 0.9;
   goldIn *= 1 + s.neighbors.filter((n) => n.trade).length * 0.25;
   if (buildingCount(s, "mercado") > 0) {
-    goldIn += Math.min(5, drawingLength(s, "estrada") / 260); // estradas movem mercadoria
-    goldIn += Math.min(3, bridgeCount(s) * 0.7); // ponte liga as duas margens ao mercado
+    goldIn += Math.min(2, drawingLength(s, "estrada") / 340); // estradas movem mercadoria
+    goldIn += Math.min(2, bridgeCount(s) * 0.5); // ponte liga as duas margens ao mercado
   }
   goldIn += buildingCount(s, "taverna") * 0.55;
   if (s.weather === "vento") goldIn *= 1.18;
   if (s.weather === "neblina") goldIn *= 0.82;
   if (s.weather === "tempestade-areia") goldIn *= 0.78;
+  if (s.weather === "nevasca") goldIn *= 0.65; // estrada fechada de neve
   s.gold += goldIn;
   s.seasonStats.goldIn += goldIn;
 
   // pesquisa
   if (s.research) {
     const def = techById(s.research.id);
-    const speed = s.jobs.escribas * 0.09 * (buildingCount(s, "biblioteca") > 0 ? 1.7 : 1); // tecnologia leva uma estação, não uma semana
+    const speed = s.jobs.escribas * 0.13 * (buildingCount(s, "biblioteca") > 0 ? 1.7 : 1)
+      * (buildingCount(s, "escola") > 0 ? 1.1 : 1); // ~1 estação por tecnologia com 4 escribas
     s.research.progress += speed;
     if (def && s.research.progress >= def.days) {
       s.techs.push(def.id);
@@ -3316,6 +4785,11 @@ export function tickDay(s: GameState): string[] {
     if (s.weather === "chuva") fish *= 1.15;
     if (s.weather === "vento") fish *= 1.12;
     if (s.weather === "neblina") fish *= 0.88;
+    fish *= clamp(0.62 + riverState(s).flow * 0.42, 0.68, 1.28); // rio cheio, rede cheia
+    // rio/lago/mar têm estoque: rede demais esvazia e rende menos até a
+    // estação repor (equilíbrio ~4 pescadores sem porto, mais com porto)
+    fish *= 0.45 + 0.55 * (s.fishStock ?? 0.9);
+    s.fishStock = clamp((s.fishStock ?? 0.9) - fish * 0.012, 0.08, 1);
     s.food = clamp(s.food + fish, 0, foodCap(s));
     s.seasonStats.foodIn += fish;
   }
@@ -3323,13 +4797,13 @@ export function tickDay(s: GameState): string[] {
   // --- aldeias das regiões colonizadas
   for (const regionId of s.villages) {
     switch (regionId) {
-      case "floresta": s.wood += 3.2; addGood(s, "mel", 0.3); addGood(s, "peles", 0.12); if (rand(s) < 0.05) s.food = clamp(s.food + 6, 0, foodCap(s)); break;
-      case "lago": s.food = clamp(s.food + 2.6, 0, foodCap(s)); s.seasonStats.foodIn += 2.6; addGood(s, "sal", 0.18); break;
-      case "pantano": s.food = clamp(s.food + 1.8, 0, foodCap(s)); s.gold += 0.7; addGood(s, "remedios", 0.35); break;
-      case "montanha": s.stone += 1.6; creditOre(s, "ferro", 1.1); creditOre(s, "cobre", 0.4); creditOre(s, "carvao", 0.45); addGood(s, "gemas", 0.05); break;
-      case "planicie": s.food = clamp(s.food + 1.4, 0, foodCap(s)); addGood(s, "couro", 0.22); break;
-      case "oasis": s.gold += 2.2; s.seasonStats.goldIn += 2.2; addGood(s, "sal", 0.6); addGood(s, "perfumes", 0.08); break;
-      case "costa": s.food = clamp(s.food + 2, 0, foodCap(s)); s.seasonStats.foodIn += 2; addGood(s, "sal", 0.35); addGood(s, "ceramica", 0.12); break;
+      case "floresta": s.wood += 3.2; addGood(s, "mel", 0.15); addGood(s, "peles", 0.07); if (rand(s) < 0.05) s.food = clamp(s.food + 6, 0, foodCap(s)); break;
+      case "lago": s.food = clamp(s.food + 2.6, 0, foodCap(s)); s.seasonStats.foodIn += 2.6; addGood(s, "sal", 0.1); break;
+      case "pantano": s.food = clamp(s.food + 1.8, 0, foodCap(s)); s.gold += 0.7; addGood(s, "remedios", 0.2); break;
+      case "montanha": s.stone += 1.6; creditOre(s, "ferro", 1.1); creditOre(s, "cobre", 0.4); creditOre(s, "carvao", 0.45); addGood(s, "gemas", 0.03); break;
+      case "planicie": s.food = clamp(s.food + 1.4, 0, foodCap(s)); addGood(s, "couro", 0.12); break;
+      case "oasis": s.gold += 2.2; s.seasonStats.goldIn += 2.2; addGood(s, "sal", 0.35); addGood(s, "perfumes", 0.05); break;
+      case "costa": s.food = clamp(s.food + 2, 0, foodCap(s)); s.seasonStats.foodIn += 2; addGood(s, "sal", 0.2); addGood(s, "ceramica", 0.07); break;
     }
   }
   // --- armazém: produção diária das mercadorias (20 recursos)
@@ -3337,17 +4811,17 @@ export function tickDay(s: GameState): string[] {
     const sheep = s.herds.ovelhas ?? 0, cows = s.herds.vacas ?? 0, goats = s.herds.cabras ?? 0;
     addGood(s, "la", sheep * 0.014);
     addGood(s, "couro", cows * 0.005 + goats * 0.002);
-    if (buildingCount(s, "queijaria") > 0 && cows + goats > 2) addGood(s, "queijo", 0.4);
+    if (buildingCount(s, "queijaria") > 0 && cows + goats > 2) addGood(s, "queijo", 0.22);
     if (buildingCount(s, "tecelagem") > 0) {
       const woolUse = Math.min(s.goods.la ?? 0, 0.25);
       s.goods.la = (s.goods.la ?? 0) - woolUse;
-      addGood(s, "tecido", 0.12 + woolUse * 0.9);
+      addGood(s, "tecido", 0.07 + woolUse * 0.6);
     }
     if (buildingCount(s, "ferraria") > 0 && s.iron > 8) {
       s.iron -= 0.12;
-      addGood(s, "bronze", 0.2 * (hasSpecialist(s, "mestre-forja") ? 2 : 1));
+      addGood(s, "bronze", 0.12 * (hasSpecialist(s, "mestre-forja") ? 2 : 1));
     }
-    if (buildingCount(s, "oficina") > 0) addGood(s, "ceramica", 0.16);
+    if (buildingCount(s, "oficina") > 0) addGood(s, "ceramica", 0.08);
     if (buildingCount(s, "estufa") > 0 && hasTech(s, "vidro")) addGood(s, "vidro", 0.22);
     if (hasSpecialist(s, "omar")) addGood(s, "perfumes", 0.16);
     if (hasSpecialist(s, "seda-lian")) addGood(s, "seda", 0.14);
@@ -3425,7 +4899,7 @@ export function tickDay(s: GameState): string[] {
 
   // --- comida e água
   const rationMult = [1.25, 1, 0.72][s.ration] ?? 1;
-  let foodUse = (s.pop * 0.065 * rationMult + s.soldiers * 0.045) *
+  let foodUse = (s.pop * FOOD_PER_POP_DAY * rationMult + s.soldiers * 0.045) *
     (buildingCount(s, "padaria") > 0 ? 0.85 : 1);
   if (hasLaw(s, "sopa")) foodUse += 2.2;
   const foodBefore = s.food;
@@ -3460,6 +4934,12 @@ export function tickDay(s: GameState): string[] {
     s.rainReserve = clamp(s.rainReserve + 0.5, 0, rainReserveCap(s));
   }
   if (s.weather === "tempestade-areia") s.water -= 1.6;
+  if (s.weather === "nevasca") {
+    s.water += 0.7; // neve derretida nos barris
+    s.rainReserve = clamp(s.rainReserve + 0.4, 0, rainReserveCap(s));
+  }
+  s.water += clamp((riverState(s).level - 0.75) * 1.1, -0.45, 0.9); // rio cheio alimenta a Cisterna
+  s.water += buildingCount(s, "praca-fonte") * 0.35; // fonte da praça nunca seca
   if (buildingCount(s, "aqueduto") > 0) s.water += 1.8;
   for (const b of s.buildings) {
     if (b.type === "poco" && b.built >= 1) s.water += wellFlow(s, b);
@@ -3499,6 +4979,7 @@ export function tickDay(s: GameState): string[] {
   if (buildingCount(s, "cervejaria") > 0) hopeTarget += 3;
   if (buildingCount(s, "padaria") > 0) hopeTarget += 3;
   hopeTarget += Math.min(7, buildingCount(s, "taverna") * 3 + buildingCount(s, "poco") * 0.8);
+  hopeTarget += buildingCount(s, "praca-fonte") * 2.5 + buildingCount(s, "escola") * 1.5;
   // sombra de mata/bosque refresca as casas no verão; mata saudável anima
   if (s.season === 1 && (s.forest ?? 80) > 55) hopeTarget += 2.5;
   if ((s.forestMode ?? "sustentavel") === "preservar") hopeTarget += 2;
@@ -3560,30 +5041,33 @@ export function tickDay(s: GameState): string[] {
   }
   deaths = Math.round(deaths * (0.7 + rand(s) * 0.6));
   // Crescimento Manor Lords: nascimento é lento e quem faz o povoado
-  // crescer é família chegando pela estrada — uma de cada vez, com dias de
-  // intervalo, e só se houver teto livre, comida, água e APROVAÇÃO do povo
-  // (vida boa atrai; vida ruim espanta e até manda gente embora).
+  // crescer é família chegando pela estrada — com dias de intervalo, e
+  // só se houver teto livre, comida, água e APROVAÇÃO do povo (vida boa
+  // atrai; vida ruim espanta e até manda gente embora). Povoado maior
+  // atrai comitiva maior: a família que chega cresce com pop/etapa,
+  // senão 600 aldeões levariam mais de uma década de estrada.
   let births = 0;
   const housingFree = housingCap(s) - s.pop;
-  const foodDays = s.food / Math.max(1, s.pop * 0.065);
+  const foodDays = s.food / Math.max(1, s.pop * FOOD_PER_POP_DAY);
   const aprov = approval(s).total;
   if (s.food > s.pop * 0.8 && s.water > 12 && housingFree > -10) {
-    const birthRate = s.pop * 0.0011 * (0.6 + s.hope / 90);
+    const birthRate = s.pop * 0.0016 * (0.6 + s.hope / 90);
     births = Math.floor(birthRate) + (rand(s) < birthRate % 1 ? 1 : 0);
   }
   if (typeof s.immigrationCooldown !== "number") s.immigrationCooldown = 0;
   if (s.immigrationCooldown > 0) s.immigrationCooldown -= 1;
   let arrivals = 0;
-  if (s.immigrationCooldown <= 0 && housingFree >= 4 && foodDays > 22 && s.water > 16 &&
-      aprov >= 40 && s.discontent < 75) {
-    // aprovação alta encurta a espera; inverno e povoado pequeno alongam
+  if (s.immigrationCooldown <= 0 && housingFree >= 4 && foodDays > 16 && s.water > 16 &&
+      aprov >= 40 && s.discontent < 75 && s.weather !== "nevasca") {
+    // aprovação alta encurta a espera; inverno alonga
     const chance = 0.3 + aprov / 220 + (hasLaw(s, "refugiados") ? 0.12 : 0) -
       (s.season === 3 ? 0.14 : 0);
     if (rand(s) < chance) {
-      arrivals = Math.min(housingFree, ri(s, 3, 5) + ((s.tier ?? 0) >= 3 ? 1 : 0));
+      arrivals = Math.min(housingFree,
+        ri(s, 3, 5) + Math.floor(s.pop / 50) + ((s.tier ?? 0) >= 3 ? 2 : 0));
       if (arrivals > 0) {
         s.immigrationCooldown = Math.round(clamp(
-          15 - (s.tier ?? 0) * 1.6 - (aprov - 50) / 7 + (s.season === 3 ? 4 : 0), 5, 18));
+          9.5 - (s.tier ?? 0) * 0.8 - (aprov - 50) / 6 + (s.season === 3 ? 3 : 0), 4, 13));
         msgs.push(`Uma família nova chegou pela estrada (${aldeoes(arrivals)}): havia teto, comida e aprovação de ${aprov}% em ${s.kingdomName}.`);
       }
     }
@@ -3597,6 +5081,12 @@ export function tickDay(s: GameState): string[] {
   s.pop = Math.max(0, s.pop + births + arrivals - departures - deaths);
   s.seasonStats.births += births + arrivals;
   s.seasonStats.deaths += deaths + departures;
+  if (!s.seasonCounters) s.seasonCounters = emptySeasonCounters();
+  s.seasonCounters.births += births;
+  s.seasonCounters.arrivals += arrivals;
+  s.seasonCounters.deaths += deaths;
+  s.seasonCounters.departures += departures;
+  syncPeopleToPop(s, { births, arrivals, deaths, departures }, msgs);
   // profissões respeitam o teto físico (mercado, templo, campos, rebanho…)
   for (const job of Object.keys(s.jobs) as JobId[]) {
     const cap = jobCap(s, job);
@@ -3615,14 +5105,15 @@ export function tickDay(s: GameState): string[] {
   // salários dos ofícios especializados. Acampamento quase não gasta ouro;
   // cidade grande, sim — é o preço da estrutura.
   const upkeep = s.soldiers * 0.14 +
-    s.buildings.filter((b) => b.built >= 1).length * (0.05 + (s.tier ?? 0) * 0.045) +
+    s.buildings.filter((b) => b.built >= 1).length * (0.05 + (s.tier ?? 0) * 0.075) +
+    s.pop * 0.003 * (s.tier ?? 0) +
     (s.jobs.escribas + s.jobs.sacerdotes) * 0.09;
   s.gold -= upkeep;
   s.seasonStats.goldOut += upkeep;
   // inverno queima lenha de verdade: primeiro os galhos empilhados,
   // depois a madeira de construção. Sem nada, casa fria e esperança cai.
   if (s.season === 3) {
-    const need = s.pop * 0.028;
+    const need = s.pop * 0.028 * (s.weather === "nevasca" ? 1.55 : 1);
     const fromPile = Math.min(s.firewood ?? 0, need);
     s.firewood = Math.max(0, (s.firewood ?? 0) - fromPile);
     const rest = need - fromPile;
@@ -3734,7 +5225,7 @@ export function tickDay(s: GameState): string[] {
       t.id !== "piratas" || s.year >= 2);
     const def = pick(s, pool);
     if (def) {
-      const strength = Math.round((14 + (s.tier ?? 0) * 13 + s.year * 7 + s.crisis * 0.3) * (0.8 + rand(s) * 0.55) *
+      const strength = Math.round((10 + (s.tier ?? 0) * 9 + s.year * 5 + s.crisis * 0.22) * (0.8 + rand(s) * 0.55) *
         (s.difficulty === "facil" ? 0.75 : s.difficulty === "dificil" ? 1.3 : 1));
       const days = ri(s, 10, 15) + (buildingCount(s, "torre") > 0 ? 4 : 0) +
         (s.villages.includes("costa") && def.id === "piratas" ? 4 : 0);
@@ -3757,7 +5248,15 @@ export function tickDay(s: GameState): string[] {
   s.stone = Math.min(s.stone, capStore);
   s.iron = Math.min(s.iron, capStore);
   if (s.ores) for (const k of ["ferro", "cobre", "ouro"] as const) s.ores[k] = clamp(s.ores[k], 0, capStore);
-  if (s.bars) for (const k of ["cobre", "aco", "ouro"] as const) s.bars[k] = clamp(s.bars[k], 0, capStore);
+  ensureOreState(s);
+  s.goods.carvao = clamp(s.goods.carvao ?? 0, 0, capStore);
+  for (const def of ORE_DEFS) {
+    s.oreStock[def.id] = clamp(s.oreStock[def.id] ?? 0, 0, capStore);
+  }
+  syncOreStock(s); // espelhos legados acompanham o teto
+  if (s.bars) for (const k of ["cobre", "aco", "ouro", "bronze", "prata", "platina"] as const) {
+    s.bars[k] = clamp(s.bars[k], 0, capStore);
+  }
   s.seeds = Math.min(s.seeds, capStore);
   s.food = Math.min(s.food, foodCap(s));
 
@@ -3773,6 +5272,7 @@ export function tickDay(s: GameState): string[] {
   }
   if (s.festivalDays <= 0) s.festival = null;
   recordPrices(s);
+  tickPhase2Daily(s, msgs);
   checkTierUp(s, msgs);
   checkObjectives(s, msgs);
   checkEnd(s);
@@ -3784,7 +5284,13 @@ export function tickDay(s: GameState): string[] {
 function harvestField(s: GameState, f: FieldState, msgs: string[]) {
   const crop = cropById(f.cropId);
   if (!crop) { f.stage = "vazio"; f.cropId = null; return; }
-  const millMult = (buildingCount(s, "moinho") > 0 ? 1.2 : 1) * (hasTech(s, "moinhos-agua") ? 1.15 : 1);
+  // moinho de água escala com o fluxo do rio: cheia mói mais, seca mói menos
+  const millMult = (buildingCount(s, "moinho") > 0
+    ? 1 + 0.2 * clamp(riverState(s).flow, 0.4, 1.4) : 1)
+    * (hasTech(s, "moinhos-agua") ? 1.15 : 1);
+  // seca prolongada cobra na colheita, além da umidade já sofrida
+  const droughtMult = (s.dryDays ?? 0) >= 14 && (f.moisture ?? 0.55) < 0.3 ? 0.85
+    : (s.dryDays ?? 0) >= 9 && (f.moisture ?? 0.55) < 0.25 ? 0.92 : 1;
   const terrainMult = crop.terrain.includes(f.terrain) ? 1.3 : 1;
   const levelMult = 1 + f.level * 0.16;
   const area = fieldArea(f); // campo maior colhe mais — e custou mais semente e braços
@@ -3801,17 +5307,21 @@ function harvestField(s: GameState, f: FieldState, msgs: string[]) {
   const stars = qualityScore >= 0.92 ? 2 : qualityScore >= 0.74 ? 1 : 0;
   const qualityMult = stars === 2 ? 1.6 : stars === 1 ? 1.25 : 1;
   if (stars === 2) s.stats.goldHarvests = (s.stats.goldHarvests ?? 0) + 1;
-  const food = Math.round(crop.yieldFood * area * (0.45 + f.soil * 0.65) * f.health * millMult * terrainMult * levelMult * roadMult * qualityMult);
-  const gold = Math.round(crop.yieldGold * area * (0.5 + f.soil * 0.6) * f.health * terrainMult * levelMult * qualityMult)
+  const fatigueMult = 1 - clamp(f.fatigue ?? 0, 0, 1) * 0.35;
+  const food = Math.round(crop.yieldFood * area * (0.45 + f.soil * 0.65) * f.health * millMult * terrainMult * levelMult * roadMult * qualityMult * fatigueMult * droughtMult);
+  const gold = Math.round(crop.yieldGold * area * (0.5 + f.soil * 0.6) * f.health * terrainMult * levelMult * qualityMult * fatigueMult)
     + (stars === 2 ? Math.round(18 * area) : stars === 1 ? Math.round(7 * area) : 0);
-  const seedsBack = Math.round(crop.seedCost * area * 1.5 * f.health);
+  // sementes de volta: sempre mais do que semeou se colheu (1,15-1,6x,
+  // galpão guarda +15%) — plantar nunca é espiral de semente
+  const shedSeeds = farmShedCovers(s, fx, fy) ? 1.15 : 1;
+  const seedsBack = Math.round(crop.seedCost * area * (1.15 + 0.45 * f.health) * shedSeeds);
   s.food = clamp(s.food + food, 0, foodCap(s));
   s.gold += gold;
   s.seeds += seedsBack;
   const HARVEST_GOODS: Record<string, [string, number]> = {
-    vinhedo: ["vinho", 16], olival: ["azeite", 14], cafe: ["cafe", 11], cana: ["acucar", 13],
-    ervas: ["remedios", 9], algodao: ["tecido", 9], girassol: ["azeite", 6], legumes: ["mel", 3],
-    tamaras: ["perfumes", 2],
+    vinhedo: ["vinho", 9], olival: ["azeite", 8], cafe: ["cafe", 6], cana: ["acucar", 7],
+    ervas: ["remedios", 5], algodao: ["tecido", 5], girassol: ["azeite", 3], legumes: ["mel", 2],
+    tamaras: ["perfumes", 1],
   };
   const hg = HARVEST_GOODS[crop.id];
   let goodsNote = "";
@@ -3822,22 +5332,41 @@ function harvestField(s: GameState, f: FieldState, msgs: string[]) {
   }
   s.seasonStats.foodIn += food;
   s.seasonStats.harvests += 1;
+  if (!s.seasonCounters) s.seasonCounters = emptySeasonCounters();
+  s.seasonCounters.harvestedFood += food;
   s.stats.harvests += 1;
+  if (food >= 120) {
+    // colheita boa vira memória e humor dos agricultores nomeados
+    for (const p of s.people ?? []) {
+      if (p.job === "agricultores") {
+        p.mood = clamp(p.mood + 6, 0, 100);
+        p.memory = `Colheu ${crop.name.toLowerCase()} farto em ${f.name} e comemorou com a família.`;
+      }
+    }
+  }
   if (crop.id === "ervas") applyEffects(s, { hope: 2 });
   f.soil = clamp(f.soil + crop.soilDelta * (hasTech(s, "rodizio") && crop.soilDelta < 0 ? 0.5 : 1), 0.15, 1);
+  // fadiga pós-colheita: cultura exigente cansa, legumes/pastagem aliviam
+  f.fatigue = clamp((f.fatigue ?? 0)
+    + (crop.soilDelta < 0 ? -crop.soilDelta * 0.8 * (hasTech(s, "rodizio") ? 0.6 : 1) : -0.25), 0, 1);
+  f.lastCropId = crop.id;
   const starLabel = stars === 2 ? " ★★ qualidade de ouro!" : stars === 1 ? " ★ qualidade prata" : "";
   msgs.push(`Colheita em ${f.name}${starLabel}: +${food} comida${gold ? `, +${gold} ouro` : ""}, +${seedsBack} sementes${goodsNote}.`);
   if (stars === 2) chronicle(s, `Colheita de ouro em ${f.name}: ${crop.name.toLowerCase()} tão bonito que o povo fez fila para ver.`, "colheita");
   if (food >= 180) chronicle(s, `Colheita farta de ${crop.name.toLowerCase()} em ${f.name}: os celeiros cantaram.`, "colheita");
   f.cropId = null; f.stage = "vazio"; f.growth = 0; f.progress = 0; f.health = 1; f.irrigated = false;
+  f.pest = clamp((f.pest ?? 0) * 0.4, 0, 0.6); // colheu, a praga perde a mesa
 }
 
 // ------------------------------------------------------------ fim da estação
 function endSeason(s: GameState, msgs: string[]) {
+  ensurePhase2(s);
+  const endedSeason = s.season;
+  const endedYear = s.year;
   // impostos: acampamento não tem moeda circulando; aldeia paga pouco;
   // vila em diante, imposto de verdade sobre uma economia de verdade.
   const taxRate = [0.55, 1, 1.65][s.tax] ?? 1;
-  const taxBase = [0, 0.22, 0.5, 0.62, 0.72, 0.8][s.tier ?? 0] ?? 0.5;
+  const taxBase = [0, 0.18, 0.38, 0.48, 0.56, 0.62][s.tier ?? 0] ?? 0.38;
   const taxes = Math.round(s.pop * taxBase * taxRate * (s.discontent > 70 ? 0.6 : 1) *
     (buildingCount(s, "mercado") > 0 ? 1 : 0.45));
   s.gold += taxes;
@@ -3851,7 +5380,10 @@ function endSeason(s: GameState, msgs: string[]) {
     `Povo: ${st.births} chegadas/nascimentos, ${st.deaths} mortes. População ${s.pop}.`,
     `Cisterna em ${Math.round((s.water / waterCap(s)) * 100)}%. Esperança ${Math.round(s.hope)}, descontentamento ${Math.round(s.discontent)}.`,
   ];
+  const summaryStats = { ...st };
+  const summaryCounters = { ...(s.seasonCounters ?? emptySeasonCounters()) };
   s.seasonStats = { foodIn: 0, foodOut: 0, goldIn: 0, goldOut: 0, deaths: 0, births: 0, harvests: 0 };
+  s.seasonCounters = emptySeasonCounters();
 
   s.day = 0;
   s.season += 1;
@@ -3937,7 +5469,9 @@ function endSeason(s: GameState, msgs: string[]) {
     report.push(`Melhor oportunidade além-mar: ${bestDemand.c.name} paga ${bestDemand.price} ouro por unidade de ${resourceById(bestDemand.d.res)?.name.toLowerCase()}.`);
   }
   s.report = report;
-  msgs.push(`${SEASONS[s.season]} do ano ${s.year}: impostos +${taxes} ouro. Relatório completo na aba Crônica.`);
+  // resumo da estação que terminou, com previsão da próxima frente
+  s.seasonSummary = buildSeasonSummary(s, endedSeason, endedYear, summaryStats, summaryCounters);
+  msgs.push(`${SEASONS[s.season]} do ano ${s.year}: impostos +${taxes} ouro. Resumo da estação pronto; relatório completo na aba Crônica.`);
 
   // evento de corte da nova estação (só quando já existe uma corte: vila+)
   if (!s.pendingEvent && !s.gameOver && (s.tier ?? 0) >= 2) {
@@ -4028,7 +5562,7 @@ export function houseFamily(s: GameState, b: BuildingState): { surname: string; 
   const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const surname = FAMILY_SURNAMES[Math.floor(rnd() * FAMILY_SURNAMES.length)] ?? "Ferreira";
   const count = 3 + Math.floor(rnd() * 3) + ((b.level ?? 1) >= 2 ? 1 : 0);
-  const foodDays = s.food / Math.max(1, s.pop * 0.065);
+  const foodDays = s.food / Math.max(1, s.pop * FOOD_PER_POP_DAY);
   const cov = coverageAt(s, b.x, b.y);
   const happiness = Math.round(clamp(
     s.hope * 0.55 + clamp(foodDays, 0, 40) * 0.5 +
@@ -4072,8 +5606,8 @@ export function dispatchCaravan(s: GameState): string {
   const foodCost = 24;
   if (s.food < foodCost) return `A caravana leva ${foodCost} de comida para a viagem.`;
   s.food -= foodCost;
-  const cargo = Math.round(55 + road.length / 9 + bridgeCount(s) * 14 +
-    Math.min(70, goodsTotal(s) * 0.35) + s.jobs.comerciantes * 3);
+  const cargo = Math.round(30 + road.length / 14 + bridgeCount(s) * 8 +
+    Math.min(40, goodsTotal(s) * 0.2) + s.jobs.comerciantes * 2);
   if (!Array.isArray(s.caravans)) s.caravans = [];
   s.caravans.push({
     id: `caravana-${s.totalDays}-${Math.floor(rand(s) * 1e6)}`,
@@ -4097,7 +5631,7 @@ function tickCaravans(s: GameState, msgs: string[]) {
   if (!Array.isArray(s.caravans)) s.caravans = [];
   // caravanas nascem sozinhas quando há mercado, estrada e excedente
   if (buildingCount(s, "mercado") > 0 && longestRoad(s) && s.caravans.length < 2 &&
-      s.totalDays > 40 && rand(s) < 0.009 + Math.min(0.016, goodsTotal(s) / 6000)) {
+      s.totalDays > 40 && rand(s) < 0.006 + Math.min(0.01, goodsTotal(s) / 9000)) {
     dispatchCaravan(s);
     const c = s.caravans[s.caravans.length - 1];
     if (c) msgs.push(`${c.name} partiu pelas suas estradas (carga ~${c.cargo} ouro). Escolte pelo banner no mapa.`);
@@ -4106,7 +5640,8 @@ function tickCaravans(s: GameState, msgs: string[]) {
   for (const c of s.caravans) {
     const road = (s.drawings ?? []).find((d) => d.id === c.drawingId);
     if (!road) { done.push(c); continue; }
-    c.progress += 1 / Math.max(6, road.length / 95); // estrada longa, viagem longa
+    const roadWeather = s.weather === "nevasca" ? 0.42 : s.weather === "geada" ? 0.72 : 1;
+    c.progress += roadWeather / Math.max(6, road.length / 95); // estrada longa, viagem longa; neve fecha o caminho
     // a caravana confirma o caminho: corredor da estrada entra no mapa
     {
       const target = clamp(c.progress, 0, 1) * road.length;
@@ -4294,6 +5829,10 @@ export function celebrateFestival(s: GameState): string {
   addFriendship(s, 3.5);
   if (offer.kind === "colheita") addGood(s, "vinho", 4);
   if (offer.kind === "feira") s.seeds += 12;
+  for (const p of s.people ?? []) {
+    p.mood = clamp(p.mood + 7, 0, 100);
+    if (p.ageYears >= 6) p.memory = `Dançou na ${offer.name} com a família inteira.`;
+  }
   chronicle(s, `Celebrou a ${offer.name}: praça cheia, mesas postas e o reino inteiro dançando.`, "corte");
   return `🎉 ${offer.name} acontecendo na praça por 6 dias (−${foodCost} comida, −${goldCost} ouro). Esperança dispara!`;
 }
@@ -4385,10 +5924,24 @@ export function plantCrop(s: GameState, fieldId: string, cropId: string): string
   if (s.seeds < seedCost) return `Sementes insuficientes: semear ${fieldArea(f).toFixed(1)} hectares de ${crop.name.toLowerCase()} pede ${seedCost}, você tem ${Math.floor(s.seeds)}.`;
   if (s.jobs.agricultores < 2) return "Poucos agricultores para semear. Ajuste os ofícios na aba Reino.";
   s.seeds -= seedCost;
+  if (typeof f.fatigue !== "number") f.fatigue = 0;
+  if (typeof f.pest !== "number") f.pest = 0;
+  // rotação descansa, monocultura cansa: legumes/pastagem são exceção
+  // (devolvem força ao solo em vez de cobrar)
+  const restCrop = cropId === "legumes" || cropId === "pastagem";
+  let rotationNote = "";
+  if (f.lastCropId === cropId && !restCrop) {
+    f.fatigue = clamp(f.fatigue + 0.18, 0, 1);
+    f.pest = clamp(f.pest + 0.08, 0, 0.6);
+    rotationNote = ` Monocultura: ${crop.name.toLowerCase()} de novo no mesmo chão cansa o solo (fadiga ${Math.round(f.fatigue * 100)}%) e chama praga — alterne com legumes/pastagem ou deixe em pousio.`;
+  } else if (f.lastCropId && f.lastCropId !== cropId) {
+    f.fatigue = clamp(f.fatigue - 0.08, 0, 1);
+    rotationNote = " Rotação de cultura: o solo agradece a troca.";
+  }
   f.cropId = cropId; f.stage = "plantando"; f.progress = 0; f.growth = 0; f.health = 1;
   s.stats.planted += 1;
   if (!s.stats.cropsPlanted.includes(cropId)) s.stats.cropsPlanted.push(cropId);
-  return `Ordem dada: agricultores a caminho de ${f.name} para plantar ${crop.name.toLowerCase()} (−${seedCost} sementes).`;
+  return `Ordem dada: agricultores a caminho de ${f.name} para preparar a terra e semear ${crop.name.toLowerCase()} (−${seedCost} sementes).${rotationNote}`;
 }
 
 export function setFieldRest(s: GameState, fieldId: string): string {
@@ -4406,6 +5959,124 @@ export function toggleIrrigation(s: GameState, fieldId: string): string {
   return f.irrigated
     ? `${f.name} irrigado com água da Cisterna: cresce forte, bebe todo dia.`
     : `Irrigação de ${f.name} desligada. A Cisterna agradece.`;
+}
+
+// Fase legível do campo para UI/render: stage continua sendo a verdade
+// (vazio/plantando/crescendo/pronto/colhendo/pousio, com growth/progress
+// 0..1 que o render já usa); isto só nomeia o subestágio do crescimento.
+export interface FieldPhase { id: string; label: string; pct: number }
+export function fieldPhase(f: FieldState): FieldPhase {
+  switch (f.stage) {
+    case "plantando":
+      return { id: "semeando", label: "preparando a terra e semeando", pct: clamp(f.progress, 0, 1) };
+    case "crescendo":
+      return f.growth < 0.33
+        ? { id: "brotando", label: "brotando", pct: clamp(f.growth, 0, 1) }
+        : f.growth < 0.75
+          ? { id: "crescendo", label: "crescendo", pct: clamp(f.growth, 0, 1) }
+          : { id: "maturando", label: "maturando", pct: clamp(f.growth, 0, 1) };
+    case "pronto": return { id: "pronto", label: "pronto para colher", pct: 1 };
+    case "colhendo": return { id: "colhendo", label: "colhendo", pct: clamp(f.progress, 0, 1) };
+    case "pousio": return { id: "pousio", label: "em pousio, recuperando o solo", pct: clamp(f.progress, 0, 1) };
+    default: return { id: "vazio", label: "terra esperando ordens", pct: 0 };
+  }
+}
+export const fatigueLabel = (fatigue: number): string =>
+  fatigue >= 0.65 ? "solo exausto" : fatigue >= 0.45 ? "solo cansado"
+    : fatigue >= 0.25 ? "solo pedindo rotação" : "solo descansado";
+export const pestLabel = (pest: number): string =>
+  pest >= 0.35 ? "praga forte" : pest >= 0.2 ? "praga chegando" : "sem praga";
+// Previsão de colheita pura (não muta nada): a UI mostra antes de plantar
+// e durante o crescimento usando exatamente os multiplicadores da
+// colheita real (solo, saúde, terreno, nível, estrada, moinho, fadiga,
+// qualidade esperada sem o sorteio). cropId omitido = cultura no chão.
+export interface HarvestForecast {
+  cropId: string; food: number; gold: number;
+  seedsBack: number; seedCost: number; netSeeds: number;
+  daysToHarvest: number | null; // null = sem agricultores para estimar
+  phase: FieldPhase; fatigue: number; pest: number; warnings: string[];
+}
+export function harvestForecast(
+  s: GameState, f: FieldState, cropId?: string,
+): HarvestForecast | null {
+  const crop = cropById(cropId ?? f.cropId);
+  if (!crop) return null;
+  const area = fieldArea(f);
+  const fx = f.x + f.w / 2, fy = f.y + f.h / 2;
+  const growing = f.cropId === crop.id && f.stage !== "vazio" && f.stage !== "pousio";
+  const health = growing ? f.health : 0.92;
+  const fatigue = clamp(f.fatigue ?? 0, 0, 1);
+  const pest = clamp(f.pest ?? 0, 0, 0.6);
+  const millMult = (buildingCount(s, "moinho") > 0
+    ? 1 + 0.2 * clamp(riverState(s).flow, 0.4, 1.4) : 1)
+    * (hasTech(s, "moinhos-agua") ? 1.15 : 1);
+  const terrainMult = crop.terrain.includes(f.terrain) ? 1.3 : 1;
+  const levelMult = 1 + f.level * 0.16;
+  const roadMult = fieldNearRoad(s, f) ? 1.08 : 1;
+  const nearKind = (kind: string, r: number) =>
+    s.buildings.some((b) => b.type === kind && b.built >= 1 && Math.hypot(b.x - fx, b.y - fy) < r);
+  const qualityScore = f.soil * 0.34 + health * 0.34 + (terrainMult > 1 ? 0.12 : 0)
+    + (f.irrigated || buildingCount(s, "canais") > 0 ? 0.08 : 0)
+    + (nearKind("espantalho", 240) ? 0.07 : 0) + (nearKind("colmeia", 260) ? 0.07 : 0)
+    + f.level * 0.04 + 0.05; // sorteio da colheita entra pela média
+  const stars = qualityScore >= 0.92 ? 2 : qualityScore >= 0.74 ? 1 : 0;
+  const qualityMult = stars === 2 ? 1.6 : stars === 1 ? 1.25 : 1;
+  const fatigueMult = 1 - fatigue * 0.35;
+  const food = Math.round(crop.yieldFood * area * (0.45 + f.soil * 0.65) * health
+    * millMult * terrainMult * levelMult * roadMult * qualityMult * fatigueMult);
+  const gold = Math.round(crop.yieldGold * area * (0.5 + f.soil * 0.6) * health
+    * terrainMult * levelMult * qualityMult * fatigueMult)
+    + (stars === 2 ? Math.round(18 * area) : stars === 1 ? Math.round(7 * area) : 0);
+  const seedCost = Math.max(2, Math.round(crop.seedCost * area));
+  const seedsBack = Math.round(crop.seedCost * area * (1.15 + 0.45 * health)
+    * (farmShedCovers(s, fx, fy) ? 1.15 : 1));
+  // prazo estimado com a equipe e o clima de hoje (estimativa honesta)
+  const farmers = s.jobs.agricultores;
+  const plantSpeed = toolSpeedMult(s, "foice", farmers) * (hasTech(s, "arados") ? 1.4 : 1)
+    * (hasLaw(s, "jornada") ? 1.2 : 1)
+    * (1 + Math.min(0.35, Math.floor(s.herds.vacas ?? 0) * 0.02));
+  const shedMult = farmShedCovers(s, fx, fy) ? 1.25 : 1;
+  let daysToHarvest: number | null = null;
+  if (farmers > 0) {
+    const plantRate = Math.min(0.22, (farmers * plantSpeed * shedMult) / Math.max(1, area * 6));
+    const harvestRate = Math.min(0.34, (farmers * plantSpeed * 1.18 * shedMult) / Math.max(1, area * 5));
+    const seasonGrowth = [1.08, 1, 0.92, buildingCount(s, "estufa") > 0 ? 0.75 : 0.32][s.season] ?? 1;
+    const watered = f.irrigated || buildingCount(s, "canais") > 0;
+    let rate = seasonGrowth * (0.55 + f.soil * 0.6) * (1 + f.level * 0.12) * (1 - fatigue * 0.25);
+    if (terrainMult > 1) rate *= 1.18;
+    if (watered) rate *= 1.14;
+    rate *= clamp(0.68 + (f.moisture ?? 0.55) * 0.55, 0.68, 1.2);
+    if (farmShedCovers(s, fx, fy)) rate *= 1.08;
+    const growDays = Math.ceil((1 - (growing ? f.growth : 0)) * crop.growDays / Math.max(0.05, rate));
+    const plantDays = f.stage === "plantando"
+      ? Math.ceil((1 - f.progress) / Math.max(0.01, plantRate))
+      : growing ? 0 : Math.ceil(1 / Math.max(0.01, plantRate));
+    const harvestDays = f.stage === "colhendo"
+      ? Math.ceil((1 - f.progress) / Math.max(0.01, harvestRate))
+      : Math.ceil(1 / Math.max(0.01, harvestRate));
+    daysToHarvest = f.stage === "pronto" ? harvestDays : plantDays + growDays + harvestDays;
+  }
+  const warnings: string[] = [];
+  if (fatigue >= 0.45) warnings.push(`${fatigueLabel(fatigue)} (fadiga ${Math.round(fatigue * 100)}%): rendimento cai ${Math.round(fatigue * 35)}%. Pousio, legumes, pastagem ou estrume aliviam.`);
+  if (pest >= 0.2) warnings.push(`${pestLabel(pest)} (${Math.round(pest * 100)}%): espantalho/colmeia por perto e rotação depois da colheita.`);
+  if (f.soil < 0.45) warnings.push("Solo fraco: adube com estrume ou melhore a terra para colher mais.");
+  if (growing && (f.moisture ?? 0.55) < 0.2 && !f.irrigated) warnings.push("Solo seco: irrigue ou espere chuva — crescimento travado.");
+  if ((s.dryDays ?? 0) >= 9) warnings.push(`Seca de ${s.dryDays} dias sem chuva: crescimento e colheita reduzidos. Chuva guardada, canais e irrigação seguram o campo; a previsão do tempo mostra a próxima frente.`);
+  if (riverState(s).flood && (f.terrain === "delta" || distToRiver(fx, fy) < 110)) {
+    warnings.push("Cheia do rio: campo baixo inundado sofre um pouco, mas o lodo deixa o solo fértil para a próxima semeadura.");
+  }
+  if (!growing && f.lastCropId === crop.id && crop.id !== "legumes" && crop.id !== "pastagem") {
+    warnings.push(`Monocultura: ${crop.name.toLowerCase()} de novo cansa o solo e chama praga. Alterne a cultura.`);
+  }
+  if (!crop.plantSeasons.includes(s.season) && buildingCount(s, "estufa") === 0 && !growing) {
+    warnings.push(`${crop.name} não vinga plantado nesta estação.`);
+  }
+  if (!growing && s.seeds < seedCost) warnings.push(`Sementes insuficientes: pede ${seedCost}, você tem ${Math.floor(s.seeds)}.`);
+  return {
+    cropId: crop.id, food, gold, seedsBack, seedCost,
+    netSeeds: seedsBack - seedCost, daysToHarvest,
+    phase: fieldPhase(f), fatigue, pest, warnings,
+  };
 }
 
 // ------------------------------------------------------- melhorar terrenos
@@ -4668,7 +6339,7 @@ export function houseUpgradeReqs(s: GameState, b: BuildingState): TierReq[] {
   const level = b.level ?? 1;
   if (b.type !== "casa" || level >= 3) return [];
   const cov = coverageAt(s, b.x, b.y);
-  const foodDays = s.food / Math.max(1, s.pop * 0.065);
+  const foodDays = s.food / Math.max(1, s.pop * FOOD_PER_POP_DAY);
   if (level === 1) {
     return [
       { label: "Água perto (poço ou Cisterna no alcance)", done: cov.poco },
@@ -4712,7 +6383,7 @@ const SOIL_BY_TERRAIN: Record<TerrainId, number> = {
 };
 export function customFieldCost(w: number, h: number): { gold: number; wood: number } {
   const area = fieldArea({ w, h });
-  return { gold: Math.round(area * 3), wood: Math.round(6 + area * 7) };
+  return { gold: Math.round(area * 1.5), wood: Math.round(4 + area * 5) };
 }
 const TERRAIN_FIELD_NAMES: Record<TerrainId, string> = {
   delta: "Campo do Delta", planicie: "Campo da Planície", colina: "Campo da Colina",
@@ -4838,6 +6509,7 @@ export function improveField(s: GameState, fieldId: string): string {
   s.gold -= cost.gold; s.wood -= cost.wood; s.stone -= cost.stone;
   f.level += 1;
   f.soil = clamp(f.soil + 0.12, 0, 1);
+  f.fatigue = clamp((f.fatigue ?? 0) - 0.1, 0, 1);
   chronicle(s, `Melhorou ${f.name}: agora é ${FIELD_LEVELS[f.level]?.toLowerCase()}.`, "colheita");
   return `${f.name} melhorado para ${FIELD_LEVELS[f.level]}: colheitas maiores para sempre.`;
 }
@@ -4848,6 +6520,7 @@ export function fertilizeField(s: GameState, fieldId: string): string {
   if (f.soil > 0.96) return `${f.name} já está com o solo no auge.`;
   s.estrume -= 18;
   f.soil = clamp(f.soil + 0.2, 0, 1);
+  f.fatigue = clamp((f.fatigue ?? 0) - 0.15, 0, 1);
   if (f.stage === "crescendo") f.health = clamp(f.health + 0.12, 0, 1);
   return `${f.name} adubado com estrume do rebanho: solo em ${Math.round(f.soil * 100)}%.`;
 }
@@ -5302,6 +6975,11 @@ export function diplomacy(s: GameState, neighborId: string, action: string, stra
 }
 
 export function resolveEventChoice(s: GameState, choiceIdx: number): string {
+  ensurePhase2(s);
+  if (s.thiefEvent && (s.pendingEvent?.eventId === "ladrao-capturado"
+    || s.pendingEvent?.eventId === "batedor-vizinho")) {
+    return resolveThiefChoice(s, choiceIdx) ?? "";
+  }
   if (!s.pendingEvent) return "";
   const ev = EVENTS.find((e) => e.id === s.pendingEvent?.eventId);
   s.pendingEvent = null;
@@ -5506,7 +7184,7 @@ export interface EconomySummary {
 export function economySummary(s: GameState): EconomySummary {
   const prodMult = (hasLaw(s, "jornada") ? 1.25 : 1) * (buildingCount(s, "oficina") > 0 ? 1.15 : 1);
   const rationMult = [1.25, 1, 0.72][s.ration] ?? 1;
-  const foodUse = (s.pop * 0.065 * rationMult + s.soldiers * 0.045) *
+  const foodUse = (s.pop * FOOD_PER_POP_DAY * rationMult + s.soldiers * 0.045) *
     (buildingCount(s, "padaria") > 0 ? 0.85 : 1) + (hasLaw(s, "sopa") ? 2.2 : 0);
   let herdFood = 0, feed = 0;
   for (const def of ANIMALS) {
@@ -5514,25 +7192,27 @@ export function economySummary(s: GameState): EconomySummary {
     herdFood += c * def.dailyFood;
     feed += c * def.feed;
   }
-  const fish = s.jobs.pescadores * 0.34 * (buildingCount(s, "porto") > 0 ? 1.4 : 1);
+  const fish = s.jobs.pescadores * 0.34 * (buildingCount(s, "porto") > 0 ? 1.4 : 1)
+    * (0.45 + 0.55 * (s.fishStock ?? 0.9)) * (s.season === 3 ? 0.7 : 1);
   const surplus = clamp((s.food - s.pop * 1.4) / Math.max(60, s.pop * 2), 0, 1) * 0.7 +
     clamp(goodsTotal(s) / 160, 0, 1) * 0.5;
   const goldIn = buildingCount(s, "mercado") > 0
-    ? s.jobs.comerciantes * 0.34 * clamp(surplus, 0.06, 1.15) *
-      (buildingCount(s, "porto") > 0 ? 1.7 : 1)
+    ? s.jobs.comerciantes * 0.19 * clamp(surplus, 0.06, 1.15) *
+      (buildingCount(s, "porto") > 0 ? 1.45 : 1)
     : 0;
   const upkeep = s.soldiers * 0.14 +
-    s.buildings.filter((b) => b.built >= 1).length * (0.05 + (s.tier ?? 0) * 0.045) +
+    s.buildings.filter((b) => b.built >= 1).length * (0.05 + (s.tier ?? 0) * 0.075) +
+    s.pop * 0.003 * (s.tier ?? 0) +
     (s.jobs.escribas + s.jobs.sacerdotes) * 0.09;
   return {
     foodPerDay: herdFood + fish - feed - foodUse,
     foodDays: s.food / Math.max(0.1, foodUse),
     goldPerDay: goldIn - upkeep,
     woodPerDay: (extractionDemand(s).madeira.active
-      ? s.jobs.lenhadores * 0.78 * prodMult * toolSpeedMult(s, "machado", s.jobs.lenhadores) * (0.35 + clamp((s.forest ?? 80) / 100, 0.12, 1) * 0.65)
+      ? s.jobs.lenhadores * 0.92 * prodMult * toolSpeedMult(s, "machado", s.jobs.lenhadores) * (0.35 + clamp((s.forest ?? 80) / 100, 0.12, 1) * 0.65)
       : 0) - (s.season === 3 ? s.pop * 0.028 : 0),
     stonePerDay: extractionDemand(s).pedra.active
-      ? s.jobs.mineiros * 0.32 * prodMult * toolSpeedMult(s, "picareta", s.jobs.mineiros)
+      ? s.jobs.mineiros * 0.7 * 0.55 * prodMult * toolSpeedMult(s, "picareta", s.jobs.mineiros)
       : 0,
     upkeepPerDay: upkeep,
     housingFree: housingCap(s) - s.pop,
@@ -5596,14 +7276,20 @@ export function houseNeeds(s: GameState, b: BuildingState): string[] {
   if (s.tier >= 1 && !cov.mercado) needs.push("Fora do alcance do mercado: a família compra caro e vende mal.");
   if (s.tier >= 2 && !cov.templo) needs.push("Longe do Templo do Sol: a fé e o consolo ficam distantes.");
   if (!buildingNearRoad(s, b.x, b.y)) needs.push("Sem estrada na porta: notícias, carroças e comércio não chegam aqui.");
-  const foodDays = s.food / Math.max(1, s.pop * 0.065);
+  const foodDays = s.food / Math.max(1, s.pop * FOOD_PER_POP_DAY);
   if (foodDays < 10) needs.push(`Despensa do reino magra: comida para só ${Math.floor(foodDays)} dias.`);
   if (s.pop > housingCap(s)) needs.push("Reino superlotado: a Casa Central abriga quem não tem casa, mas aperta. Mais casas aliviam.");
   return needs;
 }
 export function fieldNeeds(s: GameState, f: FieldState): string[] {
   const needs: string[] = [];
-  if (f.soil < 0.45) needs.push("Solo cansado: pousio, legumes, pastagem ou estrume devolvem a força.");
+  if (f.soil < 0.45) needs.push("Solo fraco: pousio, legumes, pastagem ou estrume devolvem a força.");
+  if ((f.fatigue ?? 0) >= 0.45) {
+    needs.push(`${fatigueLabel(f.fatigue ?? 0)} (fadiga ${Math.round((f.fatigue ?? 0) * 100)}%): rendimento cai ${Math.round((f.fatigue ?? 0) * 35)}%. Rode a cultura, plante legumes/pastagem, adube ou deixe em pousio uma estação.`);
+  }
+  if ((f.pest ?? 0) >= 0.2) {
+    needs.push(`${pestLabel(f.pest ?? 0)} (${Math.round((f.pest ?? 0) * 100)}%): espantalho e colmeia por perto espantam; rotação e pousio quebram o ciclo.`);
+  }
   if (!isSupplied(s, f.x + f.w / 2, f.y + f.h / 2))
     needs.push("Campo fora da rede de abastecimento: ligue uma estrada à Casa Central ou construa um pátio no caminho para a colheita sair sem sofrimento.");
   else if (!fieldNearRoad(s, f)) needs.push("Longe de estrada: uma estrada encostada rende +8% na colheita.");

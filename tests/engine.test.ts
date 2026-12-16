@@ -237,7 +237,7 @@ describe("save antigo e simulação longa", () => {
     delete raw.plantedTrees; delete raw.firewood; delete raw.rainReserve;
     delete raw.dryDays; delete raw.trails; delete raw.rockStock; delete raw.bushStock;
     const migrated = migrateSave(raw as unknown as GameState);
-    expect(migrated.version).toBe(17);
+    expect(migrated.version).toBe(19);
     expect(migrated.forestMode).toBe("sustentavel");
     expect(migrated.buildings.some((b) => b.slotId === "casa-antiga")).toBe(true);
     expect(migrated.fields.some((f) => f.id === "campo-livre-antigo")).toBe(true);
@@ -467,7 +467,7 @@ describe("migração v16 → v17 e save por diferenças", () => {
     const jobs = raw.jobs as Record<string, unknown>;
     delete jobs.ferreiros;
     const migrated = migrateSave(raw as unknown as GameState);
-    expect(migrated.version).toBe(17);
+    expect(migrated.version).toBe(19);
     expect(migrated.iron).toBe(37); // ferro antigo continua barra de ferro
     expect(migrated.jobs.ferreiros).toBe(0);
     expect(migrated.equipment.machado.count).toBe(0);

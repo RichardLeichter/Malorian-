@@ -72,6 +72,7 @@ jobs:
 - `src/game/sim-core.ts` + `sim-worker.ts` + `sim-client.ts` — a virada do dia, as rotas dos aldeões e os pixels de terreno dos chunks rodam num **Web Worker** de verdade; se o navegador bloquear, o mesmo código roda na thread principal como fallback declarado no medidor.
 - `src/game/render.ts` — cena em Canvas 2D em camadas (terreno em chunks com culling e LOD, entidades ordenadas por Y, clima, dia/noite) e a ponte de dados que o renderizador Pixi consome.
 - `src/game/pixi-renderer.ts` — renderizador **PixiJS 8 (WebGL)**.
+- `src/game/sound.ts` — sons do reino sintetizados (WebAudio, sem arquivos): ambiente por clima, sino de carta, forja e música por estação.
 - `src/api.ts` — saves locais em IndexedDB (ver abaixo).
 - `tests/engine.test.ts` — testes do motor.
 
@@ -120,6 +121,18 @@ O reino cresce em seis eras — **Acampamento → Aldeia → Vila → Cidade →
 São **15 minérios** procedurais por seed, com as cores reais: carvão, cobre, estanho, ferro, chumbo, zinco, níquel, prata, ouro, platina, ametista, topázio, rubi, esmeralda e diamante. Comuns nascem na superfície e nas colinas; nobres e gemas pedem montanha; **esmeralda só em região montanhosa** e **diamante só dentro de cavernas** — poucas, geradas pela seed, sem marcador no mapa: só aparecem quando o reino explora até lá. Minérios raros exigem era mínima para extrair, vendem no mercado e alimentam a cadeia do ferreiro (oficina → forja → ferraria → fundição, com joalheria ao lado para gemas). Construções novas: **galpão da fazenda** (apoia campos próximos), **joalheria e lapidação**, **estábulo da coroa** e **fundição real**; no menu Construir, as bloqueadas aparecem com a era que libera.
 
 Detalhes de balanceamento, tabela completa dos minérios e migração de saves antigos em [PROGRESSAO.md](PROGRESSAO.md). Save antigo entra na era que já tinha, ganha os veios/cavernas da própria seed e o estoque novo zerado (semeado do ferro/cobre/ouro/carvão que já tinha), sem perder nada.
+
+## Cidade viva, clima e sons (fase 2)
+
+A interface consome as APIs da cidade viva do motor de forma defensiva (namespace + normalização em `src/App.tsx`): se uma API ainda não existir num build intermediário, a tela cai num fallback honesto a partir do estado atual em vez de quebrar.
+
+- **Previsão de 3 dias na HUD** (ícones de sol/chuva/neve/neblina/vento + rótulo curto): no celular é uma faixa enxuta sob a barra superior; em tablet/PC, um chip no mesmo estilo do clima. Tocar abre o detalhe com o **nível do rio** (barra, cheia como aviso discreto e uma carta no sino por estação — sem popup).
+- **Caverna por dentro**: tocar numa caverna descoberta (ou num veio dela) mostra **Entrar na caverna**, que abre tela própria no design da casa — interior escuro, luz de tocha em CSS, veios com as cores reais dos minérios, morcegos leves — com profundidades 1/2/3, risco e custo (mineiros/era) na mesa. Extrair chama `caveExpedition` e o resultado aparece no próprio painel; fecha com X, Esc ou toque fora.
+- **Ruínas e lugares antigos**: tocar num lugar descoberto mostra a expedição com **cautela** (25 ouro, 20 comida, rende certo) ou **ousadia** (10/10, rende quase o dobro, 30% de parede cair); o achado vai para a crônica e para as cartas do sino.
+- **Modo foto**: botão nas configurações (aba Menu), no menu do mapa e no Construir. Esconde a interface, arrasto/pinça/toque duplo continuam enquadrando, **Capturar PNG** salva a imagem (canvas do PixiJS ou o canvas visível) e sair é um toque (ou Esc) — sem popup.
+- **Resumo da estação**: cartão ao virar a estação a partir de `seasonSummary`, dispensável, com "não mostrar de novo" guardado no aparelho; também dá para abrir quando quiser nas configurações. Nunca pausa nem trava o jogo.
+- **Sons do reino** (`src/game/sound.ts`, WebAudio sem arquivos): sino de carta nova, martelo de obra, clangor de forja, chuva/neve/vento ambiente conforme o clima e música calma dedilhada que muda com a estação. Liga/desliga, volume e música nas configurações (aba Menu); padrão desligado/discreto e nada soa antes de um toque do jogador.
+- **Cidade viva**: tocar num aldeão mostra nome, idade, família, cônjuge, filhos, ofício, humor e memória (`people`/`personById`/`familyOf`). O **centro de treinamento** (e o quartel, e a aba Reino) mostram recrutas/soldados/guardas reais, força de patrulha, recrutamento (10 ouro, 8 comida e uma arma da forja por pessoa) e **enviar batedor** (18 ouro, 12 comida). Ladrão capturado e batedor vizinho viram decisão no mesmo modal de evento, via `pendingEvent`/`thiefEvent`. Prédios novos — centro de treinamento, praça da fonte, escola e portão da muralha — entram no menu Construir pela categoria/era de `BUILDINGS`, com bloqueio e custo como as demais obras.
 
 ## Limitações conhecidas
 

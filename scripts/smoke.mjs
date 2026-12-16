@@ -125,6 +125,27 @@ if (/Valdora|Rei Tomas/.test(gameText)) {
   console.error("FALHA: mundo novo nasceu com nome padrão antigo (Valdora/Rei Tomas)");
   process.exit(1);
 }
+// tempo igual em todo tamanho: pausa + velocidade atual abrem o
+// popover "Ritmo do reino" com todas as opções (sem fileira solta)
+const speedBtn = document.querySelector('button[aria-label^="Velocidade do tempo"]');
+if (!speedBtn) {
+  console.error("FALHA: botão de velocidade (popover Ritmo) não apareceu no HUD");
+  process.exit(1);
+}
+speedBtn.click();
+await new Promise((r) => setTimeout(r, 600));
+const ritmoText = document.body.innerText ?? "";
+if (!/Ritmo do reino/.test(ritmoText) || !/30x/.test(ritmoText) || !/12x/.test(ritmoText)) {
+  console.error("FALHA: popover Ritmo do reino sem todas as velocidades");
+  process.exit(1);
+}
+// sem popup inferior a cada ação: nada de toast rotineiro na tela
+if (/Progresso salvo\.|Bem-vindo de volta/.test(ritmoText)) {
+  console.error("FALHA: toast rotineiro pipocou na tela do jogo");
+  process.exit(1);
+}
+const closeRitmo = document.querySelector('button[aria-label="Fechar o menu de velocidade"]');
+if (closeRitmo) { closeRitmo.click(); await new Promise((r) => setTimeout(r, 400)); }
 // progressão e minérios alcançáveis pelas abas
 await clickByText(/^Reino$/);
 const reinoText = document.body.innerText ?? "";
@@ -142,6 +163,51 @@ if (!/Carvão/.test(terraText) || !/Diamante/.test(terraText) || !/Esmeralda/.te
   console.error("FALHA: estoque dos 15 minérios não apareceu na aba Terra");
   process.exit(1);
 }
+// fase 2: previsão de 3 dias + rio na HUD, sem popup
+const forecastBtn = document.querySelector('button[aria-label^="Previsão de 3 dias"]');
+if (!forecastBtn) {
+  console.error("FALHA: previsão de 3 dias não apareceu na HUD");
+  process.exit(1);
+}
+if (!/Hoje/.test(gameText) || !/Amanhã/.test(gameText)) {
+  console.error("FALHA: previsão sem Hoje/Amanhã na HUD");
+  process.exit(1);
+}
+forecastBtn.click();
+await new Promise((r) => setTimeout(r, 600));
+const forecastText = document.body.innerText ?? "";
+console.log("=== PREVISÃO (3 dias + rio) ===");
+console.log(forecastText.slice(0, 700));
+if (!/Previsão de 3 dias/.test(forecastText) || !/[Rr]io/.test(forecastText)) {
+  console.error("FALHA: detalhe da previsão sem nível do rio");
+  process.exit(1);
+}
+const closeForecast = document.querySelector('button[aria-label="Fechar a previsão"]');
+if (closeForecast) { closeForecast.click(); await new Promise((r) => setTimeout(r, 400)); }
+// fase 2: configurações com sons do reino, modo foto e resumo da estação
+await clickByText(/^Mais$/);
+const menuText = document.body.innerText ?? "";
+console.log("=== MENU (sons/foto/resumo) ===");
+console.log(menuText.slice(0, 900));
+if (!/Sons do reino/.test(menuText) || !/Volume dos sons/.test(menuText)
+  || !/Modo foto/.test(menuText) || !/Resumo da estação/.test(menuText)) {
+  console.error("FALHA: sons do reino/modo foto/resumo não apareceram nas configurações");
+  process.exit(1);
+}
+await clickByText(/Resumo da estação/);
+const summaryText = document.body.innerText ?? "";
+if (!/Continuar governando/.test(summaryText)) {
+  console.error("FALHA: cartão do resumo da estação não abriu");
+  process.exit(1);
+}
+await clickByText(/Continuar governando/);
+await clickByText(/Modo foto/);
+const photoText = document.body.innerText ?? "";
+if (!/Capturar PNG/.test(photoText) || !/Sair da foto/.test(photoText)) {
+  console.error("FALHA: modo foto sem capturar/sair");
+  process.exit(1);
+}
+await clickByText(/Sair da foto/);
 const canvases = document.querySelectorAll("canvas").length;
 console.log("canvases:", canvases);
 console.log("renderizador salvo:", window.localStorage.getItem("malorian-renderizador"));
