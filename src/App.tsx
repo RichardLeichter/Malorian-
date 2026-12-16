@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 BookOpen, CalendarDays, Church, Coins, Crown, Download, Droplets,
@@ -22,7 +22,7 @@ OBJECTIVES, REGIONS, RESOURCES, SEASONS, SEASON_DAYS, TECHS, TERRAIN_LABELS, WOR
 CAPITAL, generateWorld, randomSeedText, worldRaster, worldRasterRegion, buildingById, pathRuns,
 continentById, cropById, lawById, regionById, resourceById, techById, threatById,
 WORLD_SIZES, worldSizeDef, POI_LABELS, activeNeighbors, activeRegions, resourceNodes,
-RESOURCE_NODE_LABELS, type WorldSizeId
+RESOURCE_NODE_LABELS, ORE_DEFS, oreDef, type WorldSizeId
 } from "./game/data";
 import {
 BUILD_GRID_STEP, ChunkStreamer, ExploredBitset, snapToBuildGrid, tileLevelForScale, visibleTiles,
@@ -60,12 +60,13 @@ extractionDemand, reserveTargets, setReserveTarget, resetReserveTargets,
 forgeRecipe, FORGE_ITEMS, TOOL_LABELS, TOOL_TIER_NAMES, queueForge,
 removeForgeOrder, toggleForgePriority, autoQueueForge, equipmentCoverage,
 addZone, removeZone, toggleMarkNode, prospectNode, nodeDepleted,
-resourceForecast, ZONE_LABELS,
+resourceForecast, ZONE_LABELS, progressionState, sellOre, suggestKingdomName, suggestKingName,
 type GameState, type JobId, type ToolKind, type ZoneKind,
 } from "./game/engine";
 import { Renderer, FISHING_SPOTS, type AgentInfo, type MapLayer, type QualityMode } from "./game/render";
 import { advanceGameDays, isSimTickPending, runPlayerCommand, simDiagnostics, warmSimWorker } from "./game/sim-client";
 import { AmbientSound } from "./game/sound";
+import { clampPopoverPosition, popoverWidth } from "./ui-menus";
 
 // Ritmo de senhorio de verdade: 1 dia completo (madrugada, amanhecer,
 // manhã, tarde, entardecer e noite) = 10 minutos reais no 1x — a estação
@@ -83,6 +84,21 @@ const SPEED_OPTIONS: { value: Speed; label: string; hint: string; aria: string; 
   { value: 12, label: "12x", hint: "dia de 50s", aria: "Velocidade alta: dia de 50 segundos, estação de cerca de 25 minutos", title: "12x · dia = 50s, estação ≈ 25min (tecla 4)" },
   { value: 30, label: "30x", hint: "estação em ~10min", aria: "Velocidade máxima: dia de 20 segundos, estação de cerca de 10 minutos, para atravessar a estação", title: "30x · dia = 20s, estação ≈ 10min (tecla 5)" },
 ];
+// Zoom máximo de aproximação por breakpoint (construir com precisão em
+// tablet/PC; celular mantém o teto atual). Câmera principal: o limite
+// mora na lógica pura do engine (cameraZoomLimits/clampZoom em
+// engine-core, via renderer.zoomAt/centerOn — ponto único, pinça, roda,
+// botões e zoom-para-seleção passam por ele e o resize do renderer
+// reclampa sem salto). Aqui fica só o teto do mapa grande (JourneyMap),
+// cuja escala é px por unidade de mundo: celular 1.8 (atual), tablet
+// 2.6, PC 3.4. Grade/snap/ghost trabalham em unidades de mundo
+// (snapToBuildGrid/worldFromScreen), então a precisão não muda com o zoom.
+function journeyMaxScale(viewportWidth: number): number {
+  if (viewportWidth >= 1280) return 3.4;
+  if (viewportWidth >= 680) return 2.6;
+  return 1.8;
+}
+
 // Fase do dia a partir da hora do reino (0..24)
 function dayPhase(hour: number): { name: string; icon: "moon" | "sunrise" | "sun" | "sunset" } {
   if (hour < 5.5) return { name: "Madrugada", icon: "moon" };
@@ -196,6 +212,238 @@ function loadNotices(): Notice[] {
 
 const fmt = (n: number) => Math.floor(n).toLocaleString("pt-BR");
 const clampPct = (v: number) => Math.max(0, Math.min(100, v * 100));
+
+// ------------------------------------------------- menus flutuantes (padrão único)
+// Todo popover ancorado num botão do HUD/mapa passa por aqui: posição
+// fixed calculada do retângulo REAL do botão + tamanho real do painel,
+// clampada nas 4 bordas (src/ui-menus.ts) — nunca cortado, nunca ancorado
+// num contêiner deslocado. Fecha com toque fora (backdrop), Esc e X (de
+// quem chama); escolher uma opção fecha no onClick da opção. Um menu
+// flutuante por vez é garantido pelo closeFloating do GameScreen: abrir
+// Ritmo fecha Construir/Mapa/Despensa/seleção/gaveta e vice-versa.
+// Renderize FORA de contêineres com transform/filter/z-index (header,
+// coluna do minimapa) para a escala de z do theme.css valer de verdade.
+function AnchoredPopover(props: {
+  anchorRef: React.RefObject<HTMLElement | null>;
+  width: number;
+  label: string;
+  onClose: () => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const panelRef = useRef<HTMLElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const width = typeof window !== "undefined"
+    ? popoverWidth(props.width, window.innerWidth)
+    : props.width;
+  useLayoutEffect(() => {
+    const place = () => {
+      const anchorEl = props.anchorRef.current;
+      const panel = panelRef.current;
+      if (!anchorEl || !panel) return;
+      const a = anchorEl.getBoundingClientRect();
+      if (a.width === 0 && a.height === 0) { props.onClose(); return; } // âncora sumiu (ex.: girou p/ desktop)
+      setPos(clampPopoverPosition(
+        { left: a.left, right: a.right, top: a.top, bottom: a.bottom },
+        { width: panel.offsetWidth, height: panel.offsetHeight },
+        { width: window.innerWidth, height: window.innerHeight },
+      ));
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("orientationchange", place);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("orientationchange", place);
+    };
+  }, [props.anchorRef, width]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props]);
+  return (
+    <>
+      <button type="button" aria-label={`Fechar: ${props.label}`} onClick={props.onClose}
+        className="fixed inset-0 z-[39] cursor-default" />
+      <section
+        ref={panelRef}
+        role="dialog" aria-label={props.label}
+        className={`floating-popover glass-panel modal-in fixed z-40 ${props.className ?? ""}`}
+        style={{
+          left: pos?.left ?? 8,
+          top: pos?.top ?? 8,
+          width,
+          maxHeight: "calc(100dvh - 16px)",
+          visibility: pos ? "visible" : "hidden",
+        }}
+      >
+        {props.children}
+      </section>
+    </>
+  );
+}
+
+// ------------------------------------------------- trilha de progressão
+// A cadeia Acampamento → … → Reino numa olhada: etapa atual destacada,
+// requisitos da próxima com x/y e barra, desbloqueios, gargalo e o
+// próximo objetivo curto. Os Objetivos da coroa (lista completa, mais
+// abaixo na aba Reino) alimentam o "próximo passo" daqui — sem duplicar.
+function ProgressionTrail(props: { snap: GameState }) {
+  const { snap } = props;
+  const prog = progressionState(snap);
+  const stageIdx = Math.max(0, Math.min(TIERS.length - 1, prog.stage));
+  const nextObjective = OBJECTIVES.find((o) => !snap.objectivesDone.includes(o.id));
+  const nextPr = nextObjective ? objectiveProgress(snap, nextObjective.id) : null;
+  return (
+    <section aria-label="Trilha de progressão do reino"
+      className="rounded-2xl border border-[rgba(232,196,118,0.4)] bg-[linear-gradient(165deg,rgba(92,66,38,0.55),rgba(48,34,20,0.6))] p-3">
+      <h3 className="font-display flex items-center gap-2 font-bold">
+        <Crown className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
+        Trilha do reino · {prog.stageName}
+        {prog.nextStageName ? (
+          <span className="text-[12px] font-bold text-[var(--dim)]">→ {prog.nextStageName}</span>
+        ) : null}
+      </h3>
+      <ol className="mt-2.5 grid grid-cols-6 gap-1" aria-label={`Etapa atual: ${prog.stageName}, ${stageIdx + 1} de ${TIERS.length}`}>
+        {TIERS.map((t, i) => {
+          const done = i < stageIdx;
+          const current = i === stageIdx;
+          return (
+            <li key={t.name} aria-current={current ? "step" : undefined}
+              className="flex min-w-0 flex-col items-center gap-1 text-center">
+              <span aria-hidden className={`grid h-7 w-7 place-items-center rounded-full border text-[11px] font-black ${
+                current
+                  ? "border-[var(--gold-soft)] bg-[linear-gradient(180deg,var(--moss-1),var(--moss-3))] text-[#fdf6da] shadow-[0_0_0_2px_rgba(240,205,130,0.55)]"
+                  : done
+                    ? "border-[rgba(232,196,118,0.7)] bg-[rgba(201,151,63,0.35)] text-[var(--accent-bright)]"
+                    : "border-[rgba(232,196,118,0.25)] bg-black/30 text-[var(--dim)]"
+              }`}>
+                {done ? "✓" : i + 1}
+              </span>
+              <span className={`w-full break-words text-[10px] font-bold leading-tight sm:text-[11px] ${
+                current ? "text-[var(--accent-bright)]" : done ? "text-[var(--parchment-dim)]" : "text-[var(--dim)]"
+              }`}>
+                {t.name}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      {prog.reqs.length > 0 && (
+        <div className="mt-3">
+          <p className="text-[13px] font-black">
+            Para virar {prog.nextStageName ?? "a próxima etapa"}:
+          </p>
+          <ul className="mt-1.5 space-y-1.5">
+            {prog.reqs.map((r) => (
+              <li key={r.id} className="text-[13px]">
+                <span className="flex items-baseline justify-between gap-2">
+                  <span className={r.done ? "font-bold text-[var(--hope)]" : "font-semibold"}>
+                    {r.done ? "✓ " : "○ "}{r.label}
+                  </span>
+                  <span className="shrink-0 font-black tabular-nums text-[var(--parchment-dim)]">
+                    {fmt(r.current)}/{fmt(r.target)}
+                  </span>
+                </span>
+                <span className="mt-0.5 block h-1.5 overflow-hidden rounded-full bg-black/45"
+                  role="progressbar" aria-label={`${r.label}: ${fmt(r.current)} de ${fmt(r.target)}`}
+                  aria-valuenow={Math.min(r.current, r.target)} aria-valuemin={0} aria-valuemax={r.target}>
+                  <span className={`block h-full rounded-full transition-all ${r.done ? "bg-[var(--hope)]" : "bg-[var(--accent-bright)]"}`}
+                    style={{ width: `${r.target > 0 ? Math.min(100, (r.current / r.target) * 100) : 100}%` }} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {prog.unlocks.length > 0 && (
+        <p className="mt-2.5 text-[12.5px] leading-snug text-[var(--parchment-dim)]">
+          <strong className="text-[var(--text)]">Desbloqueia:</strong> {prog.unlocks.join(" · ")}
+        </p>
+      )}
+      {prog.bottleneck ? (
+        <p className="mt-2 rounded-xl border border-[#e8a37a]/50 bg-[#5a2c12]/55 px-3 py-2 text-[12.5px] font-semibold leading-snug text-[#ffe9dc]" role="status">
+          Gargalo agora: {prog.bottleneck}
+        </p>
+      ) : null}
+      <div className="mt-2 rounded-xl bg-black/30 px-3 py-2">
+        <p className="text-[13px] font-black leading-snug">
+          <Sparkles className="mr-1 inline h-4 w-4 text-[var(--accent-bright)]" aria-hidden />
+          Próximo objetivo: {prog.shortGoal}
+        </p>
+        {nextObjective && (
+          <p className="mt-0.5 text-[12px] font-semibold leading-snug text-[var(--dim)]">
+            Objetivo da coroa: {nextObjective.title}
+            {nextPr ? ` · ${nextPr.cur}/${nextPr.target}` : ""} — {nextObjective.hint}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------- estoque de minérios
+// Os 15 minérios com a cor real de cada um: quantidade, raridade, onde
+// nasce, para que serve e venda (1 ou todos) pelo preço do def. O
+// estoque antigo (barras, gemas, minérios legados) continua visível na
+// Despensa da coroa — aqui é a vitrine vendável da aba Terra.
+function OreStockPanel(props: {
+  snap: GameState;
+  doAction: (fn: (g: GameState) => string) => void;
+}) {
+  const { snap, doAction } = props;
+  const caves = snap.cavesFound?.length ?? 0;
+  return (
+    <section aria-label="Minérios do reino">
+      <h3 className="font-display mb-1 flex items-center gap-2 font-bold">
+        <Gem className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden /> Minérios e gemas
+      </h3>
+      <p className="mb-2 text-[13px] leading-snug text-[var(--dim)]">
+        Mineiros tiram dos veios o que a meta pede; gema e metal raro valem
+        ouro de verdade — venda aqui quando o cofre apertar.
+        {caves > 0
+          ? ` Cavernas descobertas: ${caves} (marcadas com discrição no minimapa).`
+          : " Cavernas ainda não descobertas não aparecem em mapa nenhum."}
+      </p>
+      <ul className="grid gap-1.5 sm:grid-cols-2">
+        {ORE_DEFS.map((def) => {
+          const qty = Math.floor(snap.oreStock?.[def.id] ?? 0);
+          const gated = snap.tier < def.minTier;
+          return (
+            <li key={def.id} className={`rounded-xl bg-black/20 p-2.5 ${qty === 0 ? "opacity-70" : ""}`}>
+              <p className="flex items-center gap-2 text-[13.5px] font-bold leading-tight">
+                <span aria-hidden className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/60"
+                  style={{ background: def.color, boxShadow: `inset 0 0 0 2px ${def.accent}` }} />
+                <span className="min-w-0 flex-1 truncate">{def.name}</span>
+                <span className="shrink-0 text-[15px] font-black tabular-nums">{fmt(qty)}</span>
+              </p>
+              <p className="mt-0.5 text-[11.5px] font-medium leading-snug text-[var(--dim)]">
+                {def.rarity} · {def.where} · {def.use}
+                {gated ? ` · libera ao virar ${TIERS[def.minTier]?.name ?? "etapa maior"}` : ""}
+              </p>
+              <div className="mt-1.5 flex gap-1.5">
+                <button type="button" disabled={qty < 1}
+                  onClick={() => doAction((g) => sellOre(g, def.id, 1))}
+                  aria-label={`Vender 1 de ${def.name} por ${def.price} de ouro`}
+                  className="btn-ghost min-h-11 flex-1 rounded-lg px-2 py-1.5 text-[12px] font-bold disabled:opacity-40">
+                  Vender 1 · {def.price} ouro
+                </button>
+                <button type="button" disabled={qty < 1}
+                  onClick={() => doAction((g) => sellOre(g, def.id, qty))}
+                  aria-label={`Vender todos os ${qty} de ${def.name} por ${qty * def.price} de ouro`}
+                  className="btn-ghost min-h-11 flex-1 rounded-lg px-2 py-1.5 text-[12px] font-bold disabled:opacity-40">
+                  Vender todos · {fmt(qty * def.price)}
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 
 // Qualidade/distância de renderização: preferência do aparelho, padrão
 // Automática (o governador de quadro decide conforme o celular aguenta).
@@ -997,8 +1245,10 @@ function MenuScreen(props: {
   onWorldsChanged: () => void;
   onRecoverLocal: (copy: LocalSaveCopy) => void;
 }) {
-  const [kingdom, setKingdom] = useState("Valdora");
-  const [king, setKing] = useState("Rei Tomas");
+  // sem nome padrão fixo: cada criação nasce com uma sugestão variada
+  // (dado ao lado do campo sorteia outra; campo vazio também sorteia)
+  const [kingdom, setKingdom] = useState(() => suggestKingdomName());
+  const [king, setKing] = useState(() => suggestKingName());
   const [difficulty, setDifficulty] = useState<GameState["difficulty"]>("normal");
   const [startPos, setStartPos] = useState<GameState["startPos"]>("aleatorio");
   const [worldSize, setWorldSize] = useState<WorldSizeId>("medio");
@@ -1037,7 +1287,7 @@ function MenuScreen(props: {
     setGenerating(true);
     // deixa a tela pintar "Gerando o mundo…" antes da geração síncrona
     setTimeout(() => {
-      props.onNew(newGame({ kingdomName: kingdom, kingName: king, difficulty, startPos, seed, worldSize }));
+      props.onNew(newGame({ kingdomName: kingdom.trim() || suggestKingdomName(), kingName: king.trim() || suggestKingName(), difficulty, startPos, seed, worldSize }));
     }, 70);
   };
   const lastPlayed = (iso: string) =>
@@ -1253,18 +1503,34 @@ function MenuScreen(props: {
                 </button>
               </div>
               <div className="grid gap-2.5 sm:grid-cols-2">
-                <label className="block">
-                  <span className="mb-1 block text-[13px] font-semibold text-[var(--parchment-dim)]">Nome do reino</span>
-                  <input aria-label="Nome do reino" value={kingdom} maxLength={28}
-                    onChange={(e) => setKingdom(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border)] bg-black/30 px-3 py-2.5 text-base text-[var(--text)] outline-none focus:border-[var(--accent-bright)]" />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[13px] font-semibold text-[var(--parchment-dim)]">Seu nome</span>
-                  <input aria-label="Nome do soberano" value={king} maxLength={28}
-                    onChange={(e) => setKing(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border)] bg-black/30 px-3 py-2.5 text-base text-[var(--text)] outline-none focus:border-[var(--accent-bright)]" />
-                </label>
+                <div>
+                  <label className="mb-1 block text-[13px] font-semibold text-[var(--parchment-dim)]" htmlFor="novo-reino-nome">Nome do reino</label>
+                  <div className="flex gap-1.5">
+                    <input id="novo-reino-nome" aria-label="Nome do reino" value={kingdom} maxLength={28}
+                      placeholder="Um nome digno de crônica…"
+                      onChange={(e) => setKingdom(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-black/30 px-3 py-2.5 text-base text-[var(--text)] outline-none focus:border-[var(--accent-bright)]" />
+                    <button type="button" onClick={() => setKingdom(suggestKingdomName())}
+                      aria-label="Sortear outro nome de reino" title="Sortear outro nome"
+                      className="btn-ghost grid min-h-11 w-11 shrink-0 place-items-center rounded-lg">
+                      <Dices className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[13px] font-semibold text-[var(--parchment-dim)]" htmlFor="novo-reino-rei">Seu nome</label>
+                  <div className="flex gap-1.5">
+                    <input id="novo-reino-rei" aria-label="Nome do soberano" value={king} maxLength={28}
+                      placeholder="Como a crônica vai te chamar?"
+                      onChange={(e) => setKing(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-black/30 px-3 py-2.5 text-base text-[var(--text)] outline-none focus:border-[var(--accent-bright)]" />
+                    <button type="button" onClick={() => setKing(suggestKingName())}
+                      aria-label="Sortear outro nome de soberano" title="Sortear outro nome"
+                      className="btn-ghost grid min-h-11 w-11 shrink-0 place-items-center rounded-lg">
+                      <Dices className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
+                    </button>
+                  </div>
+                </div>
               </div>
               <div className="mt-3">
                 <span className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold text-[var(--parchment-dim)]">
@@ -1822,6 +2088,23 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
       ctx.lineTo(ox + wp.x * sx - 3, oy + wp.y * sy + 2.4);
       ctx.closePath(); ctx.fill();
     }
+    // cavernas: só as descobertas (cavesFound) ganham marcador discreto —
+    // caverna/diamante não descoberto não vaza para mapa nenhum
+    {
+      const seenCaves = new Set<string>();
+      for (const node of resourceNodes()) {
+        if (!node.caveId || seenCaves.has(node.caveId)) continue;
+        if (!(g.cavesFound ?? []).includes(node.caveId)) continue;
+        seenCaves.add(node.caveId);
+        const cxp = ox + node.x * sx, cyp = oy + node.y * sy;
+        ctx.fillStyle = "#241a2e";
+        ctx.strokeStyle = "rgba(232,196,118,0.85)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cxp, cyp + 1.6, 3.2, Math.PI, 0);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+    }
     if (g.disaster) {
       ctx.fillStyle = "#e06a4a";
       ctx.beginPath(); ctx.arc(ox + g.disaster.x * sx, oy + g.disaster.y * sy, 3.4, 0, Math.PI * 2); ctx.fill();
@@ -1948,7 +2231,7 @@ function JourneyMap(props: {
 
   const clampCam = useCallback((c: { cx: number; cy: number; scale: number }) => {
     const fit = Math.min(size.w / WORLD_W, size.h / WORLD_H) * 0.9;
-    const scale = Math.max(fit, Math.min(1.8, c.scale));
+    const scale = Math.max(fit, Math.min(journeyMaxScale(size.w), c.scale));
     return {
       scale,
       cx: Math.max(-WORLD_OX - 200, Math.min(WORLD_W - WORLD_OX + 200, c.cx)),
@@ -2124,6 +2407,7 @@ function JourneyMap(props: {
       if (showResources) {
         for (const node of resourceNodes()) {
           if (!exploredAt(snap, node.x, node.y)) continue;
+          if (node.caveId && !(snap.cavesFound ?? []).includes(node.caveId)) continue;
           const gone = nodeDepleted(snap, node);
           ctx.globalAlpha = gone ? 0.3 : 0.95;
           ctx.fillStyle = RESOURCE_NODE_LABELS[node.kind].color;
@@ -2179,13 +2463,18 @@ function JourneyMap(props: {
   const zoomBy = (factor: number) => {
     if (cam) setCam(clampCam({ ...cam, scale: cam.scale * factor }));
   };
+  // resize/rotação: reclampa no limite do novo breakpoint sem salto —
+  // só mexe se a escala atual ficou fora do teto/piso novo
+  useEffect(() => {
+    setCam((c) => (c ? clampCam(c) : c));
+  }, [clampCam]);
   const share = Math.round(exploredShare(snap) * 100);
   const selKnown = selected ? exploredAt(snap, selected.x, selected.y) : false;
   const coords = (x: number, y: number) =>
     `X ${Math.round(x - CAPITAL.x)} · Z ${Math.round(y - CAPITAL.y)}`;
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-[#10131f] pt-safe pb-safe" role="dialog" aria-label="Mapa do mundo">
+    <div className="fixed inset-0 z-[55] flex flex-col bg-[#10131f] pt-safe pb-safe" role="dialog" aria-label="Mapa do mundo">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
         <MapIcon className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
         <div className="min-w-[150px] flex-1 leading-tight">
@@ -2226,7 +2515,7 @@ function JourneyMap(props: {
             onClick={() => cam && setCam(clampCam({ cx: CAPITAL.x, cy: CAPITAL.y, scale: Math.max(cam.scale, 0.55) }))}>
             <LocateFixed className="h-5 w-5" aria-hidden />
           </button>
-          <button type="button" className="journey-tool" aria-label="Aproximar o mapa" title="Aproximar" onClick={() => zoomBy(1.45)}>
+          <button type="button" className="journey-tool" disabled={!cam || cam.scale >= journeyMaxScale(size.w) - 0.001} aria-label="Aproximar o mapa" title="Aproximar" onClick={() => zoomBy(1.45)}>
             <ZoomIn className="h-5 w-5" aria-hidden />
           </button>
           <button type="button" className="journey-tool" aria-label="Afastar o mapa" title="Afastar" onClick={() => zoomBy(1 / 1.45)}>
@@ -2380,6 +2669,7 @@ interface StockRow {
   forecastKey?: string; reserved?: number; incoming?: number;
   go?: { label: string; layer?: MapLayer; tab?: Tab };
   warn?: boolean; detail?: string;
+  color?: string; accent?: string; // bolinha da cor real (minérios)
 }
 function StockPanel(props: {
   snap: GameState;
@@ -2463,21 +2753,22 @@ function StockPanel(props: {
     {
       id: "minerais", name: "Minerais e metais",
       rows: [
-        { id: "carvao", name: "Carvão mineral", icon: Flame, qty: snap.goods.carvao ?? 0,
-          source: "Veios de carvão nas colinas e montanhas", use: "Fundir minério na forja (3 lenhas substituem 1 carvão)",
-          reserveKey: "carvao", forecastKey: "carvao", reserved: demand.carvao.reserved,
-          go: { label: "Ver veios (camada Recursos)", layer: "recursos" } },
-        { id: "min-ferro", name: "Minério de ferro", icon: Pickaxe, qty: snap.ores?.ferro ?? 0, cap,
-          source: "Veios de ferro em montanha e colina", use: "2 minérios + carvão = 1 barra de ferro na forja",
-          reserveKey: "minerioFerro", forecastKey: "minerioFerro", reserved: demand.minerioFerro.reserved,
-          go: { label: "Ver veios (camada Recursos)", layer: "recursos" } },
-        { id: "min-cobre", name: "Minério de cobre", icon: Pickaxe, qty: snap.ores?.cobre ?? 0, cap,
-          source: "Veios de cobre em colina, montanha e deserto", use: "2 minérios + carvão = 1 barra de cobre",
-          reserveKey: "minerioCobre", reserved: demand.minerioCobre.reserved,
-          go: { label: "Ver veios (camada Recursos)", layer: "recursos" } },
-        { id: "min-ouro", name: "Minério de ouro", icon: Gem, qty: snap.ores?.ouro ?? 0, cap,
-          source: "Veios raros de montanha alta", use: "2 minérios + carvão = 1 barra de ouro",
-          go: { label: "Ver veios (camada Recursos)", layer: "recursos" } },
+        ...ORE_DEFS.map((def): StockRow => {
+          const legacy = def.id === "carvao" ? (snap.goods.carvao ?? 0)
+            : def.id === "ferro" ? (snap.ores?.ferro ?? 0)
+            : def.id === "cobre" ? (snap.ores?.cobre ?? 0)
+            : def.id === "ouro" ? (snap.ores?.ouro ?? 0) : 0;
+          return {
+            id: `ore-${def.id}`, name: def.name, icon: Gem,
+            qty: snap.oreStock?.[def.id] ?? 0, cap,
+            color: def.color, accent: def.accent,
+            source: def.where, use: def.use,
+            detail: `${def.rarity} · vende por ${def.price} ouro na aba Terra`
+              + (snap.tier < def.minTier ? ` · libera ao virar ${TIERS[def.minTier]?.name}` : "")
+              + (legacy > 0 ? ` · +${fmt(legacy)} no estoque antigo` : ""),
+            go: { label: "Vender minérios (aba Terra)", tab: "terra" as Tab },
+          };
+        }),
         { id: "barra-ferro", name: "Barra de ferro", icon: Anvil, qty: snap.iron, cap,
           source: "Forja: minério de ferro fundido com carvão", use: "Ferramentas e armaduras de ferro, obras avançadas",
           go: { label: "Ir à forja (aba Reino)", tab: "reino" } },
@@ -2521,7 +2812,7 @@ function StockPanel(props: {
     .map((cat) => ({ ...cat, rows: cat.rows.filter((r) => !q || r.name.toLowerCase().includes(q)) }))
     .filter((cat) => cat.rows.length > 0);
   return (
-    <section className="glass-panel modal-in absolute right-2 top-full z-40 mt-1.5 flex max-h-[78dvh] w-[min(460px,calc(100vw-16px))] flex-col rounded-3xl p-3" aria-label="Estoque do reino por categorias">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
           <Package className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Despensa da coroa
@@ -2565,7 +2856,10 @@ function StockPanel(props: {
                       aria-label={`${row.name}: ${fmt(row.qty)}${row.cap ? ` de ${fmt(row.cap)}` : ""}. Toque para origem, uso e meta`}
                       className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left">
                       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[rgba(201,151,63,0.22)]">
-                        <Icon className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden />
+                        {row.color
+                          ? <span aria-hidden className="h-4 w-4 rounded-full border border-black/60"
+                              style={{ background: row.color, boxShadow: `inset 0 0 0 2px ${row.accent ?? row.color}` }} />
+                          : <Icon className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden />}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13.5px] font-bold leading-tight">{row.name}</span>
@@ -2644,7 +2938,7 @@ function StockPanel(props: {
           </div>
         ))}
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -2718,13 +3012,15 @@ function GameScreen(props: GameScreenProps) {
   const [hintOpen, setHintOpen] = useState(true);
   const [photo, setPhoto] = useState(false);
   const [layer, setLayer] = useState<MapLayer>("nenhuma");
-  const [layerMenuOpen, setLayerMenuOpen] = useState(false);
   const [agentInfo, setAgentInfo] = useState<AgentInfo | null>(null);
   const [photoLabels, setPhotoLabels] = useState(false);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [objectiveHidden, setObjectiveHidden] = useState(false);
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const speedAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const resourcesAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const mapAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [minimapOpen, setMinimapOpen] = useState(() => {
     try { return localStorage.getItem("reino-minimap") !== "0"; } catch { return true; }
   });
@@ -2741,7 +3037,6 @@ function GameScreen(props: GameScreenProps) {
     if (except !== "build") setBuildMenuOpen(false);
     if (except !== "map") setMapMenuOpen(false);
     if (except !== "resources") setResourcesOpen(false);
-    setLayerMenuOpen(false);
     if (except !== "selection") props.setSelected(null);
     if (except !== "panel") props.setPanelOpen(false);
     if (except !== "fishing") {
@@ -3030,10 +3325,7 @@ function GameScreen(props: GameScreenProps) {
     const renderer = rendererRef.current;
     const g = gameRef.current;
     if (!renderer || !g) return;
-    setBuildMenuOpen(false);
-    setMapMenuOpen(false);
-    setResourcesOpen(false);
-    props.setPanelOpen(false);
+    closeFloating("selection");
     const w = renderer.worldFromScreen(sx, sy);
     const reach = Math.min(46, Math.max(22, 28 / renderer.scale));
     // coleta da estação: tocar pega, com estrelinhas e texto flutuante
@@ -3341,7 +3633,7 @@ function GameScreen(props: GameScreenProps) {
     setBuildMenuOpen(false);
     setMapMenuOpen(false);
     setResourcesOpen(false);
-    setLayerMenuOpen(false);
+    setSpeedMenuOpen(false);
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* o gesto segue sem captura */ }
     const pt = canvasPoint(e);
     pointersRef.current.set(e.pointerId, pt);
@@ -3562,11 +3854,22 @@ function GameScreen(props: GameScreenProps) {
       props.onExitToMenu();
     });
   };
+  // Ponto único de zoom da câmera principal no App: renderer.zoomAt
+  // clampada pelo limite do breakpoint (engine-core cameraZoomLimits —
+  // tablet/PC aproximam mais, celular mantém o teto). Pinça e roda
+  // acumulam em camInputRef e deságuam no mesmo zoomAt do quadro.
   const zoomStep = (factor: number) => {
     const renderer = rendererRef.current;
     if (!renderer) return;
     renderer.zoomAt(renderer.viewW / 2, renderer.viewH / 2, factor);
   };
+  const zoomRenderer = rendererRef.current;
+  const maxZoomPct = zoomRenderer
+    ? Math.round((zoomRenderer.maxZoom() / Math.max(0.0001, zoomRenderer.homeZoom())) * 100)
+    : Number.POSITIVE_INFINITY;
+  const minZoomPct = zoomRenderer
+    ? Math.round((zoomRenderer.minZoom() / Math.max(0.0001, zoomRenderer.homeZoom())) * 100)
+    : 0;
 
   // Pesca: lançar, esperar a mordida, puxar e fisgar na zona certa.
   const castLine = () => {
@@ -3666,6 +3969,7 @@ function GameScreen(props: GameScreenProps) {
       };
       if (e.key === "n" || e.key === "N") openInbox();
       else if (e.key === "j" || e.key === "J" || e.key === "0") {
+        if (!journeyOpenRef.current) closeFloating();
         setJourneyOpen(!journeyOpenRef.current);
       }
       else if (e.key === "Escape") {
@@ -3677,7 +3981,6 @@ function GameScreen(props: GameScreenProps) {
         else if (mapMenuOpen) setMapMenuOpen(false);
         else if (speedMenuOpen) setSpeedMenuOpen(false);
         else if (resourcesOpen) setResourcesOpen(false);
-        else if (layerMenuOpen) setLayerMenuOpen(false);
         else if (props.selected) props.setSelected(null);
         else if (props.panelOpen) props.setPanelOpen(false);
         else { setTool("mover"); if (rendererRef.current) rendererRef.current.ghost = null; setDrawInfo(""); }
@@ -3717,7 +4020,7 @@ function GameScreen(props: GameScreenProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [buildMenuOpen, layerMenuOpen, photo, props, fishing, mapMenuOpen, resourcesOpen, journeyOpen, gridMode, speedMenuOpen]);
+  }, [buildMenuOpen, photo, props, fishing, mapMenuOpen, resourcesOpen, journeyOpen, gridMode, speedMenuOpen]);
 
   if (!snap) return <div className="flex min-h-dvh items-center justify-center">Carregando o reino…</div>;
   const nextObjective = OBJECTIVES.find((o) => !snap.objectivesDone.includes(o.id));
@@ -3888,7 +4191,7 @@ function GameScreen(props: GameScreenProps) {
                   className={`speed-btn grid h-10 min-w-10 place-items-center rounded-full px-1.5 ${speed === 0 ? "speed-btn-active" : ""}`}>
                   <Pause className="h-4 w-4" aria-hidden />
                 </button>
-                <button type="button" aria-haspopup="true" aria-expanded={speedMenuOpen}
+                <button ref={speedAnchorRef} type="button" aria-haspopup="true" aria-expanded={speedMenuOpen}
                   aria-label={`Velocidade do tempo: ${speed === 0 ? "pausado" : `${speed}x`}. Tocar para escolher pausa, 1x, 2x, 4x, 12x ou 30x`}
                   onClick={() => {
                     if (speedMenuOpen) setSpeedMenuOpen(false);
@@ -3899,36 +4202,8 @@ function GameScreen(props: GameScreenProps) {
                   <ChevronDown className={`h-3.5 w-3.5 transition-transform ${speedMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
               </div>
-              {speedMenuOpen && (
-                <>
-                  <button type="button" aria-label="Fechar o menu de velocidade" onClick={() => setSpeedMenuOpen(false)}
-                    className="fixed inset-0 z-40 cursor-default" />
-                  <section className="speed-popover glass-panel modal-in absolute right-0 top-[calc(100%+8px)] z-50 w-[min(300px,calc(100vw-16px))] rounded-3xl p-3"
-                    role="dialog" aria-label="Escolher a velocidade do tempo">
-                    <h3 className="mb-2 flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
-                      <Gauge className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Ritmo do reino
-                    </h3>
-                    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Velocidades do tempo">
-                      {SPEED_OPTIONS.map((opt) => (
-                        <button key={opt.value} type="button" aria-label={opt.aria} title={opt.title}
-                          aria-pressed={speed === opt.value}
-                          onClick={() => { props.setSpeed(opt.value); setSpeedMenuOpen(false); }}
-                          className={`speed-option btn-ghost min-h-11 rounded-2xl px-1.5 py-2 text-center ${speed === opt.value ? "speed-option-active" : ""}`}>
-                          <span className="flex items-center justify-center gap-1 text-[14px] font-black leading-tight">
-                            {opt.value === 0 ? <Pause className="h-3.5 w-3.5" aria-hidden /> : null}{opt.label}
-                          </span>
-                          <span className="mt-0.5 block text-[10.5px] font-semibold leading-tight opacity-80">{opt.hint}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <p className="mt-2 px-0.5 text-[11.5px] font-medium leading-snug text-[var(--dim)]">
-                      12x e 30x atravessam a espera: o reino avança de verdade, dia após dia.
-                    </p>
-                  </section>
-                </>
-              )}
             </div>
-            <button type="button" aria-expanded={resourcesOpen}
+            <button ref={resourcesAnchorRef} type="button" aria-haspopup="true" aria-expanded={resourcesOpen}
               aria-label={resourcesOpen ? "Fechar detalhes dos recursos" : "Ver todos os recursos do reino"}
               title="Todos os recursos"
               onClick={() => {
@@ -3979,17 +4254,166 @@ function GameScreen(props: GameScreenProps) {
           </div>
         </div>
 
-        {resourcesOpen && (
-          <StockPanel
-            snap={snap}
-            saveNote={props.saveNote}
-            doAction={props.doAction}
-            onClose={() => setResourcesOpen(false)}
-            onGoLayer={(layerId) => { setResourcesOpen(false); setLayer(layerId); }}
-            onGoTab={(tabId) => { setResourcesOpen(false); closeFloating("panel"); props.setTab(tabId); props.setPanelOpen(true); }}
-          />
-        )}
       </header>
+
+      {/* popovers ancorados (padrão único, clamp nas 4 bordas) */}
+      {speedMenuOpen && (
+        <AnchoredPopover anchorRef={speedAnchorRef} width={300}
+          label="Escolher a velocidade do tempo"
+          onClose={() => setSpeedMenuOpen(false)}
+          className="speed-popover scroll-thin overflow-y-auto rounded-3xl p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <h3 className="flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
+                        <Gauge className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Ritmo do reino
+                      </h3>
+                      <button type="button" aria-label="Fechar o menu de velocidade" onClick={() => setSpeedMenuOpen(false)}
+                        className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
+                        <X className="h-5 w-5" aria-hidden />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Velocidades do tempo">
+                      {SPEED_OPTIONS.map((opt) => (
+                        <button key={opt.value} type="button" aria-label={opt.aria} title={opt.title}
+                          aria-pressed={speed === opt.value}
+                          onClick={() => { props.setSpeed(opt.value); setSpeedMenuOpen(false); }}
+                          className={`speed-option btn-ghost min-h-11 rounded-2xl px-1.5 py-2 text-center ${speed === opt.value ? "speed-option-active" : ""}`}>
+                          <span className="flex items-center justify-center gap-1 text-[14px] font-black leading-tight">
+                            {opt.value === 0 ? <Pause className="h-3.5 w-3.5" aria-hidden /> : null}{opt.label}
+                          </span>
+                          <span className="mt-0.5 block text-[10.5px] font-semibold leading-tight opacity-80">{opt.hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mt-2 px-0.5 text-[11.5px] font-medium leading-snug text-[var(--dim)]">
+                      12x e 30x atravessam a espera: o reino avança de verdade, dia após dia.
+                    </p>
+                          </AnchoredPopover>
+      )}
+      {resourcesOpen && (
+        <AnchoredPopover anchorRef={resourcesAnchorRef} width={460}
+          label="Estoque do reino por categorias"
+          onClose={() => setResourcesOpen(false)}
+          className="flex flex-col overflow-hidden rounded-3xl p-3">
+          <StockPanel
+          snap={snap}
+          saveNote={props.saveNote}
+          doAction={props.doAction}
+          onClose={() => setResourcesOpen(false)}
+          onGoLayer={(layerId) => { setResourcesOpen(false); setLayer(layerId); }}
+          onGoTab={(tabId) => { setResourcesOpen(false); closeFloating("panel"); props.setTab(tabId); props.setPanelOpen(true); }}
+          />
+        </AnchoredPopover>
+      )}
+      {mapMenuOpen && (
+        <AnchoredPopover anchorRef={mapAnchorRef} width={288}
+          label="Menu do mapa"
+          onClose={() => setMapMenuOpen(false)}
+          className="scroll-thin overflow-y-auto rounded-3xl p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                      <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
+                        <Compass className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Mapa
+                      </h3>
+                      <button type="button" aria-label="Fechar menu do mapa" onClick={() => setMapMenuOpen(false)}
+                        className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
+                        <X className="h-5 w-5" aria-hidden />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5" role="group" aria-label="Zoom do mapa">
+                      <button type="button" aria-label="Afastar mapa" disabled={zoomPct <= minZoomPct + 1} onClick={() => zoomStep(1 / 1.4)}
+                        className="btn-ghost flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                        <ZoomOut className="h-4 w-4" aria-hidden /> Afastar
+                      </button>
+                      <span className="min-w-12 text-center text-[12.5px] font-black" aria-label={`Zoom atual ${zoomPct} por cento`}>{zoomPct}%</span>
+                      <button type="button" aria-label={zoomPct >= maxZoomPct - 1 ? "Aproximar mapa (já no zoom máximo desta tela)" : "Aproximar mapa"} disabled={zoomPct >= maxZoomPct - 1} onClick={() => zoomStep(1.4)}
+                        className="btn-ghost flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                        <ZoomIn className="h-4 w-4" aria-hidden /> Aproximar
+                      </button>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                      <button type="button" onClick={() => {
+                          const r = rendererRef.current;
+                          if (r) r.centerOn(CAPITAL.x, CAPITAL.y, r.homeZoom());
+                          setMapMenuOpen(false);
+                        }}
+                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                        <LocateFixed className="h-4 w-4" aria-hidden /> Casa Central
+                      </button>
+                      <button type="button" onClick={() => { setMapMenuOpen(false); setJourneyOpen(true); }}
+                        aria-label="Abrir o mapa do mundo em tela cheia, com névoa de exploração e marcadores (tecla J)"
+                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                        <MapIcon className="h-4 w-4" aria-hidden /> Mapa do mundo
+                      </button>
+                      <button type="button" aria-pressed={soundOn}
+                        aria-label={soundOn ? "Desligar som ambiente" : "Ligar som ambiente"}
+                        onClick={() => {
+                          const on = soundRef.current?.toggle() ?? false;
+                          setSoundOn(on);
+                          if (on) props.pushToasts(["Som ambiente ligado: vento, pássaros, marteladas e o sino da Casa Central."]);
+                        }}
+                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                        {soundOn ? <Volume2 className="h-4 w-4" aria-hidden /> : <VolumeX className="h-4 w-4" aria-hidden />}
+                        Som {soundOn ? "ligado" : "desligado"}
+                      </button>
+                      <button type="button" onClick={() => { setMapMenuOpen(false); setPhoto(true); }}
+                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                        <Camera className="h-4 w-4" aria-hidden /> Foto
+                      </button>
+                    </div>
+                    <p className="mb-1.5 mt-3 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-[var(--dim)]">
+                      <Grid3x3 className="h-3.5 w-3.5" aria-hidden /> Grade de quadrados (G)
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Grade de quadrados de construção: preferência salva no aparelho">
+                      {([["sempre", "Sempre"], ["construir", "Ao construir"], ["desligada", "Sem grade"]] as [GridMode, string][]).map(([id, label]) => (
+                        <button key={id} type="button" aria-pressed={gridMode === id}
+                          aria-label={`Grade de quadrados ${GRID_LABELS[id]}`}
+                          onClick={() => setGridMode(id)}
+                          className="btn-ghost rounded-xl px-1 py-2 text-[12px] font-bold">
+                          {gridMode === id ? "● " : ""}{label}
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" aria-pressed={fs}
+                      aria-label={fs ? "Sair da tela cheia" : "Jogar em tela cheia imersiva, escondendo as barras do navegador"}
+                      onClick={() => (fs ? exitFullscreen() : enterFullscreen())}
+                      className="btn-ghost mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                      {fs ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize className="h-4 w-4" aria-hidden />}
+                      {fs ? "Sair da tela cheia" : "Tela cheia imersiva"}
+                    </button>
+                    <p className="mb-1.5 mt-3 text-[11px] font-black uppercase tracking-wide text-[var(--dim)]">Camadas (tecla L)</p>
+                    <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Camadas do mapa">
+                      {([
+                        ["nenhuma", "Mapa limpo"],
+                        ["fertilidade", "Fertilidade"],
+                        ["cobertura", "Cobertura"],
+                        ["felicidade", "Felicidade"],
+                        ["floresta", "🌲 Floresta"],
+                        ["logistica", "🛒 Logística"],
+                        ["recursos", "⛏ Recursos"],
+                      ] as [MapLayer, string][]).map(([id, label]) => (
+                        <button key={id} type="button" aria-pressed={layer === id}
+                          aria-label={`Camada ${label}`}
+                          onClick={() => { setLayer(id); setMapMenuOpen(false); }}
+                          className="btn-ghost rounded-xl px-2 py-2 text-[12.5px] font-bold">
+                          {layer === id ? "● " : ""}{label}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="mt-3 flex cursor-pointer items-center justify-between gap-2 rounded-xl bg-black/25 px-3 py-2 text-[12.5px] font-bold">
+                      Minimapa
+                      <input type="checkbox" checked={minimapOpen}
+                        aria-label="Mostrar minimapa"
+                        onChange={(e) => {
+                          setMinimapOpen(e.target.checked);
+                          try { localStorage.setItem("reino-minimap", e.target.checked ? "1" : "0"); } catch { /* vale na visita */ }
+                        }}
+                        className="h-4.5 w-4.5 accent-[#c9973f]" />
+                    </label>
+                    <p className="mt-2 text-[11px] leading-snug text-[var(--dim)]">
+                      Zoom é de construção; o mundo inteiro mora no mapa (toque no minimapa ou tecla J).
+                      Pinça aproxima · G gira a grade · N abre o sino.
+                    </p>
+                          </AnchoredPopover>
+      )}
 
       {/* área principal: mapa em tela cheia, painel como gaveta por cima */}
       <div className="relative flex min-h-0 flex-1">
@@ -4164,113 +4588,6 @@ function GameScreen(props: GameScreenProps) {
               {/* direita: um botão só de mapa (bússola) + minimapa recolhível.
                   Zoom é pinça/scroll/toque duplo — sem coluna ocupando a tela. */}
               <div className="absolute bottom-2 right-2 z-10 flex flex-col items-end gap-1.5">
-                {mapMenuOpen && (
-                  <section className="glass-panel modal-in scroll-thin max-h-[calc(100dvh-210px)] w-[min(288px,calc(100vw-24px))] overflow-y-auto rounded-3xl p-3" aria-label="Menu do mapa">
-                    <div className="mb-2 flex items-center justify-between">
-                      <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
-                        <Compass className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Mapa
-                      </h3>
-                      <button type="button" aria-label="Fechar menu do mapa" onClick={() => setMapMenuOpen(false)}
-                        className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full">
-                        <X className="h-5 w-5" aria-hidden />
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1.5" role="group" aria-label="Zoom do mapa">
-                      <button type="button" aria-label="Afastar mapa" onClick={() => zoomStep(1 / 1.4)}
-                        className="btn-ghost flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                        <ZoomOut className="h-4 w-4" aria-hidden /> Afastar
-                      </button>
-                      <span className="min-w-12 text-center text-[12.5px] font-black" aria-label={`Zoom atual ${zoomPct} por cento`}>{zoomPct}%</span>
-                      <button type="button" aria-label="Aproximar mapa" onClick={() => zoomStep(1.4)}
-                        className="btn-ghost flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                        <ZoomIn className="h-4 w-4" aria-hidden /> Aproximar
-                      </button>
-                    </div>
-                    <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                      <button type="button" onClick={() => {
-                          const r = rendererRef.current;
-                          if (r) r.centerOn(CAPITAL.x, CAPITAL.y, r.homeZoom());
-                          setMapMenuOpen(false);
-                        }}
-                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                        <LocateFixed className="h-4 w-4" aria-hidden /> Casa Central
-                      </button>
-                      <button type="button" onClick={() => { setMapMenuOpen(false); setJourneyOpen(true); }}
-                        aria-label="Abrir o mapa do mundo em tela cheia, com névoa de exploração e marcadores (tecla J)"
-                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                        <MapIcon className="h-4 w-4" aria-hidden /> Mapa do mundo
-                      </button>
-                      <button type="button" aria-pressed={soundOn}
-                        aria-label={soundOn ? "Desligar som ambiente" : "Ligar som ambiente"}
-                        onClick={() => {
-                          const on = soundRef.current?.toggle() ?? false;
-                          setSoundOn(on);
-                          if (on) props.pushToasts(["Som ambiente ligado: vento, pássaros, marteladas e o sino da Casa Central."]);
-                        }}
-                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                        {soundOn ? <Volume2 className="h-4 w-4" aria-hidden /> : <VolumeX className="h-4 w-4" aria-hidden />}
-                        Som {soundOn ? "ligado" : "desligado"}
-                      </button>
-                      <button type="button" onClick={() => { setMapMenuOpen(false); setPhoto(true); }}
-                        className="btn-ghost flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                        <Camera className="h-4 w-4" aria-hidden /> Foto
-                      </button>
-                    </div>
-                    <p className="mb-1.5 mt-3 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-[var(--dim)]">
-                      <Grid3x3 className="h-3.5 w-3.5" aria-hidden /> Grade de quadrados (G)
-                    </p>
-                    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Grade de quadrados de construção: preferência salva no aparelho">
-                      {([["sempre", "Sempre"], ["construir", "Ao construir"], ["desligada", "Sem grade"]] as [GridMode, string][]).map(([id, label]) => (
-                        <button key={id} type="button" aria-pressed={gridMode === id}
-                          aria-label={`Grade de quadrados ${GRID_LABELS[id]}`}
-                          onClick={() => setGridMode(id)}
-                          className="btn-ghost rounded-xl px-1 py-2 text-[12px] font-bold">
-                          {gridMode === id ? "● " : ""}{label}
-                        </button>
-                      ))}
-                    </div>
-                    <button type="button" aria-pressed={fs}
-                      aria-label={fs ? "Sair da tela cheia" : "Jogar em tela cheia imersiva, escondendo as barras do navegador"}
-                      onClick={() => (fs ? exitFullscreen() : enterFullscreen())}
-                      className="btn-ghost mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                      {fs ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize className="h-4 w-4" aria-hidden />}
-                      {fs ? "Sair da tela cheia" : "Tela cheia imersiva"}
-                    </button>
-                    <p className="mb-1.5 mt-3 text-[11px] font-black uppercase tracking-wide text-[var(--dim)]">Camadas (tecla L)</p>
-                    <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Camadas do mapa">
-                      {([
-                        ["nenhuma", "Mapa limpo"],
-                        ["fertilidade", "Fertilidade"],
-                        ["cobertura", "Cobertura"],
-                        ["felicidade", "Felicidade"],
-                        ["floresta", "🌲 Floresta"],
-                        ["logistica", "🛒 Logística"],
-                        ["recursos", "⛏ Recursos"],
-                      ] as [MapLayer, string][]).map(([id, label]) => (
-                        <button key={id} type="button" aria-pressed={layer === id}
-                          aria-label={`Camada ${label}`}
-                          onClick={() => setLayer(id)}
-                          className="btn-ghost rounded-xl px-2 py-2 text-[12.5px] font-bold">
-                          {layer === id ? "● " : ""}{label}
-                        </button>
-                      ))}
-                    </div>
-                    <label className="mt-3 flex cursor-pointer items-center justify-between gap-2 rounded-xl bg-black/25 px-3 py-2 text-[12.5px] font-bold">
-                      Minimapa
-                      <input type="checkbox" checked={minimapOpen}
-                        aria-label="Mostrar minimapa"
-                        onChange={(e) => {
-                          setMinimapOpen(e.target.checked);
-                          try { localStorage.setItem("reino-minimap", e.target.checked ? "1" : "0"); } catch { /* vale na visita */ }
-                        }}
-                        className="h-4.5 w-4.5 accent-[#c9973f]" />
-                    </label>
-                    <p className="mt-2 text-[11px] leading-snug text-[var(--dim)]">
-                      Zoom é de construção; o mundo inteiro mora no mapa (toque no minimapa ou tecla J).
-                      Pinça aproxima · G gira a grade · N abre o sino.
-                    </p>
-                  </section>
-                )}
                 {minimapOpen && (
                   <button
                     type="button"
@@ -4279,13 +4596,13 @@ function GameScreen(props: GameScreenProps) {
                     className="minimap-btn glass relative overflow-hidden rounded-2xl p-0.5"
                     onClick={() => { closeFloating(); setJourneyOpen(true); }}
                   >
-                    <canvas ref={minimapRef} width={126} height={88} className="block h-[52px] w-[76px] rounded-[14px] md:h-[66px] md:w-[96px]" aria-hidden />
+                    <canvas ref={minimapRef} width={248} height={168} className="block h-[52px] w-[76px] rounded-[14px] md:h-[66px] md:w-[96px] xl:h-[84px] xl:w-[124px]" aria-hidden />
                     <span className="absolute bottom-1 right-1 grid h-5 w-5 place-items-center rounded-md bg-black/60 text-[#ffe9b8]" aria-hidden>
                       <MapIcon className="h-3.5 w-3.5" />
                     </span>
                   </button>
                 )}
-                <button type="button" aria-expanded={mapMenuOpen}
+                <button ref={mapAnchorRef} type="button" aria-haspopup="true" aria-expanded={mapMenuOpen}
                   aria-label={mapMenuOpen ? "Fechar menu do mapa" : "Abrir menu do mapa: zoom, camadas, som e foto"}
                   title="Mapa: zoom, camadas, som e foto"
                   onClick={() => {
@@ -4456,7 +4773,7 @@ function GameScreen(props: GameScreenProps) {
 
         {/* gaveta de governo (desktop): flutua sobre o mapa, recolhe no botão */}
         {props.panelOpen && !photo && (
-          <aside className="panel-leather modal-in absolute bottom-2 right-2 top-2 z-30 hidden w-[min(396px,calc(100%-16px))] flex-col rounded-3xl border shadow-2xl md:flex" aria-label="Painel de governo">
+          <aside className="gov-drawer panel-leather modal-in absolute bottom-2 right-2 top-2 z-50 hidden w-[min(396px,calc(100%-16px))] flex-col rounded-3xl border shadow-2xl md:flex xl:w-[440px]" aria-label="Painel de governo">
             {tabNav}
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-4">{panel}</div>
           </aside>
@@ -4465,7 +4782,7 @@ function GameScreen(props: GameScreenProps) {
 
       {/* gaveta de governo (celular): folha sobre o mapa, acima da doca */}
       {props.panelOpen && !photo && (
-        <section className="panel-leather modal-in absolute inset-x-2 bottom-[calc(62px+env(safe-area-inset-bottom))] z-30 flex max-h-[min(64dvh,calc(100dvh-176px))] flex-col rounded-3xl border shadow-2xl md:hidden" aria-label="Painel de governo">
+        <section className="gov-drawer panel-leather modal-in absolute inset-x-2 bottom-[calc(62px+env(safe-area-inset-bottom))] z-50 flex max-h-[min(64dvh,calc(100dvh-176px))] flex-col rounded-3xl border shadow-2xl md:hidden" aria-label="Painel de governo">
           {tabNav}
           <div className="scroll-thin min-h-0 overflow-y-auto px-3 pb-3">{panel}</div>
         </section>
@@ -4548,6 +4865,8 @@ const BUILDING_ICONS: Record<string, typeof Hammer> = {
   hospital: Heart, queijaria: Egg, ferraria: ThermometerSun, tecelagem: Flower2,
   aqueduto: Droplets, estufa: Sprout, farol: Sun,
   espantalho: Sun, composteira: Leaf, colmeia: Sparkles, "caixa-entregas": Mail,
+  forja: Anvil, fundicao: Flame, fazenda: Wheat, "fazenda-galpao": Wheat, joalheria: Gem, lapidacao: Gem,
+  estabulo: Beef, "torre-vigia": Eye,
   "barril-chuva": CloudRain, "cisterna-chuva": Droplets, patio: Package,
 };
 function BuildMenu(props: {
@@ -4560,14 +4879,24 @@ function BuildMenu(props: {
   const [cat, setCat] = useState<string>("moradia");
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
+  // era necessária da obra: `tier` clássico ou o `minTier` novo do def
+  // (leitura defensiva enquanto o engine evolui a cadeia do ferreiro)
+  const requiredTier = (b: (typeof BUILDINGS)[number]) =>
+    Math.max(b.tier, (b as { minTier?: number }).minTier ?? 0);
+  // categoria/era: liberadas primeiro, depois as próximas eras em ordem —
+  // no celular a obra útil aparece sem rolar por cima das bloqueadas
   const list = BUILDINGS.filter((b) => q
     ? b.name.toLowerCase().includes(q) || b.desc.toLowerCase().includes(q)
       // "barril" acha "Barris de chuva": radical curto casa singular/plural
       || (q.length >= 4 && (b.name.toLowerCase().includes(q.slice(0, 5)) || b.desc.toLowerCase().includes(q.slice(0, 5))))
-    : b.cat === cat);
+    : b.cat === cat)
+    .slice()
+    .sort((a, b) =>
+      Number(snap.tier < requiredTier(a)) - Number(snap.tier < requiredTier(b))
+      || requiredTier(a) - requiredTier(b));
   return (
     <section
-      className="glass-panel modal-in absolute inset-x-2 bottom-2 z-20 max-h-[min(76%,calc(100dvh-190px))] overflow-y-auto rounded-3xl p-3 scroll-thin md:inset-x-auto md:left-2 md:max-h-[74%] md:w-[500px]"
+      className="floating-popover glass-panel modal-in absolute inset-x-2 bottom-2 z-40 max-h-[min(76%,calc(100dvh-190px))] overflow-y-auto rounded-3xl p-3 scroll-thin md:inset-x-auto md:left-2 md:max-h-[74%] md:w-[500px] xl:w-[560px]"
       aria-label="Menu de construção"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -4635,17 +4964,23 @@ function BuildMenu(props: {
         Obras
       </h4>
       <div className="mb-2.5 flex flex-wrap gap-1.5" role="group" aria-label="Categorias de construção">
-        {BUILDING_CATS.map((c) => (
-          <button key={c.id} type="button" aria-pressed={cat === c.id} onClick={() => setCat(c.id)}
-            className="btn-ghost min-h-11 rounded-full px-3.5 py-2.5 text-[13px] font-bold">
-            {c.name}
-          </button>
-        ))}
+        {BUILDING_CATS.map((c) => {
+          const inCat = BUILDINGS.filter((b) => b.cat === c.id);
+          const open = inCat.filter((b) => snap.tier >= requiredTier(b)).length;
+          return (
+            <button key={c.id} type="button" aria-pressed={cat === c.id} onClick={() => setCat(c.id)}
+              aria-label={`${c.name}: ${open} de ${inCat.length} obras liberadas na era ${tierName(snap)}`}
+              className="btn-ghost min-h-11 rounded-full px-3.5 py-2.5 text-[13px] font-bold">
+              {c.name} <span className="opacity-70">{open}/{inCat.length}</span>
+            </button>
+          );
+        })}
       </div>
       <div className="grid gap-1.5 sm:grid-cols-2">
         {list.map((b) => {
           const Icon = BUILDING_ICONS[b.id] ?? Hammer;
-          const locked = snap.tier < b.tier;
+          const era = requiredTier(b);
+          const locked = snap.tier < era;
           const afford = snap.gold >= b.cost.gold && snap.wood >= b.cost.wood &&
             snap.stone >= b.cost.stone && snap.iron >= (b.cost.iron ?? 0);
           const missing = [
@@ -4659,9 +4994,9 @@ function BuildMenu(props: {
           return (
             <button key={b.id} type="button" disabled={locked}
               onClick={() => props.onPick(b.id)}
-              className="btn-ghost rounded-2xl p-2.5 text-left"
+              className={`btn-ghost rounded-2xl p-2.5 text-left ${locked ? "opacity-55 saturate-50" : ""}`}
               aria-label={locked
-                ? `${b.name}: liberado ao ampliar a Casa Central para ${CENTRAL_LEVELS[b.tier]?.name}`
+                ? `${b.name}: bloqueado, libera ao virar ${TIERS[era]?.name} (amplie a Casa Central para ${CENTRAL_LEVELS[era]?.name})`
                 : `Construir ${b.name}: tocar no mapa onde levantar`}>
               <span className="flex items-center gap-2">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/35">
@@ -4672,7 +5007,8 @@ function BuildMenu(props: {
                     {locked ? "🔒 " : ""}{b.name}{count > 0 ? ` · ${count}` : ""}{building > 0 ? ` · ${building} em obra` : ""}
                   </span>
                   <span className={`block text-[11.5px] font-semibold ${!locked && !afford ? "text-[#e8a37a]" : "text-[var(--parchment-dim)]"}`}>
-                    {locked ? CENTRAL_LEVELS[b.tier]?.name
+                    {locked
+                      ? `🔒 Libera ao virar ${TIERS[era]?.name} · ${b.cost.wood} mad · ${b.cost.stone} pedra${b.cost.iron ? ` · ${b.cost.iron} ferro` : ""} · ${b.cost.gold} ouro`
                       : `${b.cost.wood} mad · ${b.cost.stone} pedra${b.cost.iron ? ` · ${b.cost.iron} ferro` : ""} · ${b.cost.gold} ouro · ~${b.days}d${afford ? " · dá pra fazer ✓" : ` · ${missing}`}`}
                   </span>
                 </span>
@@ -4767,7 +5103,7 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
 
   return (
     <section
-      className="panel-leather absolute inset-x-2 bottom-2 z-10 max-h-[min(60%,calc(100dvh-220px))] overflow-y-auto rounded-2xl p-3 scroll-thin [&_h3]:pr-12 md:inset-x-auto md:left-3 md:max-h-[70%] md:w-[430px]"
+      className="floating-popover panel-leather absolute inset-x-2 bottom-2 z-40 max-h-[min(60%,calc(100dvh-220px))] overflow-y-auto rounded-2xl p-3 scroll-thin [&_h3]:pr-12 md:inset-x-auto md:left-3 md:max-h-[70%] md:w-[430px]"
       aria-label="Detalhes da seleção"
     >
       <button
@@ -4802,6 +5138,8 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
         const node = resourceNodes().find((n) => n.id === selected.slice(5));
         if (!node) return <p className="text-sm text-[var(--dim)]">Esse ponto de recurso já regenerou em outro lugar.</p>;
         const label = RESOURCE_NODE_LABELS[node.kind];
+        const ore = node.ore ? oreDef(node.ore) : undefined;
+        const caveFound = node.caveId ? (snap.cavesFound ?? []).includes(node.caveId) : false;
         const gone = nodeDepleted(snap, node);
         const marked = (snap.markedNodes ?? []).includes(node.id);
         const demand = extractionDemand(snap);
@@ -4818,13 +5156,27 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
           <div>
             <h3 className="font-display flex items-center gap-2 text-lg font-bold">
               <span aria-hidden className="inline-block h-4 w-4 shrink-0 rounded-[3px] border border-black/50"
-                style={{ background: label.color }} />
-              {label.name}{marked ? " · marcado ★" : ""}
+                style={{ background: ore?.color ?? label.color, boxShadow: ore ? `inset 0 0 0 2px ${ore.accent}` : undefined }} />
+              {ore?.name ?? label.name}{marked ? " · marcado ★" : ""}
             </h3>
             <p className="mt-1 text-sm leading-snug text-[var(--dim)]">{label.desc}</p>
             <p className="mt-2 rounded-xl bg-black/30 px-3 py-2 text-[13px] leading-snug">
               {prospectNode(snap, node)}
             </p>
+            {ore && (
+              <p className="mt-1.5 text-[13px] leading-snug text-[var(--parchment-dim)]">
+                {ore.rarity} · nasce em: {ore.where} · {ore.use} · vende por {ore.price} ouro
+                {" "}(estoque: {fmt(Math.floor(snap.oreStock?.[ore.id] ?? 0))}).
+                {snap.tier < ore.minTier
+                  ? ` Gate: só minera ao virar ${TIERS[ore.minTier]?.name ?? "etapa maior"} — hoje o veio só espera.`
+                  : ""}
+                {node.caveId
+                  ? caveFound
+                    ? " Caverna descoberta: marcada com discrição no minimapa."
+                    : " Dentro de caverna ainda não descoberta: nada dela aparece nos mapas."
+                  : ""}
+              </p>
+            )}
             <p className="mt-1.5 text-[13px] font-semibold text-[var(--parchment-dim)]">{demandNote}</p>
             <button type="button" disabled={gone}
               onClick={() => doAction((g) => toggleMarkNode(g, node.id))}
@@ -5212,6 +5564,56 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
             needs={building.type === "casa" && building.built >= 1 ? houseNeeds(snap, building) : buildingNeeds(snap, building)}
             okText={building.built < 1 ? "Obra andando com material e construtores." : "Funcionando bem, sem nada faltando."}
           />
+          {(() => {
+            const def = buildingById(building.type);
+            const era = def ? Math.max(def.tier, (def as { minTier?: number }).minTier ?? 0) : 0;
+            const sameType = snap.buildings.filter((x) => x.type === building.type && x.built >= 1).length;
+            const jobByBuilding: Record<string, JobId> = {
+              forja: "ferreiros", ferraria: "ferreiros", fundicao: "ferreiros", oficina: "ferreiros",
+              lenhadora: "lenhadores", serraria: "lenhadores", pedreira: "mineiros",
+              mercado: "comerciantes", porto: "comerciantes", templo: "sacerdotes",
+              biblioteca: "escribas", curral: "vaqueiros", estabulo: "vaqueiros",
+              fazenda: "agricultores", "fazenda-galpao": "agricultores", celeiro: "agricultores", joalheria: "ferreiros",
+            };
+            const job = jobByBuilding[building.type];
+            const isForge = ["forja", "ferraria", "fundicao", "oficina"].includes(building.type);
+            const queue = snap.forgeQueue ?? [];
+            return (
+              <div className="mt-2 rounded-xl bg-black/25 px-3 py-2.5 text-[13px] leading-snug">
+                <p className="font-semibold">
+                  {BUILDING_CATS.find((c) => c.id === def?.cat)?.name ?? "Obra"} · era {TIERS[era]?.name}
+                  {sameType > 1 ? ` · ${sameType} iguais no reino` : ""}
+                  {job ? ` · ${JOB_LABELS[job]}: ${snap.jobs[job]}/${jobCap(snap, job)} vagas` : ""}
+                </p>
+                {isForge && building.built >= 1 && (
+                  <>
+                    <p className="mt-1 font-bold">
+                      Fila de produção: {queue.length === 0 ? "vazia" : `${queue.length} pedido(s)`}
+                      {" "}· ferreiros {snap.jobs.ferreiros}
+                      {snap.jobs.ferreiros === 0 && queue.length > 0 ? " — sem ferreiro a fila não anda" : ""}
+                    </p>
+                    {queue.length > 0 ? (
+                      <ul className="mt-1 space-y-0.5" aria-label="Fila de produção da forja">
+                        {queue.map((order) => (
+                          <li key={order.id} className="flex items-baseline justify-between gap-2">
+                            <span>{order.qty}× {forgeRecipe(order.item, order.tier).name}{order.priority ? " · ★ prioridade" : ""}</span>
+                            <span className="text-[11.5px] text-[var(--dim)]">{forgeCostLabel(forgeRecipe(order.item, order.tier).cost)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">
+                        Enfileire barras e ferramentas na aba Reino, seção Forja e ferramentas.
+                      </p>
+                    )}
+                    <p className="mt-1 text-[12.5px] text-[var(--parchment-dim)]">
+                      Barras: ferro {fmt(snap.iron)} · cobre {fmt(snap.bars?.cobre ?? 0)} · aço {fmt(snap.bars?.aco ?? 0)} · ouro {fmt(snap.bars?.ouro ?? 0)}
+                    </p>
+                  </>
+                )}
+              </div>
+            );
+          })()}
           {building.type === "casa" && building.built >= 1 && (() => {
             const cov = coverageAt(snap, building.x, building.y);
             return (
@@ -5405,7 +5807,7 @@ function ForgePanel(props: {
 }) {
   const { snap, doAction } = props;
   const [tier, setTier] = useState(1);
-  const hasForge = snap.buildings.some((b) => (b.type === "forja" || b.type === "ferraria") && b.built >= 1);
+  const hasForge = snap.buildings.some((b) => (b.type === "forja" || b.type === "ferraria" || b.type === "fundicao") && b.built >= 1);
   const hasWorkshop = snap.buildings.some((b) => b.type === "oficina" && b.built >= 1);
   const smiths = snap.jobs.ferreiros ?? 0;
   const queue = snap.forgeQueue ?? [];
@@ -5555,6 +5957,7 @@ function ReinoPanel(props: GameScreenProps & { snap: GameState; onPickBuilding?:
   const signed = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(1)}`;
   return (
     <div className="space-y-4">
+      <ProgressionTrail snap={snap} />
       <section aria-label="Progressão do povoado" className="rounded-2xl bg-black/25 p-3">
         <h3 className="font-display flex items-center gap-2 font-bold">
           <Landmark className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
@@ -5563,31 +5966,11 @@ function ReinoPanel(props: GameScreenProps & { snap: GameState; onPickBuilding?:
         <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">
           {tierName(snap)} de {snap.kingdomName} · nível {snap.tier + 1} de 6. Toque nela no mapa para ver e ampliar.
         </p>
-        <div className="mt-2 flex items-center gap-1" aria-label={`Etapa ${snap.tier + 1} de 6`}>
-          {TIERS.map((t, i) => (
-            <span key={t.name} title={t.name}
-              className={`h-2 flex-1 rounded-full ${i <= snap.tier ? "bg-[var(--accent-bright)]" : "bg-black/50"}`} />
-          ))}
-        </div>
-        <p className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] font-semibold text-[var(--dim)]">
-          {TIERS.map((t, i) => (
-            <span key={t.name} className={i === snap.tier ? "text-[var(--accent-bright)]" : ""}>{t.name}</span>
-          ))}
-        </p>
         {reqs.length > 0 ? (
           <>
             <p className="mt-2 text-[13px] font-semibold">
-              Para ampliar para {CENTRAL_LEVELS[snap.tier + 1]?.name} ({TIERS[snap.tier + 1]?.name}):
-            </p>
-            <ul className="mt-1 space-y-0.5 text-[13px]">
-              {reqs.map((r) => (
-                <li key={r.label} className={r.done ? "text-[var(--hope)]" : "text-[var(--dim)]"}>
-                  {r.done ? "✓ " : "○ "}{r.label}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1.5 text-[12.5px] leading-snug text-[var(--parchment-dim)]">
-              Libera: {TIERS[snap.tier + 1]?.unlocks}.
+              Ampliar para {CENTRAL_LEVELS[snap.tier + 1]?.name} ({TIERS[snap.tier + 1]?.name})
+              {reqs.every((r) => r.done) ? " — requisitos cumpridos, obra liberada:" : " — cumpra os requisitos da trilha acima:"}
             </p>
             {snap.centralUpgrade ? (
               <div className="mt-2.5 rounded-xl bg-black/30 p-3" aria-label="Ampliação da Casa Central em obra">
@@ -5949,6 +6332,7 @@ function TerraPanel(props: GameScreenProps & { snap: GameState }) {
   const waiting = Math.floor(herdWaitingTotal(snap));
   return (
     <div className="space-y-4">
+      <OreStockPanel snap={snap} doAction={doAction} />
       <section aria-label="Rebanho do reino">
         <h3 className="font-display mb-1 flex items-center gap-2 font-bold">
           <Fence className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden /> Rebanho do reino
@@ -7233,7 +7617,7 @@ function GameOverModal(props: GameScreenProps & { snap: GameState }) {
         </button>
         <button
           type="button"
-          onClick={() => props.onNewGame(newGame({ kingdomName: "Valdora", kingName: "Rei Tomas", difficulty: "normal", startPos: "aleatorio" }))}
+          onClick={() => props.onNewGame(newGame({ kingdomName: suggestKingdomName(), kingName: suggestKingName(), difficulty: "normal", startPos: "aleatorio" }))}
           className="w-full rounded-xl border border-[#b39b62] bg-[#f5e9c8] px-5 py-3 font-bold"
         >
           Fundar um reino novo

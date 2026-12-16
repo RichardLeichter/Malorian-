@@ -628,45 +628,50 @@ export interface BuildingDef {
   cost: { gold: number; wood: number; stone: number; iron?: number };
   days: number; roof: string;
   tier: number; // etapa do povoado em que a obra é liberada (0 acampamento .. 5 reino)
+  minTier?: number; // espelho de tier para a UI mostrar bloqueadas com requisito
   cat: BuildingCat;
 }
 export const BUILDINGS: BuildingDef[] = [
-  { id: "casa", name: "Casa de família", desc: "Lote de moradia onde você apontar: +25 de moradia. Depois dá para ampliar a casa (nível 2 e 3) e caber mais gente.", cost: { gold: 5, wood: 55, stone: 8 }, days: 12, roof: "#a85b3a", tier: 0, cat: "moradia" },
-  { id: "poco", name: "Poço", desc: "Balde, corda e água do lençol: a vazão varia com bioma, estação e seca, e aldeões buscam água aqui. Perto das casas, esperança sobe. No inverno rigoroso pode congelar — quebre o gelo ou cubra o poço.", cost: { gold: 4, wood: 18, stone: 26 }, days: 6, roof: "#4a7a8a", tier: 0, cat: "comida" },
-  { id: "barril-chuva", name: "Barris de chuva", desc: "Barris sob a calha das casas: enchem quando chove e guardam água para a época seca (+14 de reserva de chuva). Barato e esperto.", cost: { gold: 2, wood: 16, stone: 2 }, days: 4, roof: "#7a9ab8", tier: 0, cat: "comida" },
-  { id: "cisterna-chuva", name: "Cisterna de captação", desc: "Tanque de pedra que colhe a chuva dos telhados: +70 de reserva de chuva para atravessar a seca sem sede.", cost: { gold: 22, wood: 30, stone: 55 }, days: 12, roof: "#3d7a8a", tier: 1, cat: "comida" },
-  { id: "patio", name: "Pátio de armazenamento", desc: "Depósito a céu aberto com carrinho e carroça: cria um raio de abastecimento próprio — obra e extração perto dele não pedem estrada até a Casa Central. Longe, ligue com estrada.", cost: { gold: 8, wood: 48, stone: 10 }, days: 8, roof: "#96754a", tier: 0, cat: "producao" },
-  { id: "lenhadora", name: "Cabana do lenhador", desc: "Base na beira da mata: +6 vagas de lenhador e madeira rende mais. Construa perto da floresta.", cost: { gold: 5, wood: 42, stone: 4 }, days: 8, roof: "#6e4f30", tier: 0, cat: "producao" },
-  { id: "pedreira", name: "Pedreira", desc: "+6 vagas de mineiro e pedra/minério rendem mais. Construa perto das montanhas e dos veios.", cost: { gold: 12, wood: 36, stone: 18 }, days: 10, roof: "#8a8274", tier: 1, cat: "producao" },
-  { id: "serraria", name: "Serraria", desc: "Tronco vira tábua: madeira dos lenhadores rende +18% por serraria.", cost: { gold: 28, wood: 62, stone: 16 }, days: 12, roof: "#96754a", tier: 1, cat: "producao" },
-  { id: "taverna", name: "Taverna", desc: "Cerveja, música e notícia: esperança sobe e um ouro pinga todo dia.", cost: { gold: 34, wood: 48, stone: 18 }, days: 12, roof: "#8a4a3a", tier: 2, cat: "servicos" },
-  { id: "celeiro", name: "Celeiro", desc: "+520 de estoque de comida e metade das perdas por umidade e ratos. Sem celeiro, a colheita apodrece no chão.", cost: { gold: 5, wood: 65, stone: 5 }, days: 11, roof: "#8a6a35", tier: 0, cat: "comida" },
-  { id: "armazem", name: "Armazém", desc: "+500 de estoque de madeira, pedra, ferro e sementes. Sem armazém, o excedente fica na chuva e se perde.", cost: { gold: 15, wood: 80, stone: 20 }, days: 14, roof: "#7a6248", tier: 1, cat: "producao" },
-  { id: "mercado", name: "Mercado", desc: "Comerciantes vendem o excedente aqui: sem mercado, não há ouro circulando.", cost: { gold: 60, wood: 50, stone: 20 }, days: 16, roof: "#b7791f", tier: 1, cat: "servicos" },
-  { id: "quartel", name: "Quartel", desc: "Capacidade de soldados +25 e treino mais rápido.", cost: { gold: 50, wood: 40, stone: 50, iron: 10 }, days: 18, roof: "#6e4a3a", tier: 2, cat: "defesa" },
-  { id: "templo", name: "Templo do Sol", desc: "Sacerdotes sustentam a esperança e acalmam o descontentamento.", cost: { gold: 70, wood: 30, stone: 70 }, days: 22, roof: "#c9a227", tier: 2, cat: "servicos" },
-  { id: "oficina", name: "Oficina", desc: "Bancadas e reparos: ferramentas de pedra/madeira e conserto rápido; lenhadores e mineiros produzem +15%.", cost: { gold: 45, wood: 40, stone: 30, iron: 15 }, days: 15, roof: "#5d5d66", tier: 1, cat: "producao" },
-  { id: "canais", name: "Canais de irrigação", desc: "Os campos bebem da Cisterna sozinhos: crescem no verão sem murchar.", cost: { gold: 40, wood: 30, stone: 60 }, days: 20, roof: "#2e6f7e", tier: 2, cat: "comida" },
-  { id: "aqueduto", name: "Aqueduto", desc: "Traz água da montanha: a Cisterna enche mesmo sem chuva.", cost: { gold: 90, wood: 20, stone: 110 }, days: 28, roof: "#3d7a8a", tier: 4, cat: "comida" },
-  { id: "muralha", name: "Muralha", desc: "Defesa da capital +40% em guerras e cercos.", cost: { gold: 60, wood: 20, stone: 130 }, days: 26, roof: "#7a7268", tier: 3, cat: "defesa" },
-  { id: "estufa", name: "Estufas de vidro", desc: "Culturas crescem no inverno e sofrem menos com o calor.", cost: { gold: 80, wood: 50, stone: 20, iron: 10 }, days: 18, roof: "#7fae9c", tier: 4, cat: "comida" },
-  { id: "hospital", name: "Hospital", desc: "Menos mortes por doença e calor; a população cresce saudável.", cost: { gold: 65, wood: 40, stone: 50 }, days: 20, roof: "#d8cfc0", tier: 3, cat: "servicos" },
-  { id: "moinho", name: "Moinho", desc: "Colheitas rendem +20% de comida ao moer e conservar.", cost: { gold: 40, wood: 80, stone: 30 }, days: 16, roof: "#96754a", tier: 2, cat: "comida" },
-  { id: "biblioteca", name: "Biblioteca", desc: "Escribas pesquisam o dobro mais rápido.", cost: { gold: 75, wood: 45, stone: 55 }, days: 20, roof: "#4a5d8a", tier: 3, cat: "servicos" },
-  { id: "porto", name: "Porto ampliado", desc: "Caravanas e navios: comércio rende muito mais ouro.", cost: { gold: 85, wood: 90, stone: 40 }, days: 24, roof: "#3a6a7a", tier: 3, cat: "servicos" },
-  { id: "curral", name: "Curral e cercados", desc: "+70 de capacidade de rebanho e vaqueiros produzem mais leite, lã e estrume.", cost: { gold: 35, wood: 80, stone: 10 }, days: 12, roof: "#8a6a45", tier: 0, cat: "comida" },
-  { id: "queijaria", name: "Queijaria e laticínios", desc: "Leite vira queijo que dura o inverno: produção do gado rende o dobro.", cost: { gold: 55, wood: 45, stone: 35 }, days: 16, roof: "#d8b84a", tier: 3, cat: "comida" },
-  { id: "torre", name: "Torre de vigia", desc: "Olhos na fronteira: defesa +30% e ameaças são avistadas mais cedo.", cost: { gold: 45, wood: 30, stone: 90 }, days: 18, roof: "#6e6258", tier: 2, cat: "defesa" },
-  { id: "forja", name: "Forja do ferreiro", desc: "Forno, fole e bigorna: funde minério em barra (com carvão ou lenha) e produz machados, picaretas, foices, martelos, arcos e armaduras. Ferreiros trabalham aqui.", cost: { gold: 30, wood: 45, stone: 60 }, days: 14, roof: "#5a4632", tier: 1, cat: "producao" },
-  { id: "ferraria", name: "Ferraria real", desc: "Forja grande da coroa: produção do ferreiro 60% mais rápida, aço liberado e soldados lutam +20%.", cost: { gold: 60, wood: 35, stone: 45, iron: 25 }, days: 18, roof: "#4a4a52", tier: 3, cat: "producao" },
-  { id: "padaria", name: "Padarias da praça", desc: "Pão quente todo dia: o povo come melhor gastando menos grão (-15% de consumo).", cost: { gold: 40, wood: 55, stone: 25 }, days: 13, roof: "#c98a4a", tier: 1, cat: "comida" },
-  { id: "cervejaria", name: "Cervejaria", desc: "Cevada vira cerveja, cerveja vira ouro e alegria nas tavernas.", cost: { gold: 55, wood: 60, stone: 30 }, days: 16, roof: "#a8742c", tier: 2, cat: "servicos" },
-  { id: "tecelagem", name: "Tecelagem", desc: "Algodão e lã viram tecido fino: comerciantes rendem muito mais.", cost: { gold: 65, wood: 50, stone: 30 }, days: 17, roof: "#7a4a72", tier: 3, cat: "producao" },
-  { id: "farol", name: "Farol do porto", desc: "Navios chegam em segurança, piratas pensam duas vezes: comércio +40%.", cost: { gold: 80, wood: 30, stone: 100 }, days: 24, roof: "#b83a32", tier: 4, cat: "defesa" },
-  { id: "espantalho", name: "Espantalho", desc: "Chapéu velho e braços de palha: espanta corvos e protege a saúde e a qualidade dos campos por perto.", cost: { gold: 2, wood: 14, stone: 0 }, days: 3, roof: "#e0c06a", tier: 0, cat: "comida" },
-  { id: "composteira", name: "Composteira", desc: "Restos e folhas viram adubo: +estrume todo dia para fertilizar os campos e colher com qualidade.", cost: { gold: 4, wood: 26, stone: 4 }, days: 5, roof: "#7a9a4a", tier: 0, cat: "comida" },
-  { id: "colmeia", name: "Colmeias", desc: "Abelhas mansas: mel no armazém todo dia e polinização que melhora a qualidade das colheitas vizinhas.", cost: { gold: 18, wood: 34, stone: 4 }, days: 7, roof: "#e8b84a", tier: 1, cat: "comida" },
-  { id: "caixa-entregas", name: "Caixa de entregas", desc: "O quadro de pedidos da praça: moradores deixam cartas no sino e pagam melhor por cada entrega cumprida.", cost: { gold: 14, wood: 30, stone: 8 }, days: 6, roof: "#b06a3a", tier: 1, cat: "servicos" },
+  { id: "casa", name: "Casa de família", desc: "Lote de moradia onde você apontar: +25 de moradia. Depois dá para ampliar a casa (nível 2 e 3) e caber mais gente.", cost: { gold: 5, wood: 55, stone: 8 }, days: 12, roof: "#a85b3a", tier: 0, minTier: 0, cat: "moradia" },
+  { id: "poco", name: "Poço", desc: "Balde, corda e água do lençol: a vazão varia com bioma, estação e seca, e aldeões buscam água aqui. Perto das casas, esperança sobe. No inverno rigoroso pode congelar — quebre o gelo ou cubra o poço.", cost: { gold: 4, wood: 18, stone: 26 }, days: 6, roof: "#4a7a8a", tier: 0, minTier: 0, cat: "comida" },
+  { id: "barril-chuva", name: "Barris de chuva", desc: "Barris sob a calha das casas: enchem quando chove e guardam água para a época seca (+14 de reserva de chuva). Barato e esperto.", cost: { gold: 2, wood: 16, stone: 2 }, days: 4, roof: "#7a9ab8", tier: 0, minTier: 0, cat: "comida" },
+  { id: "cisterna-chuva", name: "Cisterna de captação", desc: "Tanque de pedra que colhe a chuva dos telhados: +70 de reserva de chuva para atravessar a seca sem sede.", cost: { gold: 22, wood: 30, stone: 55 }, days: 12, roof: "#3d7a8a", tier: 1, minTier: 1, cat: "comida" },
+  { id: "patio", name: "Pátio de armazenamento", desc: "Depósito a céu aberto com carrinho e carroça: cria um raio de abastecimento próprio — obra e extração perto dele não pedem estrada até a Casa Central. Longe, ligue com estrada.", cost: { gold: 8, wood: 48, stone: 10 }, days: 8, roof: "#96754a", tier: 0, minTier: 0, cat: "producao" },
+  { id: "lenhadora", name: "Cabana do lenhador", desc: "Base na beira da mata: +6 vagas de lenhador e madeira rende mais. Construa perto da floresta.", cost: { gold: 5, wood: 42, stone: 4 }, days: 8, roof: "#6e4f30", tier: 0, minTier: 0, cat: "producao" },
+  { id: "pedreira", name: "Pedreira", desc: "+6 vagas de mineiro e pedra/minério rendem mais. Construa perto das montanhas e dos veios.", cost: { gold: 12, wood: 36, stone: 18 }, days: 10, roof: "#8a8274", tier: 1, minTier: 1, cat: "producao" },
+  { id: "serraria", name: "Serraria", desc: "Tronco vira tábua: madeira dos lenhadores rende +18% por serraria.", cost: { gold: 28, wood: 62, stone: 16 }, days: 12, roof: "#96754a", tier: 1, minTier: 1, cat: "producao" },
+  { id: "taverna", name: "Taverna", desc: "Cerveja, música e notícia: esperança sobe e um ouro pinga todo dia.", cost: { gold: 34, wood: 48, stone: 18 }, days: 12, roof: "#8a4a3a", tier: 2, minTier: 2, cat: "servicos" },
+  { id: "celeiro", name: "Celeiro", desc: "+520 de estoque de comida e metade das perdas por umidade e ratos. Sem celeiro, a colheita apodrece no chão.", cost: { gold: 5, wood: 65, stone: 5 }, days: 11, roof: "#8a6a35", tier: 0, minTier: 0, cat: "comida" },
+  { id: "armazem", name: "Armazém", desc: "+500 de estoque de madeira, pedra, ferro e sementes. Sem armazém, o excedente fica na chuva e se perde.", cost: { gold: 15, wood: 80, stone: 20 }, days: 14, roof: "#7a6248", tier: 1, minTier: 1, cat: "producao" },
+  { id: "mercado", name: "Mercado", desc: "Comerciantes vendem o excedente aqui: sem mercado, não há ouro circulando.", cost: { gold: 60, wood: 50, stone: 20 }, days: 16, roof: "#b7791f", tier: 1, minTier: 1, cat: "servicos" },
+  { id: "quartel", name: "Quartel", desc: "Capacidade de soldados +25 e treino mais rápido.", cost: { gold: 50, wood: 40, stone: 50, iron: 10 }, days: 18, roof: "#6e4a3a", tier: 2, minTier: 2, cat: "defesa" },
+  { id: "templo", name: "Templo do Sol", desc: "Sacerdotes sustentam a esperança e acalmam o descontentamento.", cost: { gold: 70, wood: 30, stone: 70 }, days: 22, roof: "#c9a227", tier: 2, minTier: 2, cat: "servicos" },
+  { id: "oficina", name: "Oficina", desc: "Bancadas e reparos: ferramentas de pedra/madeira e conserto rápido; lenhadores e mineiros produzem +15%.", cost: { gold: 45, wood: 40, stone: 30, iron: 15 }, days: 15, roof: "#5d5d66", tier: 1, minTier: 1, cat: "producao" },
+  { id: "canais", name: "Canais de irrigação", desc: "Os campos bebem da Cisterna sozinhos: crescem no verão sem murchar.", cost: { gold: 40, wood: 30, stone: 60 }, days: 20, roof: "#2e6f7e", tier: 2, minTier: 2, cat: "comida" },
+  { id: "aqueduto", name: "Aqueduto", desc: "Traz água da montanha: a Cisterna enche mesmo sem chuva.", cost: { gold: 90, wood: 20, stone: 110 }, days: 28, roof: "#3d7a8a", tier: 4, minTier: 4, cat: "comida" },
+  { id: "muralha", name: "Muralha", desc: "Defesa da capital +40% em guerras e cercos.", cost: { gold: 60, wood: 20, stone: 130 }, days: 26, roof: "#7a7268", tier: 3, minTier: 3, cat: "defesa" },
+  { id: "estufa", name: "Estufas de vidro", desc: "Culturas crescem no inverno e sofrem menos com o calor.", cost: { gold: 80, wood: 50, stone: 20, iron: 10 }, days: 18, roof: "#7fae9c", tier: 4, minTier: 4, cat: "comida" },
+  { id: "hospital", name: "Hospital", desc: "Menos mortes por doença e calor; a população cresce saudável.", cost: { gold: 65, wood: 40, stone: 50 }, days: 20, roof: "#d8cfc0", tier: 3, minTier: 3, cat: "servicos" },
+  { id: "moinho", name: "Moinho", desc: "Colheitas rendem +20% de comida ao moer e conservar.", cost: { gold: 40, wood: 80, stone: 30 }, days: 16, roof: "#96754a", tier: 2, minTier: 2, cat: "comida" },
+  { id: "biblioteca", name: "Biblioteca", desc: "Escribas pesquisam o dobro mais rápido.", cost: { gold: 75, wood: 45, stone: 55 }, days: 20, roof: "#4a5d8a", tier: 3, minTier: 3, cat: "servicos" },
+  { id: "porto", name: "Porto ampliado", desc: "Caravanas e navios: comércio rende muito mais ouro.", cost: { gold: 85, wood: 90, stone: 40 }, days: 24, roof: "#3a6a7a", tier: 3, minTier: 3, cat: "servicos" },
+  { id: "curral", name: "Curral e cercados", desc: "+70 de capacidade de rebanho e vaqueiros produzem mais leite, lã e estrume.", cost: { gold: 35, wood: 80, stone: 10 }, days: 12, roof: "#8a6a45", tier: 0, minTier: 0, cat: "comida" },
+  { id: "queijaria", name: "Queijaria e laticínios", desc: "Leite vira queijo que dura o inverno: produção do gado rende o dobro.", cost: { gold: 55, wood: 45, stone: 35 }, days: 16, roof: "#d8b84a", tier: 3, minTier: 3, cat: "comida" },
+  { id: "torre", name: "Torre de vigia", desc: "Olhos na fronteira: defesa +30% e ameaças são avistadas mais cedo.", cost: { gold: 45, wood: 30, stone: 90 }, days: 18, roof: "#6e6258", tier: 2, minTier: 2, cat: "defesa" },
+  { id: "forja", name: "Forja do ferreiro", desc: "Forno, fole e bigorna: funde minério em barra (com carvão ou lenha) e produz machados, picaretas, foices, martelos, arcos e armaduras. Ferreiros trabalham aqui.", cost: { gold: 30, wood: 45, stone: 60 }, days: 14, roof: "#5a4632", tier: 1, minTier: 1, cat: "producao" },
+  { id: "ferraria", name: "Ferraria real", desc: "Forja grande da coroa: produção do ferreiro 60% mais rápida, aço liberado e soldados lutam +20%.", cost: { gold: 60, wood: 35, stone: 45, iron: 25 }, days: 18, roof: "#4a4a52", tier: 3, minTier: 3, cat: "producao" },
+  { id: "padaria", name: "Padarias da praça", desc: "Pão quente todo dia: o povo come melhor gastando menos grão (-15% de consumo).", cost: { gold: 40, wood: 55, stone: 25 }, days: 13, roof: "#c98a4a", tier: 1, minTier: 1, cat: "comida" },
+  { id: "cervejaria", name: "Cervejaria", desc: "Cevada vira cerveja, cerveja vira ouro e alegria nas tavernas.", cost: { gold: 55, wood: 60, stone: 30 }, days: 16, roof: "#a8742c", tier: 2, minTier: 2, cat: "servicos" },
+  { id: "tecelagem", name: "Tecelagem", desc: "Algodão e lã viram tecido fino: comerciantes rendem muito mais.", cost: { gold: 65, wood: 50, stone: 30 }, days: 17, roof: "#7a4a72", tier: 3, minTier: 3, cat: "producao" },
+  { id: "farol", name: "Farol do porto", desc: "Navios chegam em segurança, piratas pensam duas vezes: comércio +40%.", cost: { gold: 80, wood: 30, stone: 100 }, days: 24, roof: "#b83a32", tier: 4, minTier: 4, cat: "defesa" },
+  { id: "espantalho", name: "Espantalho", desc: "Chapéu velho e braços de palha: espanta corvos e protege a saúde e a qualidade dos campos por perto.", cost: { gold: 2, wood: 14, stone: 0 }, days: 3, roof: "#e0c06a", tier: 0, minTier: 0, cat: "comida" },
+  { id: "composteira", name: "Composteira", desc: "Restos e folhas viram adubo: +estrume todo dia para fertilizar os campos e colher com qualidade.", cost: { gold: 4, wood: 26, stone: 4 }, days: 5, roof: "#7a9a4a", tier: 0, minTier: 0, cat: "comida" },
+  { id: "colmeia", name: "Colmeias", desc: "Abelhas mansas: mel no armazém todo dia e polinização que melhora a qualidade das colheitas vizinhas.", cost: { gold: 18, wood: 34, stone: 4 }, days: 7, roof: "#e8b84a", tier: 1, minTier: 1, cat: "comida" },
+  { id: "caixa-entregas", name: "Caixa de entregas", desc: "O quadro de pedidos da praça: moradores deixam cartas no sino e pagam melhor por cada entrega cumprida.", cost: { gold: 14, wood: 30, stone: 8 }, days: 6, roof: "#b06a3a", tier: 1, minTier: 1, cat: "servicos" },
+  { id: "fazenda-galpao", name: "Galpão da fazenda", desc: "Galpão de ferramentas, sementes e carroças no meio dos campos: campos num raio de 300 plantam e colhem 25% mais rápido e crescem melhor, +4 vagas de agricultor, +180 de estoque para sementes e ferramentas, e no outono guarda sementes da colheita. Perto de curral, o esterco vira adubo mais rápido.", cost: { gold: 18, wood: 70, stone: 14 }, days: 11, roof: "#8a6a35", tier: 1, minTier: 1, cat: "comida" },
+  { id: "joalheria", name: "Joalheria e lapidação", desc: "Lapidadores cortam ametista, topázio, rubi, esmeralda e diamante: gemas vendem 25% mais caro no mercado, a fila da forja ganha joias de prestígio e a corte reluz (+aprovação com gema no estoque). +4 vagas de ferreiro (lapidadores).", cost: { gold: 85, wood: 40, stone: 65, iron: 12 }, days: 18, roof: "#7a4a72", tier: 2, minTier: 2, cat: "producao" },
+  { id: "estabulo", name: "Estábulo da coroa", desc: "Baias, feno e domadores: +4 vagas de vaqueiro, captura de animais 30% mais rápida e cavalos rendem mais ouro. Animal continua morando só em cercado — o estábulo é base de trabalho, não cercado.", cost: { gold: 45, wood: 85, stone: 20 }, days: 14, roof: "#6e4f30", tier: 2, minTier: 2, cat: "comida" },
+  { id: "fundicao", name: "Fundição real", desc: "Alto-forno da coroa, evolução da ferraria: forja 90% mais rápida, +9 vagas de ferreiro, barra de platina liberada e barra de aço temperada com níquel pode sair em dobro. É onde metal raro vira lenda.", cost: { gold: 140, wood: 60, stone: 130, iron: 40 }, days: 26, roof: "#4a3a34", tier: 4, minTier: 4, cat: "producao" },
 ];
 export const buildingById = (id: string): BuildingDef | undefined => BUILDINGS.find((b) => b.id === id);
 
@@ -2277,31 +2282,114 @@ export function applyWorld(
 }
 
 
+// ------------------------------------------------------------ minérios (15)
+// Quinze minérios com cor real, raridade, preço de venda e etapa mínima
+// de extração. Comuns sustentam o acampamento (carvão, cobre, estanho,
+// ferro, chumbo, zinco); metais nobres e gemas pedem povoado maior,
+// montanha alta — e diamante só existe dentro de caverna descoberta.
+// A ordem desta lista é a ordem oficial (interface, estoque e testes).
+export type OreId =
+  | "carvao" | "cobre" | "estanho" | "ferro" | "chumbo" | "zinco" | "niquel"
+  | "prata" | "ouro" | "platina" | "ametista" | "topazio" | "rubi"
+  | "esmeralda" | "diamante";
+export interface OreDef {
+  id: OreId; name: string; color: string; accent: string;
+  rarity: "comum" | "incomum" | "raro" | "lendario";
+  where: string; // onde o veio nasce (texto para o jogador)
+  use: string; // para que serve
+  price: number; // ouro por unidade ao vender no mercado
+  minTier: number; // etapa mínima do povoado para extrair (0..5)
+}
+export const ORE_DEFS: OreDef[] = [
+  { id: "carvao", name: "Carvão mineral", color: "#23201d", accent: "#4a4238", rarity: "comum", where: "Colinas, montanha e taiga, perto da superfície", use: "Combustível da forja: fogo forte sem gastar a floresta", price: 3, minTier: 0 },
+  { id: "cobre", name: "Cobre", color: "#b87333", accent: "#43b3a2", rarity: "comum", where: "Colinas, sopé de montanha e beira de mata", use: "Barra macia e bronze (com estanho) para ferramentas e sinos", price: 4, minTier: 0 },
+  { id: "estanho", name: "Estanho", color: "#c8ccd0", accent: "#8f979e", rarity: "comum", where: "Colinas e areia de rio e praia", use: "Liga do bronze: cobre + estanho na forja", price: 4, minTier: 0 },
+  { id: "ferro", name: "Ferro", color: "#8a4b2a", accent: "#c97b4a", rarity: "comum", where: "Montanha e colinas rochosas", use: "Barra de ferro e aço: ferramentas, arcos e armaduras", price: 4, minTier: 0 },
+  { id: "chumbo", name: "Chumbo", color: "#5a6068", accent: "#9aa2ab", rarity: "comum", where: "Colinas, tundra e margem de pântano", use: "Pesos, telha, cano e munição: vende bem para obras", price: 3, minTier: 0 },
+  { id: "zinco", name: "Zinco", color: "#9fb4b8", accent: "#d7e4e6", rarity: "comum", where: "Colinas e tundra, junto do chumbo", use: "Galvaniza ferro e entra no latão: proteção contra ferrugem", price: 4, minTier: 0 },
+  { id: "niquel", name: "Níquel", color: "#a8b39a", accent: "#e3e8d8", rarity: "incomum", where: "Montanha e picos, veio esverdeado raro", use: "Aço melhor na fundição: tempera barra de ferro com níquel", price: 9, minTier: 1 },
+  { id: "prata", name: "Prata", color: "#e8ecf0", accent: "#aeb9c4", rarity: "incomum", where: "Montanha alta e picos gelados", use: "Moeda, joia e prestígio: barra de prata na forja", price: 16, minTier: 1 },
+  { id: "ouro", name: "Ouro", color: "#f2c230", accent: "#fff0a8", rarity: "incomum", where: "Montanha alta, picos e deserto raro", use: "Barra de ouro: tesouro, diplomacia e joalheria", price: 24, minTier: 1 },
+  { id: "platina", name: "Platina", color: "#dfe6ea", accent: "#ffffff", rarity: "raro", where: "Só nos picos gelados, muito raro", use: "Metal de prestígio da fundição e joia de diamante", price: 48, minTier: 2 },
+  { id: "ametista", name: "Ametista", color: "#8e44ad", accent: "#c39bd3", rarity: "incomum", where: "Montanha e floresta antiga rochosa", use: "Gema violeta para joalheria e venda cara", price: 20, minTier: 1 },
+  { id: "topazio", name: "Topázio", color: "#e8a020", accent: "#ffd97a", rarity: "incomum", where: "Colina rochosa, montanha e deserto", use: "Gema dourada para joalheria e venda cara", price: 22, minTier: 1 },
+  { id: "rubi", name: "Rubi", color: "#c8102e", accent: "#ff7a8a", rarity: "raro", where: "Montanha alta e picos, veio vermelho raro", use: "Gema da coroa: prestígio, presente e venda altíssima", price: 55, minTier: 2 },
+  { id: "esmeralda", name: "Esmeralda", color: "#0fa968", accent: "#7fe8bb", rarity: "raro", where: "Só em montanha e picos gelados", use: "Gema verde lendária das alturas: joia de esmeralda e renome", price: 70, minTier: 2 },
+  { id: "diamante", name: "Diamante", color: "#eaf6ff", accent: "#9fd8ff", rarity: "lendario", where: "Só dentro de cavernas descobertas, nunca na superfície", use: "A pedra mais rara do reino: joia de diamante e lenda viva", price: 120, minTier: 3 },
+];
+export const oreDef = (id: OreId): OreDef =>
+  ORE_DEFS.find((d) => d.id === id) ?? ORE_DEFS[0]!;
+
+// Nomes sugeridos para reino e governante: listas variadas e charmosas,
+// determinísticas quando uma seed é dada (mesma seed, mesmo nome — a tela
+// de fundação pode sortear de novo trocando a seed).
+const KINGDOM_NAMES = [
+  "Alvorada", "Brumavale", "Cedro Alto", "Douraluz", "Estrelume", "Fontelume",
+  "Galhoseco", "Horizonte Verde", "Ilha Serena", "Jardim do Rei", "Lumea Nova",
+  "Montes Claros", "Nascente", "Ondina", "Pedra Serena", "Queluz do Vale",
+  "Rio Manso", "Sol Nascente", "Terras Altas", "Umbraval", "Vale Florido",
+  "Ventoluz", "Xerém do Norte", "Zafira", "Arco do Sol", "Boa Esperança",
+  "Colina Dourada", "Maré Serena", "Pinheiral", "Três Rios",
+];
+const KING_NAMES = [
+  "Rei Aldemar", "Rainha Beatriz", "Rei Caetano", "Rainha Dulce", "Rei Estevão",
+  "Rainha Flora", "Rei Gaspar", "Rainha Helena", "Rei Inácio", "Rainha Joana",
+  "Rei Lourenço", "Rainha Madalena", "Rei Nicanor", "Rainha Olívia", "Rei Pascoal",
+  "Rainha Quitéria", "Rei Rafael", "Rainha Serena", "Rei Teobaldo", "Rainha Umbelina",
+  "Rei Valentim", "Rainha Violeta", "Rei Xavier", "Rainha Yasmin", "Rei Zacarias",
+  "Rainha Aurora", "Rei Baltazar", "Rainha Celeste",
+];
+function nameIndex(seedText: string | undefined, salt: number, len: number): number {
+  if (seedText === undefined || seedText === "") return Math.floor(Math.random() * len);
+  let h = (2166136261 ^ salt) >>> 0;
+  for (let i = 0; i < seedText.length; i++) {
+    h ^= seedText.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % len;
+}
+export function suggestKingdomName(seedText?: string): string {
+  return KINGDOM_NAMES[nameIndex(seedText, 0x4b494e47, KINGDOM_NAMES.length)]!;
+}
+export function suggestKingName(seedText?: string): string {
+  return KING_NAMES[nameIndex(seedText, 0x52454921, KING_NAMES.length)]!;
+}
+
 // ------------------------------------------------- recursos do mundo
-// Rochas, veios, arbustos e mata densa nascem da seed com lógica de
-// bioma e espaçamento: montanha/colina concentra pedra e minério,
-// floresta concentra árvore e galho, margem guarda argila/sal, pântano
-// e mata guardam coleta, deserto guarda sal e pedra rara. A lista é
-// determinística (mesma seed+tamanho, mesmos pontos), tem teto global
-// e cada ponto sabe quanto rende e em quantos dias regenera depois de
+// Rochas, veios dos 15 minérios, arbustos e mata densa nascem da seed com
+// lógica de bioma e espaçamento: montanha/colina concentra pedra e
+// minério, floresta concentra árvore e galho, margem guarda argila/sal.
+// Perto da Casa Central só minério comum (o acampamento não nasce travado
+// nem rico); esmeralda só em montanha/picos; diamante nunca na tabela de
+// superfície — só nos veios de caverna (ver caves()). A lista é
+// determinística (mesma seed+tamanho, mesmos pontos), tem teto global e
+// cada ponto sabe quanto rende e em quantos dias regenera depois de
 // esgotado — o motor guarda só os esgotados, nunca a lista inteira.
 export type ResourceNodeKind =
-  | "rocha" | "veio-carvao" | "veio-ferro" | "veio-cobre" | "veio-ouro" | "veio-gemas"
-  | "mata" | "arbusto" | "sal" | "argila";
+  | "rocha" | "mata" | "arbusto" | "sal" | "argila"
+  | "veio-carvao" | "veio-cobre" | "veio-estanho" | "veio-ferro" | "veio-chumbo"
+  | "veio-zinco" | "veio-niquel" | "veio-prata" | "veio-ouro" | "veio-platina"
+  | "veio-ametista" | "veio-topazio" | "veio-rubi" | "veio-esmeralda" | "veio-diamante";
 export interface ResourceNode {
   id: string; kind: ResourceNodeKind; x: number; y: number;
   amount: number; // quanto rende ao esgotar (pedra/minério/coletas)
   respawnDays: number; // dias até regenerar depois de esgotado
   biome: BiomeId;
   v: number; // variação visual 0..1
+  ore?: OreId; // presente nos veios (kind "veio-<ore>")
+  caveId?: string; // presente nos veios dentro de caverna (diamante e extra)
 }
+const ORE_NODE_LABELS = Object.fromEntries(ORE_DEFS.map((d) => [
+  `veio-${d.id}`,
+  {
+    name: `Veio de ${d.name.toLowerCase()}`,
+    desc: `${d.use}. ${d.where}. Vende a ~${d.price} ouro no mercado${d.minTier > 0 ? `; extração a partir de ${["Acampamento", "Aldeia", "Vila", "Cidade", "Capital", "Reino"][d.minTier]}` : ""}.`,
+    color: d.color,
+  },
+])) as Record<`veio-${OreId}`, { name: string; desc: string; color: string }>;
 export const RESOURCE_NODE_LABELS: Record<ResourceNodeKind, { name: string; desc: string; color: string }> = {
   rocha: { name: "Rocha", desc: "Pedra quebrável com picareta: vira pedra de construção e regenera devagar.", color: "#9a9284" },
-  "veio-carvao": { name: "Veio de carvão", desc: "Carvão mineral para a forja: fogo forte sem gastar a floresta.", color: "#2e2a26" },
-  "veio-ferro": { name: "Veio de ferro", desc: "Minério de ferro: fundido na forja vira barra para ferramentas e armaduras.", color: "#b06a3a" },
-  "veio-cobre": { name: "Veio de cobre", desc: "Minério de cobre: barra macia para ferramentas boas e bronze.", color: "#3f9a8a" },
-  "veio-ouro": { name: "Veio de ouro", desc: "Ouro raro de montanha alta: barra que paga exército e diplomacia.", color: "#e8c33a" },
-  "veio-gemas": { name: "Veio de gemas", desc: "Pedras de cor profunda: pequenas, caríssimas, regeneram muito devagar.", color: "#9a5ac8" },
+  ...ORE_NODE_LABELS,
   mata: { name: "Mata densa", desc: "Árvores juntas e galhos caídos: madeira e lenha com replantio sustentável.", color: "#43763a" },
   arbusto: { name: "Arbustos de coleta", desc: "Frutas, ervas e castanhas que rebrotam na estação certa.", color: "#7a9a4a" },
   sal: { name: "Salina natural", desc: "Crosta de sal do deserto e da costa: conserva comida e vende bem.", color: "#f2ead8" },
@@ -2315,54 +2403,140 @@ function nodeHash(seedNum: number, cx: number, cy: number, salt: number): number
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 // Probabilidade de cada tipo por bioma (a soma é a chance de existir
-// ponto na célula; o sorteio escolhe o tipo). Montanha é pedra/minério,
-// floresta é mata/coleta — como o jogador espera ao olhar o mapa.
+// ponto na célula; o sorteio escolhe o tipo). A soma por bioma ficou
+// perto da tabela antiga: mais variedade de veio, sem explodir o total.
 const NODE_TABLE: Partial<Record<BiomeId, [ResourceNodeKind, number][]>> = {
-  montanha: [["rocha", 0.34], ["veio-ferro", 0.13], ["veio-carvao", 0.11], ["veio-cobre", 0.08], ["veio-ouro", 0.022], ["veio-gemas", 0.014]],
-  "picos-gelados": [["rocha", 0.3], ["veio-ferro", 0.1], ["veio-ouro", 0.035], ["veio-gemas", 0.025]],
-  colinas: [["rocha", 0.2], ["veio-carvao", 0.07], ["veio-ferro", 0.06], ["veio-cobre", 0.05], ["arbusto", 0.06], ["mata", 0.05]],
-  tundra: [["rocha", 0.16], ["veio-carvao", 0.05], ["arbusto", 0.05]],
-  floresta: [["mata", 0.42], ["arbusto", 0.14], ["rocha", 0.05]],
-  "floresta-antiga": [["mata", 0.55], ["arbusto", 0.12], ["rocha", 0.06]],
-  taiga: [["mata", 0.46], ["arbusto", 0.08], ["rocha", 0.09], ["veio-carvao", 0.04]],
-  selva: [["mata", 0.5], ["arbusto", 0.18]],
-  pantano: [["arbusto", 0.3], ["mata", 0.14], ["argila", 0.1]],
-  delta: [["argila", 0.16], ["arbusto", 0.1], ["mata", 0.06]],
-  pradaria: [["arbusto", 0.09], ["rocha", 0.05], ["mata", 0.04]],
-  savana: [["rocha", 0.08], ["arbusto", 0.07], ["mata", 0.03]],
-  deserto: [["sal", 0.14], ["rocha", 0.09], ["veio-cobre", 0.025], ["veio-ouro", 0.012]],
-  praia: [["sal", 0.12], ["argila", 0.05]],
+  montanha: [["rocha", 0.3], ["veio-ferro", 0.11], ["veio-carvao", 0.09], ["veio-cobre", 0.06], ["veio-estanho", 0.035], ["veio-chumbo", 0.03], ["veio-zinco", 0.03], ["veio-niquel", 0.02], ["veio-prata", 0.012], ["veio-ouro", 0.014], ["veio-ametista", 0.01], ["veio-topazio", 0.01], ["veio-rubi", 0.006], ["veio-esmeralda", 0.007]],
+  "picos-gelados": [["rocha", 0.27], ["veio-ferro", 0.08], ["veio-carvao", 0.04], ["veio-niquel", 0.025], ["veio-prata", 0.02], ["veio-ouro", 0.028], ["veio-platina", 0.008], ["veio-rubi", 0.008], ["veio-esmeralda", 0.012]],
+  colinas: [["rocha", 0.16], ["veio-carvao", 0.06], ["veio-ferro", 0.05], ["veio-cobre", 0.045], ["veio-estanho", 0.04], ["veio-chumbo", 0.03], ["veio-zinco", 0.035], ["arbusto", 0.05], ["mata", 0.04], ["veio-topazio", 0.006], ["veio-ametista", 0.005]],
+  tundra: [["rocha", 0.14], ["veio-carvao", 0.05], ["veio-chumbo", 0.02], ["veio-zinco", 0.015], ["arbusto", 0.05]],
+  floresta: [["mata", 0.4], ["arbusto", 0.13], ["rocha", 0.04], ["veio-cobre", 0.012]],
+  "floresta-antiga": [["mata", 0.52], ["arbusto", 0.11], ["rocha", 0.05], ["veio-ametista", 0.004]],
+  taiga: [["mata", 0.42], ["arbusto", 0.07], ["rocha", 0.08], ["veio-carvao", 0.04], ["veio-estanho", 0.015]],
+  selva: [["mata", 0.48], ["arbusto", 0.16], ["veio-cobre", 0.01]],
+  pantano: [["arbusto", 0.28], ["mata", 0.12], ["argila", 0.1], ["veio-chumbo", 0.012]],
+  delta: [["argila", 0.15], ["arbusto", 0.09], ["mata", 0.05], ["veio-estanho", 0.012]],
+  pradaria: [["arbusto", 0.08], ["rocha", 0.045], ["mata", 0.035], ["veio-cobre", 0.01], ["veio-estanho", 0.008]],
+  savana: [["rocha", 0.07], ["arbusto", 0.06], ["mata", 0.025], ["veio-cobre", 0.02], ["veio-ouro", 0.005]],
+  deserto: [["sal", 0.13], ["rocha", 0.08], ["veio-cobre", 0.03], ["veio-ouro", 0.01], ["veio-topazio", 0.008]],
+  praia: [["sal", 0.11], ["argila", 0.05], ["veio-estanho", 0.006]],
 };
 const NODE_AMOUNT: Record<ResourceNodeKind, [number, number, number]> = {
   // [quantidade base, variação, dias para regenerar]
-  rocha: [26, 22, 55], "veio-carvao": [20, 16, 80], "veio-ferro": [16, 14, 95],
-  "veio-cobre": [14, 12, 90], "veio-ouro": [7, 6, 150], "veio-gemas": [5, 5, 170],
-  mata: [30, 26, 70], arbusto: [10, 8, 24], sal: [14, 10, 45], argila: [16, 12, 40],
+  rocha: [26, 22, 55], mata: [30, 26, 70], arbusto: [10, 8, 24],
+  sal: [14, 10, 45], argila: [16, 12, 40],
+  "veio-carvao": [20, 16, 80], "veio-cobre": [14, 12, 90],
+  "veio-estanho": [12, 10, 90], "veio-ferro": [16, 14, 95],
+  "veio-chumbo": [13, 10, 90], "veio-zinco": [12, 10, 90],
+  "veio-niquel": [9, 7, 120], "veio-prata": [8, 6, 140],
+  "veio-ouro": [7, 6, 150], "veio-platina": [5, 4, 190],
+  "veio-ametista": [6, 5, 150], "veio-topazio": [6, 5, 150],
+  "veio-rubi": [4, 4, 190], "veio-esmeralda": [4, 3, 210],
+  "veio-diamante": [3, 3, 260],
 };
+const oreOfKind = (kind: ResourceNodeKind): OreId | undefined =>
+  kind.startsWith("veio-") ? (kind.slice(5) as OreId) : undefined;
+function biomeOfWorldAt(world: WorldGen, x: number, y: number): { biome: BiomeId; water: boolean } {
+  const gx = Math.max(0, Math.min(world.gridCols - 1, Math.floor((x + world.ox) / GRID_CELL)));
+  const gy = Math.max(0, Math.min(world.gridRows - 1, Math.floor((y + world.oy) / GRID_CELL)));
+  const gi = gy * world.gridCols + gx;
+  return {
+    biome: BIOMES[world.grid.biome[gi] ?? 5]?.id ?? "pradaria",
+    water: (world.grid.water[gi] ?? 0) > 0,
+  };
+}
+
+// ------------------------------------------------------------ cavernas
+// Poucas entradas escondidas em montanha/picos/colina rochosa, longe da
+// Casa Central e espaçadas entre si. Nascem só da seed (mesma seed,
+// mesmas cavernas); o motor guarda quais já foram descobertas
+// (s.cavesFound) e só então os veios de diamante de dentro rendem.
+export interface Cave { id: string; x: number; y: number; biome: BiomeId; name: string }
+const CAVE_NAMES = [
+  "Gruta do Eco", "Caverna do Sussurro", "Boca da Montanha", "Gruta das Gotas",
+  "Caverna do Vento Frio", "Gruta do Cristal", "Cova do Urso Velho",
+  "Gruta da Névoa", "Caverna das Estalactites", "Gruta do Rio Subterrâneo",
+  "Boca do Abismo Manso", "Gruta do Morcego Rei", "Caverna da Luz Perdida",
+  "Gruta dos Ossos Antigos", "Cova da Serpente de Pedra", "Gruta do Silêncio",
+];
+let caveCache: { key: string; list: Cave[] } | null = null;
+export function caves(world: WorldGen = WORLD): Cave[] {
+  const key = `${world.seedText}|${world.sizeId}|${world.start.x},${world.start.y}`;
+  if (caveCache?.key === key) return caveCache.list;
+  const area = world.width * world.height;
+  const target = Math.max(3, Math.min(8, Math.round(area / 1_700_000)));
+  const minDistHome = Math.max(520, Math.min(world.width, world.height) * 0.22);
+  const spacing = Math.sqrt(area / target) * 0.55;
+  interface Cand { x: number; y: number; biome: BiomeId; score: number; cx: number; cy: number }
+  const collect = (biomes: BiomeId[], distHome: number): Cand[] => {
+    const out: Cand[] = [];
+    for (let cy = 3; cy < world.gridRows - 3; cy += 6) {
+      for (let cx = 3; cx < world.gridCols - 3; cx += 6) {
+        const gi = cy * world.gridCols + cx;
+        if ((world.grid.water[gi] ?? 0) > 0) continue;
+        const biome = BIOMES[world.grid.biome[gi] ?? 5]?.id ?? "pradaria";
+        if (!biomes.includes(biome)) continue;
+        const x = cx * GRID_CELL - world.ox + GRID_CELL / 2;
+        const y = cy * GRID_CELL - world.oy + GRID_CELL / 2;
+        if (Math.hypot(x - world.start.x, y - world.start.y) < distHome) continue;
+        const bonus = biome === "picos-gelados" ? 0.16 : biome === "montanha" ? 0.1 : 0;
+        out.push({ x, y, biome, cx, cy, score: nodeHash(world.seedNum, cx, cy, 41) + bonus });
+      }
+    }
+    return out.sort((a, b) => b.score - a.score);
+  };
+  const pick = (cands: Cand[], minSpacing: number, into: Cand[]) => {
+    for (const c of cands) {
+      if (into.length >= target) break;
+      if (into.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < minSpacing)) continue;
+      into.push(c);
+    }
+  };
+  const chosen: Cand[] = [];
+  pick(collect(["montanha", "picos-gelados", "colinas"], minDistHome), spacing, chosen);
+  // mundo pobre em montanha: relaxa distância/espaçamento, nunca o bioma
+  // rochoso — e só em último caso aceita qualquer terra firme longe.
+  if (chosen.length < target) {
+    pick(collect(["montanha", "picos-gelados", "colinas"], Math.max(430, minDistHome * 0.82)), spacing * 0.65, chosen);
+  }
+  if (chosen.length < target) {
+    // piso duro de 400: caverna nunca nasce no quintal da Casa Central
+    pick(collect(["montanha", "picos-gelados", "colinas", "tundra", "taiga", "floresta-antiga"], 400), spacing * 0.45, chosen);
+  }
+  const usedNames = new Set<number>();
+  const list: Cave[] = chosen.map((c) => {
+    let ni = Math.floor(nodeHash(world.seedNum, c.cx, c.cy, 42) * CAVE_NAMES.length);
+    while (usedNames.has(ni)) ni = (ni + 1) % CAVE_NAMES.length;
+    usedNames.add(ni);
+    return { id: `caverna-${c.cx}-${c.cy}`, x: c.x, y: c.y, biome: c.biome, name: CAVE_NAMES[ni]! };
+  });
+  caveCache = { key, list };
+  return list;
+}
+
 let nodeCache: { key: string; nodes: ResourceNode[] } | null = null;
 export function resourceNodes(world: WorldGen = WORLD): ResourceNode[] {
   const key = `${world.seedText}|${world.sizeId}|${world.start.x},${world.start.y}`;
   if (nodeCache?.key === key) return nodeCache.nodes;
   const nodes: ResourceNode[] = [];
+  // reserva espaço para veios de caverna e garantias sem passar do teto
+  const surfaceCap = RESOURCE_NODE_CAP - 48;
   const cols = Math.ceil(world.width / NODE_CELL);
   const rows = Math.ceil(world.height / NODE_CELL);
-  for (let cy = 0; cy < rows && nodes.length < RESOURCE_NODE_CAP; cy++) {
-    for (let cx = 0; cx < cols && nodes.length < RESOURCE_NODE_CAP; cx++) {
+  for (let cy = 0; cy < rows && nodes.length < surfaceCap; cy++) {
+    for (let cx = 0; cx < cols && nodes.length < surfaceCap; cx++) {
       const jx = nodeHash(world.seedNum, cx, cy, 1);
       const jy = nodeHash(world.seedNum, cx, cy, 2);
       const x = Math.round(cx * NODE_CELL + 14 + jx * (NODE_CELL - 28) - world.ox);
       const y = Math.round(cy * NODE_CELL + 14 + jy * (NODE_CELL - 28) - world.oy);
-      // bioma/água da grade do próprio mundo (sem depender do global)
-      const gx = Math.max(0, Math.min(world.gridCols - 1, Math.floor((x + world.ox) / GRID_CELL)));
-      const gy = Math.max(0, Math.min(world.gridRows - 1, Math.floor((y + world.oy) / GRID_CELL)));
-      const gi = gy * world.gridCols + gx;
-      if ((world.grid.water[gi] ?? 0) > 0) continue;
-      const biome = BIOMES[world.grid.biome[gi] ?? 5]?.id ?? "pradaria";
+      const { biome, water } = biomeOfWorldAt(world, x, y);
+      if (water) continue;
       const table = NODE_TABLE[biome];
       if (!table) continue;
       // perto da Casa Central sempre há o básico para começar (rocha e
       // mata ao alcance, sem estrada): o acampamento não nasce travado
-      const nearHome = Math.hypot(x - world.start.x, y - world.start.y) < 330;
+      const distHome = Math.hypot(x - world.start.x, y - world.start.y);
+      const nearHome = distHome < 330;
       const roll = nodeHash(world.seedNum, cx, cy, 3);
       let acc = 0;
       let kind: ResourceNodeKind | null = null;
@@ -2372,13 +2546,125 @@ export function resourceNodes(world: WorldGen = WORLD): ResourceNode[] {
       }
       if (!kind) continue;
       // não nasce em cima da Casa Central nem colado nela
-      if (Math.hypot(x - world.start.x, y - world.start.y) < 86) continue;
+      if (distHome < 86) continue;
+      // perto de casa só minério comum: veio nobre/gema vira rocha
+      const ore = oreOfKind(kind);
+      if (nearHome && ore && oreDef(ore).rarity !== "comum") kind = "rocha";
       const v = nodeHash(world.seedNum, cx, cy, 4);
       const [base, spread, respawn] = NODE_AMOUNT[kind];
       nodes.push({
         id: `${cx}:${cy}`, kind, x, y, biome, v,
         amount: Math.round(base + v * spread),
         respawnDays: Math.round(respawn * (0.8 + v * 0.5)),
+        ...(oreOfKind(kind) ? { ore: oreOfKind(kind) } : {}),
+      });
+    }
+  }
+  // Garantia de começo: pelo menos dois veios comuns ao alcance do
+  // acampamento (cobre/carvão/ferro), mesmo se o bioma inicial for pobre.
+  const commonNear = nodes.filter((n) =>
+    n.ore && oreDef(n.ore).rarity === "comum"
+    && Math.hypot(n.x - world.start.x, n.y - world.start.y) < 380).length;
+  if (commonNear < 2) {
+    const starter: OreId[] = ["cobre", "carvao", "ferro"];
+    let placed = commonNear;
+    for (let i = 0; i < 72 && placed < 2; i++) {
+      const ang = nodeHash(world.seedNum, i, 7, 51) * Math.PI * 2 + i * 2.39996;
+      const r = 140 + nodeHash(world.seedNum, i, 8, 52) * 200;
+      const x = Math.round(world.start.x + Math.cos(ang) * r);
+      const y = Math.round(world.start.y + Math.sin(ang) * r * 0.9);
+      const { biome, water } = biomeOfWorldAt(world, x, y);
+      if (water) continue;
+      if (nodes.some((n) => Math.hypot(n.x - x, n.y - y) < 44)) continue;
+      const ore = starter[placed % starter.length]!;
+      const v = nodeHash(world.seedNum, i, 9, 53);
+      const [base, spread, respawn] = NODE_AMOUNT[`veio-${ore}`];
+      nodes.push({
+        id: `casa-${placed}`, kind: `veio-${ore}`, x, y, biome, v, ore,
+        amount: Math.round(base + v * spread), respawnDays: respawn,
+      });
+      placed += 1;
+    }
+  }
+  // Garantia de esmeralda: se a seed gerou montanha mas nenhum veio, dois
+  // veios nascem em células de montanha/picos longe de casa (determinístico).
+  if (!nodes.some((n) => n.ore === "esmeralda")) {
+    const cands: { x: number; y: number; biome: BiomeId; score: number }[] = [];
+    for (let cy = 2; cy < world.gridRows - 2; cy += 4) {
+      for (let cx = 2; cx < world.gridCols - 2; cx += 4) {
+        const gi = cy * world.gridCols + cx;
+        if ((world.grid.water[gi] ?? 0) > 0) continue;
+        const biome = BIOMES[world.grid.biome[gi] ?? 5]?.id ?? "pradaria";
+        if (biome !== "montanha" && biome !== "picos-gelados") continue;
+        const x = cx * GRID_CELL - world.ox + GRID_CELL / 2;
+        const y = cy * GRID_CELL - world.oy + GRID_CELL / 2;
+        if (Math.hypot(x - world.start.x, y - world.start.y) < 420) continue;
+        cands.push({ x, y, biome, score: nodeHash(world.seedNum, cx, cy, 61) });
+      }
+    }
+    cands.sort((a, b) => b.score - a.score);
+    let placed = 0;
+    for (const c of cands) {
+      if (placed >= 2) break;
+      if (nodes.some((n) => Math.hypot(n.x - c.x, n.y - c.y) < 40)) continue;
+      if (nodes.some((n) => n.ore === "esmeralda" && Math.hypot(n.x - c.x, n.y - c.y) < 500)) continue;
+      const v = c.score;
+      const [base, spread, respawn] = NODE_AMOUNT["veio-esmeralda"];
+      nodes.push({
+        id: `esmeralda-${placed}`, kind: "veio-esmeralda", x: c.x, y: c.y,
+        biome: c.biome, v, ore: "esmeralda",
+        amount: Math.round(base + v * spread), respawnDays: respawn,
+      });
+      placed += 1;
+    }
+  }
+  // Veios de caverna: 1–3 de diamante por caverna (só aqui diamante
+  // existe) e, às vezes, um veio raro extra junto da entrada.
+  for (const cave of caves(world)) {
+    const h = nodeHash(world.seedNum, cave.x, cave.y, 71);
+    const diamonds = h < 0.45 ? 1 : h < 0.85 ? 2 : 3;
+    for (let i = 0; i < diamonds; i++) {
+      // ângulo determinístico com espaçamento dos outros pontos (>=36)
+      let px = cave.x + 40, py = cave.y;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const ang = nodeHash(world.seedNum, cave.x + i, cave.y, 72) * Math.PI * 2
+          + attempt * 2.39996;
+        const r = 34 + nodeHash(world.seedNum, cave.x, cave.y + i, 73) * 26;
+        px = Math.round(cave.x + Math.cos(ang) * r);
+        py = Math.round(cave.y + Math.sin(ang) * r);
+        if (!nodes.some((n) => Math.hypot(n.x - px, n.y - py) < 36)) break;
+      }
+      const v = nodeHash(world.seedNum, cave.x + i * 3, cave.y, 74);
+      const [base, spread, respawn] = NODE_AMOUNT["veio-diamante"];
+      nodes.push({
+        id: `${cave.id}:diamante-${i}`, kind: "veio-diamante",
+        x: px, y: py,
+        biome: cave.biome, v, ore: "diamante", caveId: cave.id,
+        amount: Math.round(base + v * spread),
+        respawnDays: Math.round(respawn * (0.85 + v * 0.4)),
+      });
+    }
+    const extraRoll = nodeHash(world.seedNum, cave.x, cave.y, 75);
+    const extra: OreId | null =
+      (cave.biome === "montanha" || cave.biome === "picos-gelados") && extraRoll < 0.55
+        ? "esmeralda"
+        : extraRoll < 0.3 ? "rubi" : null;
+    if (extra) {
+      let px = cave.x + 72, py = cave.y;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const ang = nodeHash(world.seedNum, cave.x, cave.y, 76) * Math.PI * 2
+          + attempt * 2.39996;
+        px = Math.round(cave.x + Math.cos(ang) * 72);
+        py = Math.round(cave.y + Math.sin(ang) * 72);
+        if (!nodes.some((n) => Math.hypot(n.x - px, n.y - py) < 36)) break;
+      }
+      const v = nodeHash(world.seedNum, cave.x, cave.y, 77);
+      const [base, spread, respawn] = NODE_AMOUNT[`veio-${extra}`];
+      nodes.push({
+        id: `${cave.id}:extra`, kind: `veio-${extra}`,
+        x: px, y: py,
+        biome: cave.biome, v, ore: extra, caveId: cave.id,
+        amount: Math.round(base + v * spread), respawnDays: respawn,
       });
     }
   }
@@ -2817,4 +3103,11 @@ export const OBJECTIVES: Objective[] = [
   { id: "forja", title: "Acender a forja", hint: "Na Aldeia, construa a Forja do ferreiro e designe ferreiros: minério vira barra, barra vira ferramenta.", reward: { hope: 5, gold: 40 } },
   { id: "ferramentas", title: "Povo equipado", hint: "Produza 8 ferramentas na forja: machado corta mais rápido, picareta quebra rocha, foice colhe e martelo levanta obra.", reward: { hope: 6, gold: 60 } },
   { id: "reserva", title: "Reserva sob medida", hint: "No estoque, ajuste a meta de reserva de madeira: lenhadores só cortam até cobrir a meta — floresta em pé quando não precisa.", reward: { hope: 5 } },
+  { id: "primeiro-cobre", title: "Primeiro cobre", hint: "Veios de cobre (laranja com verde oxidado) nascem nas colinas e perto de casa: designe mineiros e junte o primeiro minério de cobre.", reward: { hope: 4, gold: 25 } },
+  { id: "primeira-barra", title: "Primeira barra", hint: "Na forja, funda 2 minérios com carvão e produza a primeira barra de metal do reino.", reward: { hope: 5, gold: 40 } },
+  { id: "bronze", title: "Bronze da coroa", hint: "Cobre + estanho na forja viram barra de bronze: o metal dos sinos e das ferramentas que não enferrujam.", reward: { hope: 5, gold: 60 } },
+  { id: "galpao-fazenda", title: "Galpão da fazenda", hint: "Na Aldeia, levante o Galpão da fazenda entre os campos: plantio e colheita mais rápidos, sementes guardadas e vagas de agricultor.", reward: { hope: 5, seeds: 25 } },
+  { id: "descobrir-caverna", title: "Descobrir uma caverna", hint: "Entradas de caverna se escondem em montanha e colina rochosa, longe de casa. Estradas, obras e exploração revelam a boca da gruta — dentro pode haver diamante.", reward: { hope: 8, gold: 80 } },
+  { id: "esmeralda", title: "Esmeralda das alturas", hint: "Esmeralda só nasce em montanha e picos gelados (Vila em diante). Ache o veio verde e traga a primeira pedra para o estoque.", reward: { hope: 9, gold: 120 } },
+  { id: "diamante", title: "Diamante da caverna", hint: "Diamante nunca aparece na superfície: descubra uma caverna, vire Cidade e extraia a pedra mais rara do reino.", reward: { hope: 12, gold: 250 } },
 ];

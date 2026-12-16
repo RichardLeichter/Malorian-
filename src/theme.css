@@ -798,16 +798,17 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
   .maloria-logo {
     width: 100vw;
     margin-inline: calc(50% - 50vw);
-    margin-top: -2.5rem;
-    padding: 0 0 10px;
-    border: none;
-    border-bottom: 3px solid rgba(122, 84, 38, 0.95);
-    border-radius: 0 0 34px 34px;
-    box-shadow: inset 0 -6px 0 rgba(84, 56, 24, 0.45), 0 18px 42px rgba(0, 0, 0, 0.45);
+    /* respiro p/ a moldura de cima aparecer (antes -2.5rem + border:none
+       comiam a borda superior da madeira dourada) */
+    margin-top: -1.75rem;
+    padding: 9px;
+    border: 2px solid rgba(122, 84, 38, 0.95);
+    border-radius: 20px 20px 34px 34px;
+    box-shadow: inset 0 3px 0 rgba(255, 248, 220, 0.65), inset 0 -6px 0 rgba(84, 56, 24, 0.5), 0 18px 42px rgba(0, 0, 0, 0.45);
   }
   .maloria-sky {
     height: clamp(210px, 30vh, 280px);
-    border-radius: 0 0 26px 26px;
+    border-radius: 13px 13px 26px 26px;
   }
   .maloria-name {
     font-size: clamp(4rem, 9vw, 6.5rem);
@@ -940,3 +941,66 @@ input[type="range"] { accent-color: var(--wood-gold-2); }
 }
 /* Central de Cartas encosta na borda direita: só os cantos de dentro arredondam */
 .panel-leather.border-l { border-radius: var(--radius-card) 0 0 var(--radius-card); }
+
+
+/* ==================================================================
+   Menus flutuantes, escala de z e breakpoints (rodada UI/menus)
+
+   ESCALA DE Z (um menu flutuante por vez — closeFloating no App):
+     mapa/canvas .......... 0
+     controles do mapa .... 10  (Construir, chips, minimapa, bússola)
+     HUD .................. 20 doca inferior · 30 barra superior
+     confirmação/pesca .... 20  (sobre o mapa, abaixo de popover)
+     popover .............. 40  (Ritmo, Despensa, Mapa/camadas,
+                                 Construir, seleção) + backdrop 39
+     gaveta de governo .... 50  (Reino/Terra/Mundo/Mais e abas)
+     mapa do mundo ........ 55  (JourneyMap em tela cheia)
+     Cartas/modal ......... 60  (Central de Cartas, evento, fim de jogo)
+     recuperação .......... 66  (mundo que não abriu)
+     toast ................ 70  (sempre por cima, nunca bloqueia toque)
+   Popover ancorado é fixed e clampado nas 4 bordas (src/ui-menus.ts);
+   gaveta/modal fecham popovers ao abrir, e vice-versa.
+
+   BREAKPOINTS (proporções próprias por tamanho de tela):
+     celular ....... <680px   HUD compacto (pausa + popover Ritmo com
+                              todas as velocidades), doca inferior,
+                              gaveta = sheet inferior sobre a doca,
+                              placa MALORIA em arco, minimapa 76×52,
+                              alvos de toque ≥44px nos painéis.
+     paisagem ...... 680–767  HUD já mostra a fileira de velocidades
+                              (min-[680px] no App); gaveta ainda sheet
+                              (396px de painel lateral espremeria o
+                              mapa) e banner ainda em arco.
+     tablet ........ 768–1279 banner MALORIA completo no topo com
+                              moldura fechada, menu centralizado
+                              (coluna 680px), gaveta = painel lateral
+                              396px, sem doca (botão no HUD),
+                              minimapa 96×66, Construir 500px.
+     PC ............ >=1280   coluna do menu 720px, gaveta 440px,
+                              Construir 560px, minimapa 124×84,
+                              banner mais alto (sky 240–320px).
+   O corte da gaveta/banner fica em 768 (md) em vez de 680 de propósito:
+   é o desenho aprovado e 680–767 é celular deitado, onde sheet inferior
+   + arco funcionam melhor que painel lateral + banner largo.
+   ================================================================== */
+.floating-popover {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.gov-drawer {
+  overscroll-behavior: contain;
+}
+/* gaveta lateral (tablet/PC) respeita as áreas seguras dos lados */
+@media (min-width: 768px) {
+  .gov-drawer {
+    top: max(0.5rem, env(safe-area-inset-top));
+    right: max(0.5rem, env(safe-area-inset-right));
+    bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+}
+/* diálogos e Cartas: rolagem interna contida, sem vazar p/ o mapa */
+[role="dialog"] .scroll-thin {
+  overscroll-behavior: contain;
+}
+
+.journey-tool:disabled { opacity: 0.45; cursor: not-allowed; }

@@ -404,13 +404,31 @@ export interface ZoomLimits {
   minZoom: number; maxZoom: number;
   maxViewWidth: number; minViewWidth: number;
 }
+// Classe de tela só pela largura do viewport (px CSS): é ela que manda
+// no teto de aproximação. Celular mantém o teto de sempre (300 unidades
+// de mundo na tela); tablet aproxima 1,25× mais (240) e PC 1,5× mais
+// (200) para posicionar obra/campo/cerca com precisão — a célula da
+// grade de construção (40 unidades) fica com ~170px no tablet típico e
+// ~320px num monitor de 1600px, sem passar do ponto em que o sprite da
+// obra domina a tela e borra. Toque (coarsePointer) não rebaixa mais
+// tablet/PC para o teto do celular: quem tem tela grande usa a tela.
+export type ViewportClass = "celular" | "tablet" | "pc";
+export function viewportClassForWidth(width: number): ViewportClass {
+  return width < 680 ? "celular" : width < 1280 ? "tablet" : "pc";
+}
+// Menor largura de mundo visível (zoom máximo) por largura de viewport.
+export function closestViewWidthForViewport(width: number): number {
+  const cls = viewportClassForWidth(width);
+  return cls === "celular" ? 300 : cls === "tablet" ? 240 : 200;
+}
 export function cameraZoomLimits(
   viewW: number, viewH: number, worldW: number, worldH: number,
   coarsePointer: boolean,
 ): ZoomLimits {
-  const phone = coarsePointer || viewW < 700;
-  const maxViewWidth = phone ? 760 : 980;
-  const minViewWidth = phone ? 300 : 360;
+  void coarsePointer; // assinatura mantida; a largura do viewport decide
+  const cls = viewportClassForWidth(viewW);
+  const maxViewWidth = cls === "celular" ? 760 : 980;
+  const minViewWidth = closestViewWidthForViewport(viewW);
   const base = Math.min(viewW / Math.max(1, worldW), viewH / Math.max(1, worldH));
   const zoomForWidth = (w: number) => (viewW / w) / Math.max(0.0001, base);
   const minZoom = zoomForWidth(maxViewWidth);

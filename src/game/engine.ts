@@ -6,15 +6,22 @@ import {
 ANIMALS, CONTINENTS, CROPS, EVENTS, LAWS, NEIGHBORS,
 OBJECTIVES, REGIONS, RESOURCES, SEASON_DAYS, SEASONS, TECHS, THREATS,
 distToRiver, inLake, isSeaAt, isWaterAt, pathRuns, rectWaterShare,
-animalById, buildingById, continentById, cropById, lawById, regionById,
+animalById, buildingById, BUILDINGS, continentById, cropById, lawById, regionById,
 resourceById, techById, threatById,
 applyWorld, biomeAt, climateAt, randomSeedText, CAPITAL, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, CLASSIC_SEED,
 ISLAND_NEIGHBOR_ID, ISLAND_REGION_ID, worldSizeDef, worldAreaK, POI_LABELS,
 activeNeighbors, activeRegions, ALL_NEIGHBOR_IDS, ALL_REGION_IDS,
 resourceNodes, RESOURCE_NODE_LABELS, type ResourceNode, type ResourceNodeKind,
+ORE_DEFS, oreDef, caves, suggestKingdomName, suggestKingName,
+type OreId, type OreDef, type Cave,
 type Effects, type StartMode, type TerrainId, type WorldSizeId
 } from "./data";
 import { ExploredBitset } from "./engine-core";
+
+// Contrato progressão/minérios: a UI e o render importam daqui ou de
+// data.ts — os nomes são os mesmos nos dois lugares.
+export { ORE_DEFS, oreDef, caves, suggestKingdomName, suggestKingName };
+export type { OreId, OreDef, Cave };
 
 export type FieldStage = "vazio" | "plantando" | "crescendo" | "pronto" | "colhendo" | "pousio";
 export interface FieldState {
@@ -86,20 +93,28 @@ export const TOOL_LABELS: Record<ToolKind, { name: string; job: string; desc: st
   armadura: { name: "Armadura", job: "guardas", desc: "Guarda e milícia aguentam mais a cada nível." },
 };
 export const TOOL_TIER_NAMES = ["nenhuma", "pedra/madeira", "ferro", "aço"];
-export type ForgeItemId = "barra-ferro" | "barra-cobre" | "barra-aco" | "barra-ouro" | ToolKind | "conserto";
+export type ForgeItemId = "barra-ferro" | "barra-cobre" | "barra-aco" | "barra-ouro"
+  | "barra-bronze" | "barra-prata" | "barra-platina" | "joia-esmeralda" | "joia-diamante"
+  | ToolKind | "conserto";
 export interface ForgeOrder {
   id: string; item: ForgeItemId; tier: number; qty: number; priority: boolean;
   started?: boolean; // material da unidade atual já foi consumido
 }
 export interface ForgeCost {
   minerioFerro?: number; minerioCobre?: number; minerioOuro?: number;
+  minerioEstanho?: number; minerioNiquel?: number;
+  minerioPrata?: number; minerioPlatina?: number;
+  esmeralda?: number; diamante?: number;
   barraFerro?: number; barraCobre?: number; barraAco?: number;
+  barraBronze?: number; barraPrata?: number; barraPlatina?: number; barraOuro?: number;
   carvao?: number; lenha?: number; madeira?: number; pedra?: number; couro?: number;
 }
 export interface ForgeRecipe {
   name: string; desc: string; days: number; cost: ForgeCost;
   needsForge: boolean; // forja/ferraria (oficina só faz nível 1 e conserto)
   needsSteelworks?: boolean; // ferraria real ou tecnologia de forjas
+  needsFundicao?: boolean; // fundição real (Capital): platina e aço com níquel
+  needsJoalheria?: boolean; // joalheria/lapidação (Vila): joias de prestígio
 }
 export function forgeRecipe(item: ForgeItemId, tier = 1): ForgeRecipe {
   switch (item) {
@@ -107,6 +122,11 @@ export function forgeRecipe(item: ForgeItemId, tier = 1): ForgeRecipe {
     case "barra-cobre": return { name: "Barra de cobre", desc: "2 minérios de cobre + carvão viram 1 barra macia e útil.", days: 1.2, cost: { minerioCobre: 2, carvao: 1 }, needsForge: true };
     case "barra-aco": return { name: "Barra de aço", desc: "Barra de ferro + carvão extra, temperada: o metal das melhores ferramentas.", days: 2.4, cost: { barraFerro: 1, carvao: 2 }, needsForge: true, needsSteelworks: true };
     case "barra-ouro": return { name: "Barra de ouro", desc: "2 minérios de ouro viram 1 barra: tesouro, diplomacia e prestígio.", days: 1.6, cost: { minerioOuro: 2, carvao: 1 }, needsForge: true };
+    case "barra-bronze": return { name: "Barra de bronze", desc: "2 cobre + 1 estanho + carvão: bronze de sinos e ferramentas que não enferrujam.", days: 1.8, cost: { minerioCobre: 2, minerioEstanho: 1, carvao: 1 }, needsForge: true };
+    case "barra-prata": return { name: "Barra de prata", desc: "2 minérios de prata + carvão viram 1 barra: moeda, joia e prestígio.", days: 1.6, cost: { minerioPrata: 2, carvao: 1 }, needsForge: true };
+    case "barra-platina": return { name: "Barra de platina", desc: "2 minérios de platina + carvão extra no alto-forno: o metal mais nobre da fundição.", days: 2.8, cost: { minerioPlatina: 2, carvao: 2 }, needsForge: true, needsFundicao: true };
+    case "joia-esmeralda": return { name: "Joia de esmeralda", desc: "Esmeralda lapidada em prata: a corte compra, o povo comenta, o renome sobe.", days: 3, cost: { esmeralda: 1, barraPrata: 1 }, needsForge: false, needsJoalheria: true };
+    case "joia-diamante": return { name: "Joia de diamante", desc: "Diamante de caverna cravado em platina: a joia mais rara que o reino pode mostrar.", days: 4.5, cost: { diamante: 1, barraPlatina: 1 }, needsForge: false, needsJoalheria: true };
     case "conserto": return { name: "Conserto geral", desc: "Afia, troca cabo e remenda: zera o desgaste de todas as ferramentas.", days: 1.6, cost: { carvao: 1, madeira: 4 }, needsForge: false };
     case "armadura":
       if (tier <= 1) return { name: "Armadura de couro", desc: "Couro curtido e placas de madeira para a guarda.", days: 2, cost: { couro: 3, madeira: 6 }, needsForge: false };
@@ -127,6 +147,9 @@ export function forgeRecipe(item: ForgeItemId, tier = 1): ForgeRecipe {
 export const FORGE_ITEMS: { id: ForgeItemId; tiers: number[] }[] = [
   { id: "barra-ferro", tiers: [1] }, { id: "barra-cobre", tiers: [1] },
   { id: "barra-aco", tiers: [1] }, { id: "barra-ouro", tiers: [1] },
+  { id: "barra-bronze", tiers: [1] }, { id: "barra-prata", tiers: [1] },
+  { id: "barra-platina", tiers: [1] }, { id: "joia-esmeralda", tiers: [1] },
+  { id: "joia-diamante", tiers: [1] },
   { id: "machado", tiers: [1, 2, 3] }, { id: "picareta", tiers: [1, 2, 3] },
   { id: "foice", tiers: [1, 2, 3] }, { id: "martelo", tiers: [1, 2, 3] },
   { id: "arco", tiers: [1, 2, 3] }, { id: "armadura", tiers: [1, 2, 3] },
@@ -250,7 +273,13 @@ export interface GameState {
   // ferreiro, metas de reserva, zonas pintadas, pontos de recurso
   // esgotados aguardando regeneração e marcados pelo jogador.
   ores: { ferro: number; cobre: number; ouro: number };
-  bars: { cobre: number; aco: number; ouro: number };
+  // Estoque unificado dos 15 minérios. ferro/cobre/ouro espelham s.ores e
+  // carvao espelha goods.carvao (a forja antiga continua lendo os legados);
+  // os outros 11 vivem só aqui. goods.gemas é mercadoria legada e fica.
+  oreStock: Record<OreId, number>;
+  cavesFound: string[]; // ids de cavernas descobertas (caves() da seed)
+  orePrestige: string[]; // minérios de prestígio já achados pela 1ª vez
+  bars: { cobre: number; aco: number; ouro: number; bronze: number; prata: number; platina: number };
   equipment: Record<ToolKind, EquipmentState>;
   forgeQueue: ForgeOrder[];
   forgeProgress: number; // avanço da unidade atual da fila (dias de ferreiro)
@@ -278,7 +307,8 @@ export interface GameState {
     bridgesBuilt: number; caravansDone: number; caravansRobbed: number;
     disastersSurvived: number; festivalsHeld: number; regionsClaimed: number;
     requestsDone: number; forageCollected: number; fishCaught: number; goldHarvests: number;
-    treesFelled: number; treesPlanted: number; oresMined: number; barsForged: number; toolsForged: number };
+    treesFelled: number; treesPlanted: number; oresMined: number; barsForged: number; toolsForged: number;
+    oresSoldGold: number; cavesFound: number };
   seasonStats: SeasonStats;
   rng: number;
 }
@@ -557,7 +587,8 @@ export const foodCap = (s: GameState) => 260 + buildingCount(s, "celeiro") * 520
 // o excedente fica na chuva e se perde — construir estoque é parte do jogo.
 export const storageCap = (s: GameState) =>
   240 + buildingCount(s, "armazem") * 520 + buildingCount(s, "celeiro") * 90 +
-  buildingCount(s, "patio") * 140 + (s.tier ?? 0) * 60;
+  buildingCount(s, "patio") * 140 + buildingCount(s, "fazenda-galpao") * 180 +
+  (s.tier ?? 0) * 60; // galpão guarda sementes e ferramentas dos campos
 export const waterCap = (s: GameState) => (hasTech(s, "cisterna2") ? 150 : 100) + buildingCount(s, "poco") * 18 + (s.tier ?? 0) * 10;
 // Água de chuva guardada: barris do acampamento + barris construídos +
 // cisternas de captação. Enche quando chove, segura o povo na seca.
@@ -580,6 +611,7 @@ export const hasSpecialist = (s: GameState, id: string) => s.specialists.include
 export const CENTRAL_SUPPLY_RADIUS = 350;
 export const DEPOT_SUPPLY_RADIUS: Record<string, number> = {
   patio: 310, armazem: 280, lenhadora: 250, serraria: 230, celeiro: 220,
+  "fazenda-galpao": 260, fundicao: 240,
 };
 export interface SupplySource { x: number; y: number; r: number; name: string; central: boolean }
 function distToSeg(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
@@ -795,8 +827,11 @@ export function resetReserveTargets(s: GameState): string {
 // Material já comprometido pela fila da forja (não conta duas vezes).
 export function forgeReserved(s: GameState): Required<ForgeCost> {
   const out: Required<ForgeCost> = {
-    minerioFerro: 0, minerioCobre: 0, minerioOuro: 0, barraFerro: 0, barraCobre: 0,
-    barraAco: 0, carvao: 0, lenha: 0, madeira: 0, pedra: 0, couro: 0,
+    minerioFerro: 0, minerioCobre: 0, minerioOuro: 0, minerioEstanho: 0,
+    minerioNiquel: 0, minerioPrata: 0, minerioPlatina: 0, esmeralda: 0, diamante: 0,
+    barraFerro: 0, barraCobre: 0, barraAco: 0, barraBronze: 0, barraPrata: 0,
+    barraPlatina: 0, barraOuro: 0,
+    carvao: 0, lenha: 0, madeira: 0, pedra: 0, couro: 0,
   };
   for (const order of s.forgeQueue ?? []) {
     const cost = forgeRecipe(order.item, order.tier).cost;
@@ -837,6 +872,122 @@ export function resourceForecast(s: GameState, key: string, stock: number): stri
   return days <= 0 ? "acabando agora" : `descendo ~${Math.abs(delta).toFixed(1)}/dia · dura ~${days} dias`;
 }
 
+
+// ------------------------------------------------- estoque de minérios
+// oreStock é a leitura unificada dos 15 minérios. Ferro/cobre/ouro
+// espelham o s.ores legado e carvão espelha goods.carvao, porque a forja
+// e o armazém antigos leem esses campos: creditar/vender/consumir mexe
+// nos dois lados e syncOreStock reconcilia qualquer caminho antigo que
+// tenha mexido só no legado. Os outros 11 minérios vivem só no oreStock;
+// goods.gemas (mercadoria legada) não é apagado nem convertido.
+export const emptyOreStock = (): Record<OreId, number> =>
+  Object.fromEntries(ORE_DEFS.map((d) => [d.id, 0])) as Record<OreId, number>;
+export function ensureOreState(s: GameState): void {
+  if (!s.ores || typeof s.ores !== "object") s.ores = { ferro: 0, cobre: 0, ouro: 0 };
+  if (!s.oreStock || typeof s.oreStock !== "object") s.oreStock = emptyOreStock();
+  for (const def of ORE_DEFS) {
+    const v = s.oreStock[def.id];
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) s.oreStock[def.id] = 0;
+  }
+  if (!Array.isArray(s.cavesFound)) s.cavesFound = [];
+  if (!Array.isArray(s.orePrestige)) s.orePrestige = [];
+  if (!s.bars || typeof s.bars !== "object") {
+    s.bars = { cobre: 0, aco: 0, ouro: 0, bronze: 0, prata: 0, platina: 0 };
+  }
+  for (const k of ["cobre", "aco", "ouro", "bronze", "prata", "platina"] as const) {
+    if (typeof s.bars[k] !== "number" || !Number.isFinite(s.bars[k])) s.bars[k] = 0;
+  }
+}
+// Espelhos legados mandam: se algum caminho antigo creditou só s.ores ou
+// goods.carvao, o oreStock acompanha (nunca o contrário, para não apagar
+// ganho legado). Quem credita pelo caminho novo usa creditOre, que mexe
+// nos dois lados de uma vez.
+export function syncOreStock(s: GameState): void {
+  ensureOreState(s);
+  s.oreStock.ferro = Math.max(0, s.ores.ferro ?? 0);
+  s.oreStock.cobre = Math.max(0, s.ores.cobre ?? 0);
+  s.oreStock.ouro = Math.max(0, s.ores.ouro ?? 0);
+  s.oreStock.carvao = Math.max(0, s.goods?.carvao ?? 0);
+}
+const GEM_ORES: OreId[] = ["ametista", "topazio", "rubi", "esmeralda", "diamante"];
+// Credita minério extraído/comprado: oreStock + espelho legado, e a
+// primeira esmeralda/diamante inteira vira prestígio (esperança + crônica).
+export function creditOre(s: GameState, oreId: OreId, qty: number, msgs?: string[]): void {
+  if (qty <= 0) return;
+  ensureOreState(s);
+  const before = s.oreStock[oreId] ?? 0;
+  s.oreStock[oreId] = before + qty;
+  if (oreId === "ferro" || oreId === "cobre" || oreId === "ouro") s.ores[oreId] += qty;
+  if (oreId === "carvao") addGood(s, "carvao", qty);
+  if ((oreId === "esmeralda" || oreId === "diamante")
+    && before < 1 && s.oreStock[oreId] >= 1 && !s.orePrestige.includes(oreId)) {
+    s.orePrestige.push(oreId);
+    const def = oreDef(oreId);
+    applyEffects(s, { hope: oreId === "diamante" ? 8 : 4 });
+    chronicle(s, oreId === "diamante"
+      ? `Um diamante saiu da caverna para a luz do dia: ${s.kingdomName} entrou para as lendas dos mineiros.`
+      : `A primeira esmeralda das alturas chegou ao estoque: verde como o reino que o povo sonha.`, "reino");
+    msgs?.push(oreId === "diamante"
+      ? `💎 Diamante! A pedra da caverna vale ~${def.price} ouro — e o renome não tem preço.`
+      : `💚 Esmeralda! A gema verde da montanha vale ~${def.price} ouro no mercado.`);
+  }
+}
+// Por que um minério ainda não pode ser extraído (null = liberado).
+// A seleção do veio e a marcação usam isto para explicar ao jogador.
+export function oreGateNote(s: GameState, oreId: OreId): string | null {
+  const def = oreDef(oreId);
+  const tier = s.tier ?? 0;
+  if (tier < def.minTier) {
+    return `${def.name} só pode ser extraído a partir de ${TIERS[def.minTier]?.name ?? "etapa maior"} (o povoado ainda é ${TIERS[tier]?.name ?? "Acampamento"}): cresça a Casa Central primeiro.`;
+  }
+  if (oreId === "diamante" && !(s.cavesFound?.length > 0)) {
+    return "Diamante só existe dentro de caverna: descubra uma entrada em montanha ou colina rochosa explorando o mapa.";
+  }
+  return null;
+}
+// Um veio concreto pode ser trabalhado agora? (etapa + caverna descoberta)
+export function nodeExtractable(s: GameState, node: ResourceNode): boolean {
+  if (!node.ore) return true;
+  if ((s.tier ?? 0) < oreDef(node.ore).minTier) return false;
+  if (node.caveId && !(s.cavesFound ?? []).includes(node.caveId)) return false;
+  return true;
+}
+// Vende minério bruto no mercado pelo preço da tabela (joalheria valoriza
+// gema lapidada em +25%). Precisa de mercado pronto (Aldeia em diante) ou
+// porto: sem balcão, minério é só pedra bonita no estoque.
+export function sellOre(s: GameState, oreId: OreId, qty: number): string {
+  syncOreStock(s);
+  const def = oreDef(oreId);
+  if (buildingCount(s, "mercado") + buildingCount(s, "porto") === 0) {
+    return `Sem mercado não há quem compre ${def.name.toLowerCase()}: vire Aldeia e construa o Mercado primeiro.`;
+  }
+  const have = Math.floor(s.oreStock[oreId] ?? 0);
+  const sell = Math.min(have, Math.floor(qty));
+  if (sell <= 0) return `Não há ${def.name.toLowerCase()} no estoque para vender (tem ${have}).`;
+  const gemBonus = GEM_ORES.includes(oreId) && buildingCount(s, "joalheria") > 0 ? 1.25 : 1;
+  const unit = Math.round(def.price * gemBonus * 10) / 10;
+  const gain = Math.round(sell * unit);
+  s.oreStock[oreId] -= sell;
+  if (oreId === "ferro" || oreId === "cobre" || oreId === "ouro") {
+    s.ores[oreId] = Math.max(0, s.ores[oreId] - sell);
+  }
+  if (oreId === "carvao") s.goods.carvao = Math.max(0, (s.goods.carvao ?? 0) - sell);
+  s.gold += gain;
+  s.stats.goodsSoldGold = (s.stats.goodsSoldGold ?? 0) + gain;
+  s.stats.oresSoldGold = (s.stats.oresSoldGold ?? 0) + gain;
+  if (gain >= 200) {
+    chronicle(s, `Vendeu ${sell} de ${def.name.toLowerCase()} no mercado por ${gain} ouro: a montanha pagou a conta.`, "reino");
+  }
+  return `Vendeu ${sell}× ${def.name.toLowerCase()} a ${unit} ouro: +${gain} ouro${gemBonus > 1 ? " (lapidação da joalheria valorizou a gema)" : ""}. Restam ${Math.floor(s.oreStock[oreId])} no estoque.`;
+}
+// Galpão da fazenda cobre o ponto? (raio de apoio aos campos)
+export const FARM_SHED_RADIUS = 300;
+export function farmShedCovers(s: GameState, x: number, y: number): boolean {
+  return (s.buildings ?? []).some((b) =>
+    b.type === "fazenda-galpao" && b.built >= 1
+    && Math.hypot(b.x - x, b.y - y) <= FARM_SHED_RADIUS);
+}
+
 // ------------------------------------------------- equipamentos
 export function equipmentCoverage(s: GameState, kind: ToolKind, workers: number): number {
   const eq = s.equipment?.[kind];
@@ -865,7 +1016,7 @@ function wearEquipment(s: GameState, kind: ToolKind, workers: number, msgs: stri
 
 // ------------------------------------------------- forja do ferreiro
 export function forgeReady(s: GameState): { ok: boolean; why: string } {
-  if (buildingCount(s, "forja") + buildingCount(s, "ferraria") > 0) return { ok: true, why: "" };
+  if (buildingCount(s, "forja") + buildingCount(s, "ferraria") + buildingCount(s, "fundicao") > 0) return { ok: true, why: "" };
   if (buildingCount(s, "oficina") > 0) return { ok: true, why: "oficina" };
   return { ok: false, why: "Construa uma Forja do ferreiro (Aldeia) ou uma Oficina para produzir." };
 }
@@ -877,6 +1028,17 @@ function forgeCostAvailable(s: GameState, cost: ForgeCost): string | null {
   check(s.ores?.ferro ?? 0, cost.minerioFerro, "minério de ferro");
   check(s.ores?.cobre ?? 0, cost.minerioCobre, "minério de cobre");
   check(s.ores?.ouro ?? 0, cost.minerioOuro, "minério de ouro");
+  syncOreStock(s);
+  check(s.oreStock.estanho, cost.minerioEstanho, "minério de estanho");
+  check(s.oreStock.niquel, cost.minerioNiquel, "minério de níquel");
+  check(s.oreStock.prata, cost.minerioPrata, "minério de prata");
+  check(s.oreStock.platina, cost.minerioPlatina, "minério de platina");
+  check(s.oreStock.esmeralda, cost.esmeralda, "esmeralda");
+  check(s.oreStock.diamante, cost.diamante, "diamante");
+  check(s.bars?.bronze ?? 0, cost.barraBronze, "barra de bronze");
+  check(s.bars?.prata ?? 0, cost.barraPrata, "barra de prata");
+  check(s.bars?.platina ?? 0, cost.barraPlatina, "barra de platina");
+  check(s.bars?.ouro ?? 0, cost.barraOuro, "barra de ouro");
   check(s.iron, cost.barraFerro, "barra de ferro");
   check(s.bars?.cobre ?? 0, cost.barraCobre, "barra de cobre");
   check(s.bars?.aco ?? 0, cost.barraAco, "barra de aço");
@@ -894,11 +1056,21 @@ function forgeCostAvailable(s: GameState, cost: ForgeCost): string | null {
   return falta.length ? `Falta ${falta.join(", ")}` : null;
 }
 function payForgeCost(s: GameState, cost: ForgeCost) {
-  if (!s.ores) s.ores = { ferro: 0, cobre: 0, ouro: 0 };
-  if (!s.bars) s.bars = { cobre: 0, aco: 0, ouro: 0 };
+  ensureOreState(s);
   s.ores.ferro -= cost.minerioFerro ?? 0;
   s.ores.cobre -= cost.minerioCobre ?? 0;
   s.ores.ouro -= cost.minerioOuro ?? 0;
+  s.oreStock.estanho -= cost.minerioEstanho ?? 0;
+  s.oreStock.niquel -= cost.minerioNiquel ?? 0;
+  s.oreStock.prata -= cost.minerioPrata ?? 0;
+  s.oreStock.platina -= cost.minerioPlatina ?? 0;
+  s.oreStock.esmeralda -= cost.esmeralda ?? 0;
+  s.oreStock.diamante -= cost.diamante ?? 0;
+  s.bars.bronze -= cost.barraBronze ?? 0;
+  s.bars.prata -= cost.barraPrata ?? 0;
+  s.bars.platina -= cost.barraPlatina ?? 0;
+  s.bars.ouro -= cost.barraOuro ?? 0;
+  // (sincronização dos espelhos no fim, depois do carvão)
   s.iron -= cost.barraFerro ?? 0;
   s.bars.cobre -= cost.barraCobre ?? 0;
   s.bars.aco -= cost.barraAco ?? 0;
@@ -912,12 +1084,19 @@ function payForgeCost(s: GameState, cost: ForgeCost) {
   s.wood -= cost.madeira ?? 0;
   s.stone -= cost.pedra ?? 0;
   s.goods.couro = Math.max(0, (s.goods.couro ?? 0) - (cost.couro ?? 0));
+  syncOreStock(s); // espelhos ferro/cobre/ouro/carvão acompanham o gasto
 }
 export function queueForge(s: GameState, item: ForgeItemId, tier: number, qty: number): string {
   const recipe = forgeRecipe(item, tier);
+  if (recipe.needsJoalheria && buildingCount(s, "joalheria") === 0) {
+    return `${recipe.name} pede a Joalheria e lapidação (Vila): gema bruta não vira joia na bigorna.`;
+  }
+  if (recipe.needsFundicao && buildingCount(s, "fundicao") === 0) {
+    return `${recipe.name} pede a Fundição real (Capital): platina só funde no alto-forno da coroa.`;
+  }
   const ready = forgeReady(s);
-  if (!ready.ok) return ready.why;
-  if (recipe.needsForge && buildingCount(s, "forja") + buildingCount(s, "ferraria") === 0) {
+  if (!ready.ok && !recipe.needsJoalheria) return ready.why;
+  if (recipe.needsForge && buildingCount(s, "forja") + buildingCount(s, "ferraria") + buildingCount(s, "fundicao") === 0) {
     return `${recipe.name} pede forno de verdade: construa a Forja do ferreiro (a oficina só faz nível 1 e conserto).`;
   }
   if (recipe.needsSteelworks && buildingCount(s, "ferraria") === 0 && !hasTech(s, "forjas")) {
@@ -978,7 +1157,7 @@ export function autoQueueForge(s: GameState): string {
     : "Nada falta: todo mundo equipado e a forja pode descansar.";
 }
 function finishForgeUnit(s: GameState, order: ForgeOrder, msgs: string[]) {
-  if (!s.bars) s.bars = { cobre: 0, aco: 0, ouro: 0 };
+  ensureOreState(s);
   if (!s.equipment) s.equipment = emptyEquipment();
   const recipe = forgeRecipe(order.item, order.tier);
   switch (order.item) {
@@ -986,6 +1165,24 @@ function finishForgeUnit(s: GameState, order: ForgeOrder, msgs: string[]) {
     case "barra-cobre": s.bars.cobre += 1; s.stats.barsForged = (s.stats.barsForged ?? 0) + 1; break;
     case "barra-aco": s.bars.aco += 1; s.stats.barsForged = (s.stats.barsForged ?? 0) + 1; break;
     case "barra-ouro": s.bars.ouro += 1; s.stats.barsForged = (s.stats.barsForged ?? 0) + 1; break;
+    case "barra-bronze":
+      s.bars.bronze += 1; s.stats.barsForged = (s.stats.barsForged ?? 0) + 1;
+      addGood(s, "bronze", 0.5); // aparas e sobras viram mercadoria de bronze
+      break;
+    case "barra-prata": s.bars.prata += 1; s.stats.barsForged = (s.stats.barsForged ?? 0) + 1; break;
+    case "barra-platina":
+      s.bars.platina += 1; s.stats.barsForged = (s.stats.barsForged ?? 0) + 1;
+      applyEffects(s, { hope: 2 });
+      chronicle(s, "A primeira barra de platina saiu da fundição: metal branco que não mancha, orgulho da coroa.", "reino");
+      break;
+    case "joia-esmeralda":
+      s.gold += 90; applyEffects(s, { hope: 3 });
+      chronicle(s, "A joalheria entregou uma joia de esmeralda: a corte pagou 90 ouro e o povo comentou por dias.", "reino");
+      break;
+    case "joia-diamante":
+      s.gold += 260; applyEffects(s, { hope: 6 });
+      chronicle(s, "Um diamante de caverna cravado em platina virou a joia da coroa: 260 ouro e uma lenda nova.", "reino");
+      break;
     case "conserto":
       for (const eq of Object.values(s.equipment)) eq.wear = 0;
       msgs.push("Conserto geral pronto: ferramentas afiadas e armaduras remendadas.");
@@ -998,6 +1195,16 @@ function finishForgeUnit(s: GameState, order: ForgeOrder, msgs: string[]) {
       break;
     }
   }
+  // Fundição + níquel: a barra de aço sai temperada e, com sorte do
+  // alto-forno, rende uma barra extra do mesmo lote.
+  if (order.item === "barra-aco" && buildingCount(s, "fundicao") > 0
+    && (s.oreStock.niquel ?? 0) >= 1) {
+    s.oreStock.niquel -= 1;
+    if (rand(s) < 0.4) {
+      s.bars.aco += 1;
+      msgs.push("Aço com níquel na fundição: o lote rendeu uma barra extra!");
+    }
+  }
   if (order.qty <= 1) msgs.push(`Forja entregou: ${recipe.name}.`);
 }
 function tickForge(s: GameState, msgs: string[]) {
@@ -1005,7 +1212,8 @@ function tickForge(s: GameState, msgs: string[]) {
   const smiths = s.jobs.ferreiros ?? 0;
   if (smiths <= 0) return;
   let capacity = smiths * 0.55
-    * (buildingCount(s, "ferraria") > 0 ? 1.6 : 1)
+    * (buildingCount(s, "fundicao") > 0 ? 1.9 : buildingCount(s, "ferraria") > 0 ? 1.6 : 1)
+    * (buildingCount(s, "joalheria") > 0 ? 1.1 : 1)
     * (buildingCount(s, "oficina") > 0 ? 1.15 : 1)
     * (hasTech(s, "moinhos-agua") ? 1.12 : 1);
   let guard = 0;
@@ -1077,6 +1285,13 @@ export function toggleMarkNode(s: GameState, nodeId: string): string {
   if (!Array.isArray(s.markedNodes)) s.markedNodes = [];
   const node = resourceNodes().find((n) => n.id === nodeId);
   const name = node ? RESOURCE_NODE_LABELS[node.kind].name : "Ponto de recurso";
+  if (node?.ore && !s.markedNodes.includes(nodeId)) {
+    const gate = oreGateNote(s, node.ore);
+    if (gate) return gate;
+    if (node.caveId && !(s.cavesFound ?? []).includes(node.caveId)) {
+      return "Esse veio fica dentro de uma caverna ainda não descoberta: explore a entrada primeiro.";
+    }
+  }
   if (s.markedNodes.includes(nodeId)) {
     s.markedNodes = s.markedNodes.filter((id) => id !== nodeId);
     return `Marca retirada: ${name.toLowerCase()} volta à ordem natural de trabalho.`;
@@ -1091,7 +1306,7 @@ function depleteNode(s: GameState, kinds: ResourceNodeKind[], zoneKind: ZoneKind
   if (!s.depletedNodes) s.depletedNodes = {};
   const marked = new Set(s.markedNodes ?? []);
   const candidates = resourceNodes().filter((n) =>
-    kinds.includes(n.kind) && !nodeDepleted(s, n)
+    kinds.includes(n.kind) && !nodeDepleted(s, n) && nodeExtractable(s, n)
     && zoneAt(s, n.x, n.y)?.kind !== "preservacao"
     && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
   if (candidates.length === 0) return null;
@@ -1121,7 +1336,13 @@ export function prospectNode(s: GameState, node: ResourceNode): string {
   const zone = zoneAt(s, node.x, node.y);
   const zoneNote = zone ? ` Dentro de ${ZONE_LABELS[zone.kind].name.toLowerCase()}.` : "";
   const marked = (s.markedNodes ?? []).includes(node.id) ? " Marcado para trabalhar primeiro." : "";
-  return `${def.name} (${node.biome}): rende ~${node.amount} ao esgotar e regenera em ~${node.respawnDays} dias. ${def.desc}${zoneNote}${marked}`;
+  const gate = node.ore ? oreGateNote(s, node.ore) : null;
+  const caveNote = node.caveId
+    ? (s.cavesFound ?? []).includes(node.caveId)
+      ? ` Dentro de ${caves().find((c) => c.id === node.caveId)?.name ?? "uma caverna descoberta"}.`
+      : " Dentro de uma caverna ainda não descoberta."
+    : "";
+  return `${def.name} (${node.biome}): rende ~${node.amount} ao esgotar e regenera em ~${node.respawnDays} dias. ${def.desc}${zoneNote}${marked}${caveNote}${gate ? ` ${gate}` : ""}`;
 }
 
 // ------------------------------------------------------------- água viva
@@ -1379,6 +1600,10 @@ export function approval(s: GameState): { total: number; parts: ApprovalPart[] }
   total += add("Mesa variada (vinho, queijo, mel…)", Math.min(6, variety * 2));
   if (buildingCount(s, "padaria") > 0) total += add("Pão quente da padaria", 2);
   if (buildingCount(s, "taverna") > 0) total += add("Taverna aberta", 3);
+  if (buildingCount(s, "joalheria") > 0
+    && GEM_ORES.some((id) => (s.oreStock?.[id] ?? 0) >= 1)) {
+    total += add("Joias da coroa na vitrine", 2);
+  }
   const waterPct = (s.water / waterCap(s)) * 100;
   total += add(
     waterPct >= 35 ? "Cisterna com água" : "Sede rondando",
@@ -1420,51 +1645,148 @@ export const approvalLabel = (total: number) =>
     : total >= 40 ? "vida aceitável, poucos vêm" : total >= 25 ? "ninguém quer vir" : "gente indo embora";
 
 export interface TierReq { label: string; done: boolean }
-export function nextTierReqs(s: GameState): TierReq[] {
+// ------------------------------------------------- cadeia de progressão
+// Cada etapa pede população, casas, obra-chave, aprovação E um requisito
+// temático ligado ao sistema novo da etapa (minério → comércio → metal →
+// pesquisa/prestígio → fronteira/caverna): é a cadeia anti-monotonia, um
+// objetivo claro de cada vez. Requisito temático nunca rebaixa quem já
+// passou: ele só vale para subir, e save antigo sem tier é avaliado pelos
+// requisitos clássicos (ver eligibleTier).
+export interface ProgressionReq {
+  id: string; label: string; current: number; target: number; done: boolean;
+}
+export interface ProgressionState {
+  stage: number; stageName: string; nextStageName: string | null;
+  reqs: ProgressionReq[]; // requisitos para a próxima etapa ([] no Reino)
+  unlocks: string[]; // o que a próxima etapa libera ([] no Reino)
+  bottleneck: string; // gargalo típico da etapa atual
+  shortGoal: string; // próximo objetivo alcançável, em uma frase
+}
+function progressionReqsFor(s: GameState, targetTier: number): ProgressionReq[] {
   const casas = buildingCount(s, "casa");
   const aprov = approval(s).total;
-  const aprovReq = (need: number): TierReq => ({
-    label: `Aprovação do povo ${need}% (atual ${aprov}%)`, done: aprov >= need,
+  syncOreStock(s);
+  const req = (id: string, label: string, current: number, target: number): ProgressionReq => ({
+    id, label, current: Math.min(Math.floor(current), target), target,
+    done: current >= target,
   });
-  switch ((s.tier ?? 0) + 1) {
+  const aprovReq = (need: number): ProgressionReq => ({
+    id: "aprovacao", label: `Aprovação do povo ${need}% (atual ${aprov}%)`,
+    current: aprov, target: need, done: aprov >= need,
+  });
+  switch (targetTier) {
     case 1: return [
-      { label: `45 aldeões (${s.pop}/45)`, done: s.pop >= 45 },
-      { label: `2 casas de família (${casas}/2)`, done: casas >= 2 },
-      { label: "1 celeiro", done: buildingCount(s, "celeiro") >= 1 },
+      req("pop", `45 aldeões (${s.pop}/45)`, s.pop, 45),
+      req("casas", `2 casas de família (${casas}/2)`, casas, 2),
+      req("obra", "1 celeiro", buildingCount(s, "celeiro"), 1),
       aprovReq(45),
+      req("tema-minerio", `Cobre ou carvão no estoque (${Math.floor(s.oreStock.cobre + s.oreStock.carvao)}/4) — mineiros nos veios comuns`,
+        s.oreStock.cobre + s.oreStock.carvao, 4),
     ];
     case 2: return [
-      { label: `110 aldeões (${s.pop}/110)`, done: s.pop >= 110 },
-      { label: `5 casas de família (${casas}/5)`, done: casas >= 5 },
-      { label: "1 mercado", done: buildingCount(s, "mercado") >= 1 },
+      req("pop", `110 aldeões (${s.pop}/110)`, s.pop, 110),
+      req("casas", `5 casas de família (${casas}/5)`, casas, 5),
+      req("obra", "1 mercado", buildingCount(s, "mercado"), 1),
       aprovReq(50),
+      req("tema-comercio", `150 ouro vendido em mercadorias e minérios (${Math.floor(s.stats.goodsSoldGold ?? 0)}/150)`,
+        s.stats.goodsSoldGold ?? 0, 150),
     ];
     case 3: return [
-      { label: `220 aldeões (${s.pop}/220)`, done: s.pop >= 220 },
-      { label: `9 casas de família (${casas}/9)`, done: casas >= 9 },
-      { label: "Templo ou quartel", done: buildingCount(s, "templo") + buildingCount(s, "quartel") >= 1 },
+      req("pop", `220 aldeões (${s.pop}/220)`, s.pop, 220),
+      req("casas", `9 casas de família (${casas}/9)`, casas, 9),
+      req("obra", "Templo ou quartel", buildingCount(s, "templo") + buildingCount(s, "quartel"), 1),
       aprovReq(55),
+      req("tema-metal", `6 barras fundidas na forja (${Math.floor(s.stats.barsForged ?? 0)}/6) — ferro, cobre, bronze…`,
+        s.stats.barsForged ?? 0, 6),
     ];
     case 4: return [
-      { label: `380 aldeões (${s.pop}/380)`, done: s.pop >= 380 },
-      { label: `14 casas de família (${casas}/14)`, done: casas >= 14 },
-      { label: "Muralha ou biblioteca", done: buildingCount(s, "muralha") + buildingCount(s, "biblioteca") >= 1 },
+      req("pop", `380 aldeões (${s.pop}/380)`, s.pop, 380),
+      req("casas", `14 casas de família (${casas}/14)`, casas, 14),
+      req("obra", "Muralha ou biblioteca", buildingCount(s, "muralha") + buildingCount(s, "biblioteca"), 1),
       aprovReq(58),
+      req("tema-pesquisa", `2 pesquisas concluídas (tesouro de prestígio conta como uma) (${Math.min(2, s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0))}/2)`,
+        s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0), 2),
     ];
     case 5: return [
-      { label: `600 aldeões (${s.pop}/600)`, done: s.pop >= 600 },
-      { label: `20 casas de família (${casas}/20)`, done: casas >= 20 },
-      { label: `2 aldeias fundadas (${s.villages.length}/2)`, done: s.villages.length >= 2 },
+      req("pop", `600 aldeões (${s.pop}/600)`, s.pop, 600),
+      req("casas", `20 casas de família (${casas}/20)`, casas, 20),
+      req("obra", `2 aldeias fundadas (${s.villages.length}/2)`, s.villages.length, 2),
       aprovReq(62),
+      req("tema-fronteira", `Descobrir 1 caverna ou guardar 1 diamante (${Math.min(1, (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 ? 1 : 0))}/1)`,
+        (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 ? 1 : 0), 1),
     ];
     default: return [];
   }
 }
+export function nextTierReqs(s: GameState): TierReq[] {
+  return progressionReqsFor(s, (s.tier ?? 0) + 1)
+    .map((r) => ({ label: r.label, done: r.done }));
+}
+// O que uma etapa libera: obras, profissões e minérios daquela etapa,
+// mais os sistemas nomeados. Fonte única para progressão e recompensa.
+const STAGE_SYSTEMS: Record<number, string[]> = {
+  1: ["Mercado e comércio de animais", "Decretos", "Forja e ferramentas de metal", "Venda de minérios no mercado"],
+  2: ["Leis do reino", "Diplomacia e fundar aldeias nas regiões", "Joalheria e lapidação de gemas"],
+  3: ["Biblioteca e ciência", "Porto e rotas além-mar", "Ferraria real e aço", "Extração de diamante em caverna"],
+  4: ["Aqueduto, estufas e farol", "Fundição real e platina", "Aço temperado com níquel"],
+  5: ["Fronteiras largas e tudo liberado", "A Ilha Longínqua como último desafio"],
+};
+export function unlockNamesForTier(tier: number): string[] {
+  const out: string[] = [...(STAGE_SYSTEMS[tier] ?? [])];
+  for (const def of BUILDINGS) {
+    if (def.tier === tier) out.push(def.name);
+  }
+  for (const [job, jobTier] of Object.entries(JOB_TIER) as [JobId, number][]) {
+    if (jobTier === tier && tier > 0) out.push(`Profissão: ${JOB_LABELS[job]}`);
+  }
+  for (const ore of ORE_DEFS) {
+    if (ore.minTier === tier && tier > 0) out.push(`Minério: ${ore.name.toLowerCase()}`);
+  }
+  return out;
+}
+const STAGE_BOTTLENECK = [
+  "Comida e madeira: demarque campo, levante celeiro e casas antes do inverno.",
+  "Pedra e metal: pedreira, forja e veios comuns (cobre, estanho, carvão) para ferramentas.",
+  "Metal e comércio: barras na forja, mercado forte e vendas para pagar as obras grandes.",
+  "Luxo e prestígio: pesquisas, gemas lapidadas e comércio além-mar enchem o cofre.",
+  "Prestígio e fronteira: cavernas, esmeraldas, fundição e aldeias nas regiões.",
+  "Legado: manter o reino próspero, descobrir o que resta do mapa e a Ilha Longínqua.",
+];
+export function progressionState(s: GameState): ProgressionState {
+  const stage = Math.max(0, Math.min(5, s.tier ?? 0));
+  const next = stage < 5 ? stage + 1 : null;
+  const reqs = next === null ? [] : progressionReqsFor(s, next);
+  // objetivo curto: requisito quase fechado primeiro; senão o primeiro
+  // objetivo da lista ainda não cumprido; no fim, o legado do reino.
+  const almost = reqs.filter((r) => !r.done && r.target > 0 && r.current / r.target >= 0.6)
+    .sort((a, b) => b.current / b.target - a.current / a.target)[0];
+  const nextObjective = OBJECTIVES.find((o) => !(s.objectivesDone ?? []).includes(o.id));
+  const shortGoal = almost
+    ? `Falta pouco para virar ${TIERS[next!]!.name}: ${almost.label}.`
+    : nextObjective
+      ? `${nextObjective.title} — ${nextObjective.hint}`
+      : next !== null
+        ? `Complete os requisitos e amplie a Casa Central para virar ${TIERS[next]!.name}.`
+        : "O reino está de pé: prospere, explore as cavernas e mire a Ilha Longínqua.";
+  return {
+    stage,
+    stageName: TIERS[stage]!.name,
+    nextStageName: next === null ? null : TIERS[next]!.name,
+    reqs,
+    unlocks: next === null ? [] : unlockNamesForTier(next),
+    bottleneck: STAGE_BOTTLENECK[stage]!,
+    shortGoal,
+  };
+}
 function eligibleTier(s: GameState): number {
+  // Save antigo sem tier gravado entra na etapa que já conquistou pelos
+  // requisitos clássicos — requisito temático novo nunca rebaixa ninguém.
   let t = s.tier ?? 0;
   while (t < 5) {
     const probe = { ...s, tier: t };
-    if (nextTierReqs(probe).every((r) => r.done)) t += 1;
+    const classic = progressionReqsFor(probe, t + 1)
+      .filter((r) => !r.id.startsWith("tema-"));
+    if (classic.every((r) => r.done)) t += 1;
     else break;
   }
   return t;
@@ -1534,9 +1856,12 @@ function tickCentralUpgrade(s: GameState, msgs: string[]) {
   s.tier = (s.tier ?? 0) + 1;
   s.centralReadyNotified = false;
   const def = TIERS[s.tier]!;
-  applyEffects(s, { hope: 6, gold: s.tier * 25 });
-  chronicle(s, `Ampliou a Casa Central para ${centralName(s).toLowerCase()}: o povoado virou ${def.name.toLowerCase()}. Liberado: ${def.unlocks.toLowerCase()}.`, "reino");
-  msgs.push(`🎉 Casa Central ampliada: agora é ${centralName(s)} e ${s.kingdomName} virou ${def.name}! Liberado: ${def.unlocks}.`);
+  const goldReward = s.tier * 40;
+  applyEffects(s, { hope: 6 + s.tier * 2, gold: goldReward });
+  s.decreePoints += 1; // a nova etapa assina o primeiro decreto de graça
+  const unlocks = unlockNamesForTier(s.tier);
+  chronicle(s, `Ampliou a Casa Central para ${centralName(s).toLowerCase()}: o povoado virou ${def.name.toLowerCase()}. Liberado: ${unlocks.join(", ").toLowerCase()}.`, "reino");
+  msgs.push(`🎉 Casa Central ampliada: agora é ${centralName(s)} e ${s.kingdomName} virou ${def.name}! +${goldReward} ouro de festa, +1 decreto. Liberado: ${unlocks.join(", ")}.`);
 }
 function checkTierUp(s: GameState, msgs: string[]) {
   // nada sobe sozinho: quando os requisitos fecham, avisa uma vez e o
@@ -1562,15 +1887,18 @@ export function jobCap(s: GameState, job: JobId): number {
   switch (job) {
     case "agricultores": {
       const area = s.fields.reduce((a, f) => a + fieldArea(f), 0);
-      return 6 + Math.ceil(area * 7);
+      return 6 + Math.ceil(area * 7) + buildingCount(s, "fazenda-galpao") * 4;
     }
     case "lenhadores": return 4 + (s.tier ?? 0) * 5 + Math.floor((s.forest ?? 80) / 14) + buildingCount(s, "lenhadora") * 6;
     case "mineiros": return 3 + (s.tier ?? 0) * 4 + (s.villages.includes("montanha") ? 8 : 0) + buildingCount(s, "pedreira") * 6;
     case "construtores": return 4 + (s.tier ?? 0) * 4;
-    case "ferreiros": return buildingCount(s, "oficina") * 3 + buildingCount(s, "forja") * 5 + buildingCount(s, "ferraria") * 7;
+    case "ferreiros": return buildingCount(s, "oficina") * 3 + buildingCount(s, "forja") * 5
+      + buildingCount(s, "ferraria") * 7 + buildingCount(s, "fundicao") * 9
+      + buildingCount(s, "joalheria") * 4; // lapidadores contam como ferreiros
     case "pescadores": return 4 + buildingCount(s, "porto") * 8 + (s.villages.includes("lago") || s.villages.includes("costa") ? 6 : 0);
     // vaga para conduzir aguardando e capturar, mesmo antes do 1º animal
-    case "vaqueiros": return 2 + Math.ceil((herdTotal(s) + herdWaitingTotal(s)) / 9) + buildingCount(s, "curral") * 3;
+    case "vaqueiros": return 2 + Math.ceil((herdTotal(s) + herdWaitingTotal(s)) / 9)
+      + buildingCount(s, "curral") * 3 + buildingCount(s, "estabulo") * 4;
     case "comerciantes": return buildingCount(s, "mercado") * 8 + buildingCount(s, "porto") * 10 + buildingCount(s, "farol") * 4 + buildingCount(s, "taverna") * 3;
     case "sacerdotes": return buildingCount(s, "templo") * 7;
     case "escribas": return buildingCount(s, "biblioteca") * 7;
@@ -1810,6 +2138,43 @@ export function claimExploredPois(s: GameState): string[] {
   return msgs;
 }
 
+// Cavernas: sem marcador prévio — a entrada só aparece quando a
+// exploração cobre o lugar ou obra/estrada/campo/caravana chega perto.
+// Descobrir celebra na crônica, abre o entorno no mapa e libera os veios
+// de diamante de dentro (extração ainda pede Cidade, minTier 3).
+export function discoverCaves(s: GameState): string[] {
+  ensureOreState(s);
+  const msgs: string[] = [];
+  for (const cave of caves()) {
+    if (s.cavesFound.includes(cave.id)) continue;
+    const nearBuilding = (s.buildings ?? []).some((b) =>
+      b.built >= 1 && Math.hypot(b.x - cave.x, b.y - cave.y) <= 190);
+    const nearRoad = (s.drawings ?? []).some((d) =>
+      d.kind === "estrada"
+      && d.points.some(([x, y]) => Math.hypot(x - cave.x, y - cave.y) <= 160));
+    const nearField = (s.fields ?? []).some((f) =>
+      Math.hypot(f.x + f.w / 2 - cave.x, f.y + f.h / 2 - cave.y) <= 210);
+    const nearCaravan = (s.caravans ?? []).some((car) => {
+      const road = (s.drawings ?? []).find((d) => d.id === car.drawingId);
+      if (!road || road.points.length < 2) return false;
+      const idx = Math.min(road.points.length - 1,
+        Math.floor(car.progress * (road.points.length - 1)));
+      const pt = road.points[idx]!;
+      return Math.hypot(pt[0] - cave.x, pt[1] - cave.y) <= 190;
+    });
+    if (!exploredAt(s, cave.x, cave.y) && !nearBuilding && !nearRoad && !nearField && !nearCaravan) {
+      continue;
+    }
+    s.cavesFound.push(cave.id);
+    s.stats.cavesFound = (s.stats.cavesFound ?? 0) + 1;
+    applyEffects(s, { hope: 3 });
+    revealAround(s, cave.x, cave.y, 230);
+    chronicle(s, `Exploradores acharam a entrada de ${cave.name}: ar frio, eco fundo e brilho de pedra rara lá dentro. Diamante só nasce em caverna assim.`, "reino");
+    msgs.push(`🕳️ Caverna descoberta: ${cave.name}! Veios de diamante podem ser extraídos de dentro (a partir de Cidade).`);
+  }
+  return msgs;
+}
+
 const REQUESTERS = ["Ana, a padeira", "Bento, o lenhador", "Clara, a pescadora", "Duarte, o ferreiro",
   "Elisa, a tecelã", "Fábio, o vaqueiro", "Graça, a curandeira", "Heitor, o pedreiro",
   "Inês, a agricultora", "João, o carroceiro", "Lia, a escriba", "Miguel, o pescador",
@@ -1941,8 +2306,8 @@ export function newGame(opts: {
   // Tudo — casas, celeiro, mercado, leis, porto — é construído pelo jogador.
   const s: GameState = {
     version: 17,
-    kingdomName: opts.kingdomName.trim() || "Valdora",
-    kingName: opts.kingName.trim() || "Rei Tomas",
+    kingdomName: opts.kingdomName.trim() || suggestKingdomName(worldSeed),
+    kingName: opts.kingName.trim() || suggestKingName(`${worldSeed}-coroa`),
     kingAge: 34, heirName: "Princesa Lia", heirAge: 12,
     difficulty: opts.difficulty, startPos: opts.startPos,
     worldSeed, worldSize, neighborIds: [...world.neighborIds], regionIds: [...world.regionIds],
@@ -1984,7 +2349,9 @@ export function newGame(opts: {
     tier: 0, forest: 88, clearings: [], groves: [],
     forestMode: "sustentavel", felledTrees: [], saplings: [], plantedTrees: [],
     firewood: 26, rainReserve: 8, dryDays: 0, trails: [], rockStock: 0.92, bushStock: 0.9,
-    ores: { ferro: 0, cobre: 0, ouro: 0 }, bars: { cobre: 0, aco: 0, ouro: 0 },
+    ores: { ferro: 0, cobre: 0, ouro: 0 },
+    oreStock: emptyOreStock(), cavesFound: [], orePrestige: [],
+    bars: { cobre: 0, aco: 0, ouro: 0, bronze: 0, prata: 0, platina: 0 },
     equipment: emptyEquipment(), forgeQueue: [], forgeProgress: 0,
     reserveTargets: null, zones: [], depletedNodes: {}, markedNodes: [],
     resourceDelta: {},
@@ -1996,7 +2363,8 @@ export function newGame(opts: {
       bridgesBuilt: 0, caravansDone: 0, caravansRobbed: 0,
       disastersSurvived: 0, festivalsHeld: 0, regionsClaimed: 0,
       requestsDone: 0, forageCollected: 0, fishCaught: 0, goldHarvests: 0,
-      treesFelled: 0, treesPlanted: 0, oresMined: 0, barsForged: 0, toolsForged: 0 },
+      treesFelled: 0, treesPlanted: 0, oresMined: 0, barsForged: 0, toolsForged: 0,
+      oresSoldGold: 0, cavesFound: 0 },
     seasonStats: { foodIn: 0, foodOut: 0, goldIn: 0, goldOut: 0, deaths: 0, births: 0, harvests: 0 },
     rng: seed,
   };
@@ -2225,8 +2593,10 @@ export function migrateSave(raw: GameState): GameState {
   for (const k of ["ferro", "cobre", "ouro"] as const) {
     if (typeof s.ores[k] !== "number" || !Number.isFinite(s.ores[k])) s.ores[k] = 0;
   }
-  if (!s.bars || typeof s.bars !== "object") s.bars = { cobre: 0, aco: 0, ouro: 0 };
-  for (const k of ["cobre", "aco", "ouro"] as const) {
+  if (!s.bars || typeof s.bars !== "object") {
+    s.bars = { cobre: 0, aco: 0, ouro: 0, bronze: 0, prata: 0, platina: 0 };
+  }
+  for (const k of ["cobre", "aco", "ouro", "bronze", "prata", "platina"] as const) {
     if (typeof s.bars[k] !== "number" || !Number.isFinite(s.bars[k])) s.bars[k] = 0;
   }
   if (!s.equipment || typeof s.equipment !== "object") s.equipment = emptyEquipment();
@@ -2257,6 +2627,27 @@ export function migrateSave(raw: GameState): GameState {
   if (!s.resourceDelta || typeof s.resourceDelta !== "object") s.resourceDelta = {};
   for (const k of ["oresMined", "barsForged", "toolsForged"] as const) {
     if (typeof s.stats[k] !== "number") s.stats[k] = 0;
+  }
+  // progressão e 15 minérios: oreStock nasce zerado e semeado do
+  // legado (ferro/cobre/ouro de s.ores, carvão de goods.carvao);
+  // goods.gemas continua no armazém, tier gravado é preservado e as
+  // cavernas nascem da seed do save (sem seed = clássico, já tratado
+  // acima) — nenhuma nasce descoberta: a exploração do save revela no
+  // primeiro tick se já cobria a entrada. Construções novas simplesmente
+  // não existem no save antigo.
+  ensureOreState(s as GameState);
+  syncOreStock(s as GameState);
+  if (!Array.isArray(s.cavesFound)) s.cavesFound = [];
+  s.cavesFound = s.cavesFound.filter((id) => typeof id === "string");
+  if (!Array.isArray(s.orePrestige)) s.orePrestige = [];
+  for (const k of ["oresSoldGold", "cavesFound"] as const) {
+    if (typeof s.stats[k] !== "number") s.stats[k] = 0;
+  }
+  if (typeof s.kingdomName !== "string" || !s.kingdomName.trim()) {
+    s.kingdomName = suggestKingdomName(s.worldSeed);
+  }
+  if (typeof s.kingName !== "string" || !s.kingName.trim()) {
+    s.kingName = suggestKingName(`${s.worldSeed}-coroa`);
   }
   // rebanho só em cercado (regra nova): save antigo com animal solto ou
   // acima da capacidade não perde nada — o excedente vai para
@@ -2328,6 +2719,14 @@ function checkObjectives(s: GameState, msgs: string[]) {
   done("forja", buildingCount(s, "forja") + buildingCount(s, "ferraria") >= 1);
   done("ferramentas", (s.stats.toolsForged ?? 0) >= 8);
   done("reserva", s.reserveTargets !== null && s.reserveTargets !== undefined);
+  syncOreStock(s);
+  done("primeiro-cobre", s.oreStock.cobre >= 1);
+  done("primeira-barra", (s.stats.barsForged ?? 0) >= 1);
+  done("bronze", (s.bars?.bronze ?? 0) >= 1);
+  done("galpao-fazenda", buildingCount(s, "fazenda-galpao") >= 1);
+  done("descobrir-caverna", (s.cavesFound ?? []).length >= 1);
+  done("esmeralda", s.oreStock.esmeralda >= 1 || (s.orePrestige ?? []).includes("esmeralda"));
+  done("diamante", s.oreStock.diamante >= 1 || (s.orePrestige ?? []).includes("diamante"));
 }
 // Progresso legível de cada objetivo (para barra e "3/5" na interface).
 export function objectiveProgress(s: GameState, id: string): { cur: number; target: number } | null {
@@ -2372,6 +2771,13 @@ export function objectiveProgress(s: GameState, id: string): { cur: number; targ
     case "forja": return { cur: Math.min(1, buildingCount(s, "forja") + buildingCount(s, "ferraria")), target: 1 };
     case "ferramentas": return { cur: Math.min(8, s.stats.toolsForged ?? 0), target: 8 };
     case "reserva": return { cur: s.reserveTargets ? 1 : 0, target: 1 };
+    case "primeiro-cobre": return { cur: Math.min(1, Math.floor(s.oreStock?.cobre ?? s.ores?.cobre ?? 0)), target: 1 };
+    case "primeira-barra": return { cur: Math.min(1, s.stats.barsForged ?? 0), target: 1 };
+    case "bronze": return { cur: Math.min(1, Math.floor(s.bars?.bronze ?? 0)), target: 1 };
+    case "galpao-fazenda": return { cur: Math.min(1, buildingCount(s, "fazenda-galpao")), target: 1 };
+    case "descobrir-caverna": return { cur: Math.min(1, (s.cavesFound ?? []).length), target: 1 };
+    case "esmeralda": return { cur: Math.min(1, Math.floor(s.oreStock?.esmeralda ?? 0)), target: 1 };
+    case "diamante": return { cur: Math.min(1, Math.floor(s.oreStock?.diamante ?? 0)), target: 1 };
     default: return null;
   }
 }
@@ -2429,6 +2835,7 @@ export function tickDay(s: GameState): string[] {
   if (typeof s.friendship !== "number") s.friendship = 24;
   spawnForage(s);
   msgs.push(...claimExploredPois(s));
+  msgs.push(...discoverCaves(s));
   {
     const expired = s.requests.filter((r) => s.totalDays > r.expiresDay);
     if (expired.length) {
@@ -2446,6 +2853,16 @@ export function tickDay(s: GameState): string[] {
     if (hives > 0) addGood(s, "mel", hives * (s.season === 3 ? 0.08 : 0.34));
     const compost = buildingCount(s, "composteira");
     if (compost > 0) s.estrume = Math.min(400, s.estrume + compost * 0.9);
+    // galpão da fazenda: perto de curral o esterco vira adubo organizado;
+    // no outono ele guarda as melhores sementes da colheita
+    const sheds = (s.buildings ?? []).filter((b) => b.type === "fazenda-galpao" && b.built >= 1);
+    if (sheds.length > 0) {
+      const nearCorral = sheds.filter((sh) => (s.buildings ?? []).some((b) =>
+        b.type === "curral" && b.built >= 1
+        && Math.hypot(b.x - sh.x, b.y - sh.y) <= 340)).length;
+      if (nearCorral > 0) s.estrume = Math.min(400, s.estrume + nearCorral * 0.6);
+      if (s.season === 2) s.seeds += sheds.length * 0.25;
+    }
     // amizade esfria devagar se ninguém cuida do povo
     if (s.totalDays % 12 === 0) addFriendship(s, -0.5);
     // ninguém dorme no relento: sem vaga em casa/Central/taverna/celeiro,
@@ -2503,7 +2920,8 @@ export function tickDay(s: GameState): string[] {
       // semear leva dias de trabalho por hectare: campo grande pede equipe grande
       const totalArea = planting.reduce((a, x) => a + fieldArea(x), 0) || 1;
       const crew = farmers * (fieldArea(f) / totalArea);
-      f.progress += Math.min(0.22, (crew * plantSpeed) / Math.max(1, fieldArea(f) * 6));
+      const shedMult = farmShedCovers(s, f.x + f.w / 2, f.y + f.h / 2) ? 1.25 : 1;
+      f.progress += Math.min(0.22, (crew * plantSpeed * shedMult) / Math.max(1, fieldArea(f) * 6));
       if (f.progress >= 1) {
         f.stage = "crescendo"; f.progress = 0; f.growth = 0.02;
         msgs.push(`${f.name}: ${crop.name.toLowerCase()} semeado. Agora é cuidar e esperar.`);
@@ -2552,6 +2970,8 @@ export function tickDay(s: GameState): string[] {
         const bees = s.buildings.some((b) => b.type === "colmeia" && b.built >= 1 && Math.hypot(b.x - fx, b.y - fy) < 260);
         if (scare) f.health = clamp(f.health + 0.004, 0, 1);
         if (bees) { f.health = clamp(f.health + 0.003, 0, 1); rate *= 1.05; }
+        // galpão da fazenda por perto: ferramenta à mão, muda cuidada
+        if (farmShedCovers(s, fx, fy)) { rate *= 1.08; f.health = clamp(f.health + 0.003, 0, 1); }
       }
       f.growth = clamp(f.growth + rate / crop.growDays, 0, 1);
       if (f.growth >= 1) {
@@ -2566,7 +2986,8 @@ export function tickDay(s: GameState): string[] {
       // colheita anda mais depressa e o teto diário subiu junto — com
       // equipe farta, o campo fecha em 3 dias em vez de 4. O
       // rendimento total da colheita não muda.
-      f.progress += Math.min(0.34, (crew * plantSpeed * 1.18) / Math.max(1, fieldArea(f) * 5));
+      const shedMult = farmShedCovers(s, f.x + f.w / 2, f.y + f.h / 2) ? 1.25 : 1;
+      f.progress += Math.min(0.34, (crew * plantSpeed * 1.18 * shedMult) / Math.max(1, fieldArea(f) * 5));
       if (f.progress >= 1) harvestField(s, f, msgs);
     } else if (f.stage === "pousio") {
       f.soil = clamp(f.soil + 0.004 * (hasTech(s, "rodizio") ? 1.8 : 1), 0, 1);
@@ -2654,11 +3075,19 @@ export function tickDay(s: GameState): string[] {
     }
     s.saplings = stillYoung;
   }
-  // Mineração: pedra + minérios (ferro/cobre/carvão, ouro e gemas raros
-  // conforme o veio). Cada saída respeita a própria meta: pedra cheia
-  // não impede buscar minério que falta, e vice-versa.
+  // Mineração: pedra + os 15 minérios conforme os veios reais do mapa.
+  // Ferro/cobre/carvão seguem a meta de reserva; os outros 12 vêm como
+  // "veio acompanhante" dos pontos extraíveis ao alcance (etapa mínima
+  // respeitada, diamante só de caverna descoberta, veio marcado primeiro).
+  // Cada saída respeita a própria meta: pedra cheia não impede buscar
+  // minério que falta, e vice-versa.
+  syncOreStock(s);
+  const markedOreNode = resourceNodes().find((n) =>
+    n.ore && (s.markedNodes ?? []).includes(n.id)
+    && nodeExtractable(s, n) && !nodeDepleted(s, n));
   const mineWanted = demand.pedra.active || demand.minerioFerro.active
-    || demand.minerioCobre.active || demand.carvao.active;
+    || demand.minerioCobre.active || demand.carvao.active
+    || markedOreNode !== undefined;
   const mineMult = (1 + Math.min(0.6, suppliedCount(s, "pedreira") * 0.2))
     * (hasZone(s, "mineracao") ? 1.18 : 1)
     * (1 - preserved * 0.7)
@@ -2667,7 +3096,7 @@ export function tickDay(s: GameState): string[] {
     ? s.jobs.mineiros * 0.62 * prodMult * mineMult * toolSpeedMult(s, "picareta", s.jobs.mineiros)
     : 0;
   const stoneBefore = s.stone;
-  if (!s.ores) s.ores = { ferro: 0, cobre: 0, ouro: 0 };
+  ensureOreState(s);
   const oreFerroBefore = s.ores.ferro;
   const carvaoBefore = s.goods.carvao ?? 0;
   if (mineTotal > 0) {
@@ -2679,14 +3108,49 @@ export function tickDay(s: GameState): string[] {
     };
     let mined = 0;
     mined += addCapped(demand.pedra.need, mineTotal * 0.52, (v) => { s.stone += v; });
-    mined += addCapped(demand.minerioFerro.need, mineTotal * 0.2 * oreBoost, (v) => { s.ores.ferro += v; });
-    mined += addCapped(demand.minerioCobre.need, mineTotal * 0.11, (v) => { s.ores.cobre += v; });
-    mined += addCapped(demand.carvao.need, mineTotal * 0.15, (v) => { addGood(s, "carvao", v); });
-    // veio raro: ouro e gemas aparecem devagar, mais com pedreira/zona
-    if (rand(s) < 0.012 + suppliedCount(s, "pedreira") * 0.008 + (hasZone(s, "mineracao") ? 0.01 : 0)) {
-      if (rand(s) < 0.62) { s.ores.ouro += 1; msgs.push("Veio de ouro! Os mineiros trouxeram minério de ouro para a forja."); }
+    mined += addCapped(demand.minerioFerro.need, mineTotal * 0.2 * oreBoost, (v) => creditOre(s, "ferro", v));
+    mined += addCapped(demand.minerioCobre.need, mineTotal * 0.11, (v) => creditOre(s, "cobre", v));
+    mined += addCapped(demand.carvao.need, mineTotal * 0.15, (v) => creditOre(s, "carvao", v));
+    // veio acompanhante: um dos outros minérios dos pontos reais ao
+    // alcance, ponderado por raridade (marcado pelo jogador vem primeiro
+    // e rende em dobro). Sem veio extraível, sem minério inventado.
+    {
+      const pool = resourceNodes().filter((n) =>
+        n.ore && n.ore !== "ferro" && n.ore !== "cobre" && n.ore !== "carvao"
+        && nodeExtractable(s, n) && !nodeDepleted(s, n)
+        && Math.hypot(n.x - CAPITAL.x, n.y - CAPITAL.y) < 1500);
+      const weightOf = (n: ResourceNode) => {
+        const rarity = oreDef(n.ore!).rarity;
+        const base = rarity === "comum" ? 1 : rarity === "incomum" ? 0.45
+          : rarity === "raro" ? 0.18 : 0.05;
+        return base * ((s.markedNodes ?? []).includes(n.id) ? 40 : 1)
+          * (zoneAt(s, n.x, n.y)?.kind === "mineracao" ? 2 : 1);
+      };
+      if (pool.length > 0) {
+        let roll = rand(s) * pool.reduce((a, n) => a + weightOf(n), 0);
+        let chosen = pool[pool.length - 1]!;
+        for (const n of pool) { roll -= weightOf(n); if (roll <= 0) { chosen = n; break; } }
+        const rarity = oreDef(chosen.ore!).rarity;
+        const rate = rarity === "comum" ? 0.07 : rarity === "incomum" ? 0.045
+          : rarity === "raro" ? 0.025 : 0.012;
+        const marked = (s.markedNodes ?? []).includes(chosen.id);
+        const amount = mineTotal * rate * (marked ? 2 : 1);
+        if (amount > 0) {
+          creditOre(s, chosen.ore!, amount, msgs);
+          mined += amount;
+          if (rand(s) < Math.min(0.3, amount * 1.2)) {
+            depleteNode(s, [chosen.kind], "mineracao");
+          }
+        }
+      }
+    }
+    // veio raro clássico: ouro e gemas do armazém aparecem devagar, mais
+    // com pedreira/zona — só depois que a etapa libera ouro (Aldeia)
+    if ((s.tier ?? 0) >= 1
+      && rand(s) < 0.012 + suppliedCount(s, "pedreira") * 0.008 + (hasZone(s, "mineracao") ? 0.01 : 0)) {
+      if (rand(s) < 0.62) { creditOre(s, "ouro", 1); msgs.push("Veio de ouro! Os mineiros trouxeram minério de ouro para a forja."); }
       else { addGood(s, "gemas", 1); msgs.push("Gemas na rocha! Uma pedra de cor profunda foi para o armazém."); }
-      depleteNode(s, ["veio-ouro", "veio-gemas"], "mineracao");
+      depleteNode(s, ["veio-ouro", "veio-ametista", "veio-topazio"], "mineracao");
     }
     if (mined > 0) {
       wearEquipment(s, "picareta", s.jobs.mineiros, msgs);
@@ -2790,7 +3254,9 @@ export function tickDay(s: GameState): string[] {
           }
         }
         const wildRoom = herdCap(s) - herdTotal(s);
-        const capture = Math.min(wildRoom, vaqueiros * 0.35 * seasonMult, Math.max(0, budget));
+        const capture = Math.min(wildRoom,
+          vaqueiros * 0.35 * seasonMult * (buildingCount(s, "estabulo") > 0 ? 1.3 : 1),
+          Math.max(0, budget));
         if (capture > 0 && herdWaitingTotal(s) < 0.05) {
           const hadHerd = herdTotal(s) >= 1;
           const mix: Record<string, number> = {
@@ -2815,7 +3281,9 @@ export function tickDay(s: GameState): string[] {
       const count = s.herds[def.id] ?? 0;
       if (count <= 0) continue;
       herdFood += count * def.dailyFood * careMult;
-      herdGold += count * def.dailyGold * careMult * (def.id === "cavalos" && buildingCount(s, "ferraria") > 0 ? 1.6 : 1);
+      herdGold += count * def.dailyGold * careMult
+        * (def.id === "cavalos" && buildingCount(s, "ferraria") > 0 ? 1.6 : 1)
+        * (def.id === "cavalos" && buildingCount(s, "estabulo") > 0 ? 1.3 : 1);
       feedUse += count * def.feed;
       // reprodução rumo à capacidade dos cercados
       const room = clamp(1 - herdTotal(s) / Math.max(1, herdCap(s)), 0, 1);
@@ -2858,7 +3326,7 @@ export function tickDay(s: GameState): string[] {
       case "floresta": s.wood += 3.2; addGood(s, "mel", 0.3); addGood(s, "peles", 0.12); if (rand(s) < 0.05) s.food = clamp(s.food + 6, 0, foodCap(s)); break;
       case "lago": s.food = clamp(s.food + 2.6, 0, foodCap(s)); s.seasonStats.foodIn += 2.6; addGood(s, "sal", 0.18); break;
       case "pantano": s.food = clamp(s.food + 1.8, 0, foodCap(s)); s.gold += 0.7; addGood(s, "remedios", 0.35); break;
-      case "montanha": s.stone += 1.6; if (!s.ores) s.ores = { ferro: 0, cobre: 0, ouro: 0 }; s.ores.ferro += 1.1; s.ores.cobre += 0.4; addGood(s, "carvao", 0.45); addGood(s, "gemas", 0.05); break;
+      case "montanha": s.stone += 1.6; creditOre(s, "ferro", 1.1); creditOre(s, "cobre", 0.4); creditOre(s, "carvao", 0.45); addGood(s, "gemas", 0.05); break;
       case "planicie": s.food = clamp(s.food + 1.4, 0, foodCap(s)); addGood(s, "couro", 0.22); break;
       case "oasis": s.gold += 2.2; s.seasonStats.goldIn += 2.2; addGood(s, "sal", 0.6); addGood(s, "perfumes", 0.08); break;
       case "costa": s.food = clamp(s.food + 2, 0, foodCap(s)); s.seasonStats.foodIn += 2; addGood(s, "sal", 0.35); addGood(s, "ceramica", 0.12); break;

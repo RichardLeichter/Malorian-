@@ -113,6 +113,14 @@ O código de servidor da versão original (server actions + migrations Drizzle) 
 
 Animal doméstico só existe dentro de cercado: curral construído (70 cabeças) ou cerca desenhada **fechada** (capacidade proporcional à área). Sem cercado não há rebanho inicial nem produção — os vaqueiros capturam animais selvagens aos poucos para dentro do cercado (sem vaqueiro, ninguém captura), e quem sobra sem vaga fica em `herdsWaiting`, aguardando sem aparecer no mapa, até os vaqueiros conduzirem de volta. Save antigo com animal solto migra para aguardando, sem perder nenhuma cabeça. Pastagem sozinha não é cercado, só alimenta. Campo demarcado encaixa na grade de 40 (`BUILD_GRID_STEP` em `engine-core.ts`, origem na Casa Central), do mínimo de 40×40 ao máximo de 560×400; `customFieldCheck` (engine) devolve custo, hectares e o motivo exato quando não dá para demarcar.
 
+## Progressão, minérios e construções
+
+O reino cresce em seis eras — **Acampamento → Aldeia → Vila → Cidade → Capital → Reino** — cada uma com requisitos (população, casas, obra-chave, aprovação e um requisito temático), desbloqueios de construções/profissões/minérios e um gargalo próprio (comida → madeira/pedra → metal → luxo/prestígio). A trilha fica na aba **Reino**, com progresso x/y e o próximo objetivo curto; os Objetivos da coroa alimentam a trilha.
+
+São **15 minérios** procedurais por seed, com as cores reais: carvão, cobre, estanho, ferro, chumbo, zinco, níquel, prata, ouro, platina, ametista, topázio, rubi, esmeralda e diamante. Comuns nascem na superfície e nas colinas; nobres e gemas pedem montanha; **esmeralda só em região montanhosa** e **diamante só dentro de cavernas** — poucas, geradas pela seed, sem marcador no mapa: só aparecem quando o reino explora até lá. Minérios raros exigem era mínima para extrair, vendem no mercado e alimentam a cadeia do ferreiro (oficina → forja → ferraria → fundição, com joalheria ao lado para gemas). Construções novas: **galpão da fazenda** (apoia campos próximos), **joalheria e lapidação**, **estábulo da coroa** e **fundição real**; no menu Construir, as bloqueadas aparecem com a era que libera.
+
+Detalhes de balanceamento, tabela completa dos minérios e migração de saves antigos em [PROGRESSAO.md](PROGRESSAO.md). Save antigo entra na era que já tinha, ganha os veios/cavernas da própria seed e o estoque novo zerado (semeado do ferro/cobre/ouro/carvão que já tinha), sem perder nada.
+
 ## Limitações conhecidas
 
 - No modo Pixi, carroças, cervos e cachorros ambientes e a fumaça animada das chaminés não aparecem (a fumaça fica congelada no sprite da obra); o restante da cena tem paridade visual razoável, não pixel a pixel.

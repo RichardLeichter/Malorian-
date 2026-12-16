@@ -7,7 +7,7 @@
 // obras de modelos quadrados (cabeça, tronco e copa em cubos), sombras
 // que giram com o sol ao longo do dia e tochas acesas à noite.
 
-import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, worldRaster, resourceNodes, RESOURCE_NODE_LABELS, type ResourceNode } from "./data";
+import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, worldRaster, resourceNodes, RESOURCE_NODE_LABELS, caves, oreDef, type OreId, type ResourceNode } from "./data";
 import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
 import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
 import { navSnapshotOf, type RasterRequest, type RasterResult } from "./sim-core";
@@ -108,6 +108,69 @@ function mixColor(c1: string, c2: string, t: number): string {
   const p = (c: string) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
   const [r1, g1, b1] = p(c1); const [r2, g2, b2] = p(c2);
   return `rgb(${Math.round(lerp(r1 ?? 0, r2 ?? 0, t))},${Math.round(lerp(g1 ?? 0, g2 ?? 0, t))},${Math.round(lerp(b1 ?? 0, b2 ?? 0, t))})`;
+}
+
+// ------------------------------------------------- minérios e cavernas
+// Visual dos 15 minérios (contrato data.ts: ORE_DEFS/oreDef/caves).
+// A cor e o accent vêm SEMPRE da definição do minério; aqui mora só a
+// gramática do desenho: família (carvão fosco / metal em veios / gema
+// em cristais), símbolo curto e leitura de raridade. Kind novo ou
+// legado (veio-gemas de save antigo) cai no desenho genérico de veio,
+// nunca quebra.
+type OreFamily = "carvao" | "metal" | "gema";
+const ORE_VISUAL: Record<OreId, { glyph: string; family: OreFamily }> = {
+  carvao: { glyph: "●", family: "carvao" },
+  cobre: { glyph: "Cu", family: "metal" },
+  estanho: { glyph: "Sn", family: "metal" },
+  ferro: { glyph: "Fe", family: "metal" },
+  chumbo: { glyph: "Pb", family: "metal" },
+  zinco: { glyph: "Zn", family: "metal" },
+  niquel: { glyph: "Ni", family: "metal" },
+  prata: { glyph: "Ag", family: "metal" },
+  ouro: { glyph: "Au", family: "metal" },
+  platina: { glyph: "Pt", family: "metal" },
+  ametista: { glyph: "✦", family: "gema" },
+  topazio: { glyph: "✦", family: "gema" },
+  rubi: { glyph: "✦", family: "gema" },
+  esmeralda: { glyph: "✦", family: "gema" },
+  diamante: { glyph: "✦", family: "gema" },
+};
+type CaveSite = ReturnType<typeof caves>[number];
+function oreIdOf(node: ResourceNode): OreId | null {
+  const raw = node.ore ?? (node.kind.startsWith("veio-") ? node.kind.slice(5) : null);
+  return raw && raw in ORE_VISUAL ? (raw as OreId) : null;
+}
+// Raridade legível sem virar farol: 0 comum (discreto), 1 incomum,
+// 2 raro (brilho sutil), 3 lendário (brilho + faísca). Aceita o campo
+// rarity como texto pt/en ou número, para não acoplar ao formato exato.
+function oreRarityTier(id: OreId): number {
+  const r: unknown = oreDef(id)?.rarity;
+  if (typeof r === "number") return clamp(Math.round(r), 0, 3);
+  const t = String(r ?? "").toLowerCase();
+  if (/lend|mitic|mythic|legend/.test(t)) return 3;
+  if (/raro|rare/.test(t)) return 2;
+  if (/incomum|uncommon/.test(t)) return 1;
+  if (/comum|common/.test(t)) return 0;
+  // sem raridade legível: gemas e metais nobres brilham um pouco
+  return id === "diamante" ? 3
+    : ORE_VISUAL[id]?.family === "gema" || id === "ouro" || id === "platina" || id === "prata" ? 2 : 0;
+}
+function safeHex(color: string | undefined, fallback: string): string {
+  return color && /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+}
+// Texto legível sobre a cor do minério (diamante/prata pedem tinta escura)
+function inkOn(hex: string): string {
+  const c = safeHex(hex, "#8a8274");
+  const lum = 0.2126 * parseInt(c.slice(1, 3), 16)
+    + 0.7152 * parseInt(c.slice(3, 5), 16)
+    + 0.0722 * parseInt(c.slice(5, 7), 16);
+  return lum > 150 ? "#4a3826" : "#fff6dc";
+}
+// Nó de caverna (diamante e afins) só existe no desenho depois que a
+// caverna é descoberta: antes, nem sombra, anel, marcador ou seleção.
+function nodeHiddenByCave(s: GameState, node: ResourceNode, found?: Set<string>): boolean {
+  if (!node.caveId) return false;
+  return found ? !found.has(node.caveId) : !(s.cavesFound ?? []).includes(node.caveId);
 }
 
 // ------------------------------------------------------------ geografia
@@ -447,6 +510,11 @@ export class Renderer {
   // marcador sem sombra/rótulo/partícula; médio = sprite simples sem
   // sombra; perto = detalhe completo. Atualizado uma vez por quadro.
   private entityLod: LodTier = 1;
+  // cavernas da seed (determinísticas): cache local por mundo para não
+  // chamar caves() em loop quente; descoberta nova ganha floater uma vez
+  private caveCache: { key: string; list: CaveSite[] } | null = null;
+  private knownCaves: Set<string> | null = null;
+  private pendingCaveFx = new Set<string>();
   // Contadores do último quadro (medidor honesto, sem alocar por quadro):
   // desenhadas x candidatas depois do culling, nos dois renderizadores.
   private drawStats = {
@@ -481,6 +549,9 @@ export class Renderer {
     this.reservations = new ReservationBook();
     this.particles.clear();
     this.floaters = [];
+    this.caveCache = null;
+    this.knownCaves = null;
+    this.pendingCaveFx.clear();
     this.preview = null;
     this.ghost = null;
     this.cameraInit = false;
@@ -555,6 +626,38 @@ export class Renderer {
   internalWidth(): number { return this.canvas.width; }
   // LOD de entidade vigente (com histerese, atualizado em updateFrame).
   lodNow(): LodTier { return this.entityLod; }
+  // Resolução de assado das entidades (Pixi) por faixa de zoom: perto
+  // há menos entidades na tela (culling), então assar maior custa
+  // pouco e o sprite não borra no teto novo (tablet 240 / PC 200
+  // unidades visíveis; scale ~4,3-5,3 no tablet, 6,4 num PC de 1280).
+  // Faixas por scale: <=1.5 -> 2x (como sempre), <=3 -> 3x, <=5 -> 4x,
+  // acima -> 6x, com teto de ~896px no maior lado da textura (obra
+  // grande não vira textura gigante; o teto LRU do Pixi é o mesmo e
+  // as variantes de zoom menor envelhecem para fora do cache).
+  bakeScaleFor(w: number, h: number): number {
+    const want = this.scale <= 1.5 ? 2 : this.scale <= 3 ? 3
+      : this.scale <= 5 ? 4 : 6;
+    const cap = Math.floor(896 / Math.max(1, w, h));
+    return clamp(Math.min(want, cap), 2, 6);
+  }
+  // Faixa extra de resolução dos chunks assados (terreno/overlay) no
+  // zoom próximo: 0 = SS histórico do LOD, 1/2 = SS maior. Entra no id
+  // do chunk para não servir chunk borrado assado de longe.
+  private chunkScaleBucket(): number {
+    return this.scale <= 2 ? 0 : this.scale <= 3.4 ? 1
+      : this.scale <= 5.5 ? 2 : 3;
+  }
+  private chunkSS(lod: number, bucket: number): number {
+    // LOD perto: 1.15 -> 1.75 -> 2.35 -> 2.95 (chunk de 320 un. vira
+    // no máximo ~944px, só nos poucos chunks visíveis no zoom máximo)
+    return ([0.5, 0.85, 1.15][lod] ?? 0.85) + bucket * 0.6;
+  }
+  // Compensação de traço no zoom bem próximo: seleção/ghost mantêm a
+  // espessura de tela em vez de virar faixa grossa (só acima de 2.2,
+  // para não mudar o visual nos zooms de sempre).
+  private nearStrokeK(): number {
+    return Math.min(1, 2.2 / Math.max(0.2, this.scale));
+  }
   // O Pixi reporta sprites/draw calls aproximados do quadro dele aqui,
   // para o medidor mostrar os mesmos contadores nos dois modos.
   notePixiStats(spritesActive: number, drawCallsApprox: number) {
@@ -1603,6 +1706,7 @@ export class Renderer {
           (s.zones ?? []).some((z) => z.kind === kind && x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h);
         const nodeSpots = resourceNodes()
           .filter((n) => n.kind === "rocha" || n.kind.startsWith("veio-"))
+          .filter((n) => !nodeHiddenByCave(s, n))
           .filter((n) => Math.hypot(n.x - capX(), n.y - capY()) < 1500
             && !nodeDepleted(s, n) && !inZoneM("preservacao", n.x, n.y) && isSupplied(s, n.x, n.y))
           .sort((n1, n2) => Math.hypot(n1.x - a.x, n1.y - a.y) - Math.hypot(n2.x - a.x, n2.y - a.y))
@@ -1610,7 +1714,8 @@ export class Renderer {
         for (const n of nodeSpots) {
           spots.push({
             x: n.x, y: n.y + 16, key: `no:${n.id}`, capacity: 2,
-            label: n.kind === "rocha" ? "quebrando rocha com a picareta" : `extraindo ${RESOURCE_NODE_LABELS[n.kind].name.toLowerCase()}`,
+            label: n.kind === "rocha" ? "quebrando rocha com a picareta"
+              : `extraindo ${(RESOURCE_NODE_LABELS[n.kind]?.name ?? oreDef(oreIdOf(n) ?? "ferro")?.name ?? "minério").toLowerCase()}`,
           });
         }
         const ranked = spots
@@ -1686,7 +1791,7 @@ export class Renderer {
           return { x: site.x + rnd(-46, 46), y: site.y + rnd(34, 52), work: true, label: `levantando parede no andaime: ${siteName}` };
         }
         a.workSiteId = null; a.carry = false; a.carryKind = null;
-        const forge = s.buildings.find((b) => b.type === "ferraria" && b.built >= 1);
+        const forge = s.buildings.find((b) => (b.type === "ferraria" || b.type === "fundicao") && b.built >= 1);
         if (forge && Math.random() < 0.7) {
           return { x: forge.x + rnd(-30, 30), y: forge.y + rnd(34, 50), work: true, label: "forjando ferro na ferraria (martelo e faísca)" };
         }
@@ -1694,7 +1799,9 @@ export class Renderer {
         return { x: capX() + Math.cos(ang) * rnd(120, 170), y: capY() + Math.sin(ang) * rnd(110, 155), work: Math.random() < 0.45, label: "sem obra no momento: aguardando ordens" };
       }
       case "ferreiro": {
-        const forge = s.buildings.find((b) => (b.type === "forja" || b.type === "ferraria") && b.built >= 1)
+        const forge = s.buildings.find((b) => b.type === "fundicao" && b.built >= 1)
+          ?? s.buildings.find((b) => b.type === "ferraria" && b.built >= 1)
+          ?? s.buildings.find((b) => b.type === "forja" && b.built >= 1)
           ?? s.buildings.find((b) => b.type === "oficina" && b.built >= 1);
         if (!forge) {
           return { x: capX() + rnd(-90, 90), y: capY() + rnd(90, 140), work: false, label: "sem forja: construa a Forja do ferreiro (Aldeia)" };
@@ -1703,7 +1810,11 @@ export class Renderer {
         return {
           x: forge.x + rnd(-30, 30), y: forge.y + rnd(34, 50),
           work: queue > 0,
-          label: queue > 0 ? "forjando na forja: martelo, faísca e barra quente" : "aguardando encomenda na forja",
+          label: queue > 0
+            ? forge.type === "fundicao" ? "fundindo minério na fundição: cadinho e barra quente"
+              : forge.type === "ferraria" ? "forjando na ferraria: martelo, faísca e barra quente"
+              : "forjando na forja: martelo, faísca e barra quente"
+            : "aguardando encomenda na forja",
         };
       }
       case "escriba": {
@@ -2510,7 +2621,7 @@ export class Renderer {
   private lodTier(): number {
     return this.scale < 0.45 ? 0 : this.scale < 0.85 ? 1 : 2;
   }
-  private buildStaticChunk(s: GameState, pal: Palette, chunkX: number, chunkY: number, lod: number): HTMLCanvasElement | null {
+  private buildStaticChunk(s: GameState, pal: Palette, chunkX: number, chunkY: number, lod: number, ssBucket = 0): HTMLCanvasElement | null {
     const bounds = chunkBounds(chunkX, chunkY);
     const w = bounds.x1 - bounds.x0, h = bounds.y1 - bounds.y0;
     // Pixels do terreno vêm do Worker: sem raster pronto, o chunk
@@ -2532,7 +2643,7 @@ export class Renderer {
       });
       return null;
     }
-    const SS = [0.5, 0.85, 1.15][lod] ?? 0.85;
+    const SS = this.chunkSS(lod, ssBucket);
     const c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(w * SS));
     c.height = Math.max(1, Math.round(h * SS));
@@ -2624,6 +2735,7 @@ export class Renderer {
     }
     const backdrop = this.backdropCanvas(s);
     const lod = this.lodTier();
+    const ssBucket = this.chunkScaleBucket();
     const r = this.visibleChunkRange(24);
     const view = this.viewportWorld();
     const centerX = view.x - WORLD_OX + view.w / 2;
@@ -2635,7 +2747,7 @@ export class Renderer {
       for (let cx = r.cx0; cx <= r.cx1; cx++) {
         const b = chunkBounds(cx, cy);
         wanted.push({
-          cx, cy, id: `${cx},${cy}@${lod}`,
+          cx, cy, id: `${cx},${cy}@${lod}.${ssBucket}`,
           dist: Math.hypot((b.x0 + b.x1) / 2 - centerX, (b.y0 + b.y1) / 2 - centerY),
         });
       }
@@ -2651,7 +2763,7 @@ export class Renderer {
         missing += 1;
         const { cx, cy } = w;
         this.staticChunks.request(w.id, w.dist,
-          () => this.buildStaticChunk(s, pal, cx, cy, lod));
+          () => this.buildStaticChunk(s, pal, cx, cy, lod, ssBucket));
       }
     }
     if (missing > 0) this.staticChunks.pump(this.quality().chunkBudgetMs);
@@ -2659,9 +2771,12 @@ export class Renderer {
     for (const w of wanted) {
       const b = chunkBounds(w.cx, w.cy);
       const canvas = this.staticChunks.get(w.id)
-        // nível anterior do mesmo chunk serve enquanto o novo não nasce
-        ?? this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 0 ? 1 : lod - 1}`)
-        ?? this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 2 ? 0 : 2}`);
+        // mesmo chunk em resolução/LOD anterior serve enquanto o novo
+        // não nasce (zoom próximo refina por cima, sem buraco)
+        ?? (ssBucket > 0 ? this.staticChunks.peek(`${w.cx},${w.cy}@${lod}.${ssBucket - 1}`) : null)
+        ?? this.staticChunks.peek(`${w.cx},${w.cy}@${lod}.0`)
+        ?? this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 0 ? 1 : lod - 1}.0`)
+        ?? this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 2 ? 0 : 2}.0`);
       if (canvas) {
         chunks.push({
           id: w.id, canvas,
@@ -2681,7 +2796,7 @@ export class Renderer {
       const jobs: { id: string; dist: number; cx: number; cy: number }[] = [];
       for (let cy = ring.cy0; cy <= ring.cy1; cy++) {
         for (let cx = ring.cx0; cx <= ring.cx1; cx++) {
-          const id = `${cx},${cy}@${lod}`;
+          const id = `${cx},${cy}@${lod}.${ssBucket}`;
           if (!this.staticChunks.has(id)) {
             jobs.push({ id, cx, cy, dist: 100000 + Math.hypot(cx - centerCx, cy - centerCy) });
           }
@@ -2694,7 +2809,7 @@ export class Renderer {
           for (const job of jobs) {
             if (!this.staticChunks.has(job.id)) {
               this.staticChunks.request(job.id, job.dist,
-                () => this.buildStaticChunk(s, season, job.cx, job.cy, lod));
+                () => this.buildStaticChunk(s, season, job.cx, job.cy, lod, ssBucket));
             }
           }
           this.staticChunks.pump(3);
@@ -4283,6 +4398,12 @@ export class Renderer {
   // Entidades visíveis ordenadas por Y, com tudo que o Pixi precisa
   // para assar cada variante uma vez e reutilizar como sprite. O
   // Canvas usa a mesma lista chamando draw() direto.
+  private cavesCached(): CaveSite[] {
+    const key = `${WORLD.seedText}|${WORLD.sizeId}|${WORLD.start.x},${WORLD.start.y}`;
+    if (this.caveCache?.key !== key) this.caveCache = { key, list: caves() };
+    return this.caveCache.list;
+  }
+
   collectEntities(s: GameState, pal: Palette, selected: string | null): EntSprite[] {
     const ents: EntSprite[] = [];
     const lod = this.entityLod;
@@ -4392,22 +4513,70 @@ export class Renderer {
         draw: () => this.drawPeak(s, x, y, r),
       });
     }
+    // cavernas descobertas: conjunto montado uma vez por quadro (pequeno)
+    const cavesFound = new Set<string>(s.cavesFound ?? []);
     for (const node of resourceNodes()) {
       considered += 1;
+      if (nodeHiddenByCave(s, node, cavesFound)) continue; // diamante invisível até descobrir
       if (!inView(node.x, node.y)) continue;
       if (nearBuildings.some((b) => Math.hypot(b.x - node.x, b.y - node.y) < 30)) continue;
       if (nearFields.some((f) => inRect(node.x, node.y, f, 2))) continue;
       const depleted = nodeDepleted(s, node) ? 1 : 0;
       const marked = (s.markedNodes ?? []).includes(node.id) ? 1 : 0;
+      if (lod === 0) {
+        // longe: marcador colorido com símbolo (uma textura por kind,
+        // sem sombra nem detalhe) — igual ao marcador de aldeão/animal
+        ents.push({
+          kind: `node-marker:${node.kind}`, x: node.x, y: node.y, sortY: node.y + 6,
+          w: 44, h: 44, anchorFx: 0.5, anchorFy: 0.66,
+          key: `node|marker|${node.kind}|${depleted}|${marked}`,
+          draw: () => this.drawNodeMarker(s, node),
+        });
+        continue;
+      }
       ents.push({
         kind: `node:${node.kind}`, x: node.x, y: node.y, sortY: node.y + 8,
         w: 110, h: 110, anchorFx: 0.5, anchorFy: 0.72,
-        key: `node|${node.kind}|${s.season}|${depleted}|${marked}|${Math.abs(Math.round(node.x * 3 + node.y)) % 3}`,
+        // sem estação na chave (o desenho do nó não muda com ela): os 15
+        // veios novos não multiplicam texturas assadas à toa no Pixi
+        key: `node|${node.kind}|${depleted}|${marked}|${Math.abs(Math.round(node.x * 3 + node.y)) % 3}`,
         shadowRx: lod === 2 ? 20 : 0, shadowRy: lod === 2 ? 6 : 0,
         shadowAlpha: 0.22,
         draw: () => this.drawResourceNode(s, node),
       });
     }
+    // bocas de caverna: SÓ as descobertas entram na cena (antes disso,
+    // nenhum sprite, sombra ou marcador entrega a posição)
+    for (const cave of this.cavesCached()) {
+      considered += 1;
+      if (!cavesFound.has(cave.id)) continue;
+      if (this.knownCaves && !this.knownCaves.has(cave.id)) this.pendingCaveFx.add(cave.id);
+      if (!inView(cave.x, cave.y)) continue;
+      if (this.pendingCaveFx.has(cave.id)) {
+        this.pendingCaveFx.delete(cave.id);
+        this.floatText(cave.x, cave.y - 52, `⛰ ${cave.name} descoberta!`, "#ffe9b8");
+        this.burst(cave.x, cave.y - 18, "#d8c9a8");
+      }
+      const variant = Math.abs(Math.round(cave.x * 3 + cave.y)) % 3;
+      if (lod === 0) {
+        ents.push({
+          kind: "cave-marker", x: cave.x, y: cave.y, sortY: cave.y + 8,
+          w: 48, h: 48, anchorFx: 0.5, anchorFy: 0.7,
+          key: `cave|marker|${variant}`,
+          draw: () => this.drawCave(cave, true),
+        });
+        continue;
+      }
+      ents.push({
+        kind: "cave", x: cave.x, y: cave.y, sortY: cave.y + 12,
+        w: 170, h: 140, anchorFx: 0.5, anchorFy: 0.76,
+        key: `cave|${cave.biome}|${variant}`,
+        shadowRx: lod === 2 ? 34 : 0, shadowRy: lod === 2 ? 9 : 0,
+        shadowAlpha: 0.26,
+        draw: () => this.drawCave(cave, false),
+      });
+    }
+    this.knownCaves = cavesFound;
     for (const b of s.buildings) {
       considered += 1;
       if (!inView(b.x, b.y)) continue;
@@ -4526,7 +4695,7 @@ export class Renderer {
       if (a) {
         const ctx = this.ctx;
         ctx.strokeStyle = "#e8b84a";
-        ctx.lineWidth = 2.6;
+        ctx.lineWidth = 2.6 * this.nearStrokeK();
         ctx.setLineDash([6, 5]);
         ctx.lineDashOffset = -this.time * 30;
         ctx.beginPath();
@@ -4542,14 +4711,28 @@ export class Renderer {
     }
     if (selected?.startsWith("node:")) {
       const node = resourceNodes().find((n) => n.id === selected.slice(5));
-      if (node) {
+      if (node && !nodeHiddenByCave(s, node)) {
         const ctx = this.ctx;
         ctx.strokeStyle = "#e8b84a";
-        ctx.lineWidth = 2.8;
+        ctx.lineWidth = 2.8 * this.nearStrokeK();
         ctx.setLineDash([7, 5]);
         ctx.lineDashOffset = -this.time * 30;
         ctx.beginPath();
         ctx.ellipse(node.x, node.y + 4, 24 + Math.sin(this.time * 4) * 1.8, 13, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    if (selected?.startsWith("cave:")) {
+      const cave = this.cavesCached().find((c) => c.id === selected.slice(5));
+      if (cave && (s.cavesFound ?? []).includes(cave.id)) {
+        const ctx = this.ctx;
+        ctx.strokeStyle = "#e8b84a";
+        ctx.lineWidth = 3 * this.nearStrokeK();
+        ctx.setLineDash([8, 6]);
+        ctx.lineDashOffset = -this.time * 30;
+        ctx.beginPath();
+        ctx.ellipse(cave.x, cave.y + 6, 40 + Math.sin(this.time * 4) * 2, 20, 0, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -4599,7 +4782,7 @@ export class Renderer {
       ctx.restore();
       if (!g.valid) {
         ctx.strokeStyle = "rgba(224,90,60,0.95)";
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 4 * this.nearStrokeK();
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(g.x - 10, g.y - 10); ctx.lineTo(g.x + 10, g.y + 10);
@@ -4608,7 +4791,7 @@ export class Renderer {
       }
       ctx.strokeStyle = g.valid ? "#8fbf5a" : "#e06a4a";
       ctx.fillStyle = g.valid ? "rgba(143,191,90,0.16)" : "rgba(224,106,74,0.2)";
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * this.nearStrokeK();
       ctx.setLineDash([9, 6]);
       ctx.lineDashOffset = -this.time * 30;
       this.rr(g.x - 32, g.y - 26, 64, 55, 8);
@@ -4620,7 +4803,7 @@ export class Renderer {
       if (this.buildGrid) {
         const snapped = snapToBuildGrid(g.x, g.y, capX(), capY());
         ctx.strokeStyle = g.valid ? "#8fbf5a" : "#e06a4a";
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.2 * this.nearStrokeK();
         ctx.beginPath();
         ctx.moveTo(snapped.x - 11, snapped.y); ctx.lineTo(snapped.x + 11, snapped.y);
         ctx.moveTo(snapped.x, snapped.y - 11); ctx.lineTo(snapped.x, snapped.y + 11);
@@ -4819,9 +5002,21 @@ export class Renderer {
     ctx.translate(-b.x, -b.y);
     const def = buildingById(b.type);
     const roof = def?.roof ?? "#a85b3a";
-    const levelScale = b.type === "casa" ? [0, 0.88, 1.04, 1.22][b.level ?? 1] ?? 1 : 1;
-    const w = Math.round((b.type === "poco" || b.type === "espantalho" || b.type === "colmeia" ? 40 : b.type === "composteira" || b.type === "caixa-entregas" ? 48 : b.type === "casa" ? 58 : 66) * levelScale);
-    const h = Math.round((b.type === "poco" || b.type === "espantalho" || b.type === "colmeia" ? 36 : b.type === "composteira" || b.type === "caixa-entregas" ? 40 : b.type === "casa" ? 46 : 50) * levelScale);
+    const forgeChain = b.type === "forja" || b.type === "ferraria" || b.type === "fundicao";
+    const levelScale = b.type === "casa" ? [0, 0.88, 1.04, 1.22][b.level ?? 1] ?? 1
+      : forgeChain ? [0, 1, 1.07, 1.14][b.level ?? 1] ?? 1 : 1;
+    const w = Math.round((b.type === "poco" || b.type === "espantalho" || b.type === "colmeia" ? 40
+      : b.type === "composteira" || b.type === "caixa-entregas" ? 48
+      : b.type === "casa" ? 58
+      : b.type === "fazenda-galpao" ? 86
+      : b.type === "estabulo" ? 80
+      : b.type === "fundicao" ? 76
+      : b.type === "torre-vigia" ? 58 : 66) * levelScale);
+    const h = Math.round((b.type === "poco" || b.type === "espantalho" || b.type === "colmeia" ? 36
+      : b.type === "composteira" || b.type === "caixa-entregas" ? 40
+      : b.type === "casa" ? 46
+      : b.type === "fazenda-galpao" ? 56
+      : b.type === "fundicao" || b.type === "estabulo" ? 54 : 50) * levelScale);
     this.shadow(b.x, b.y + h / 2 + 4, w / 2 + 3, 8.4, 0.24);
     if (b.built < 1) {
       // OBRA VIVA, em etapas que se leem de longe:
@@ -5369,7 +5564,8 @@ export class Renderer {
         this.circ(b.x + 18.6, b.y - 3.4, 1.7); ctx.fill();
         break;
       }
-      case "torre": {
+      case "torre":
+      case "torre-vigia": {
         // torre alta de pedra com sino e bandeira
         ctx.fillStyle = "#9a9182";
         this.rr(b.x - 13, top - 44, 26, 52, 4);
@@ -5431,6 +5627,32 @@ export class Renderer {
         break;
       }
       case "ferraria": {
+        // ferraria completa: forno grande de boca acesa, fole, bigorna,
+        // faíscas e barras — um degrau acima da forja simples
+        const flickF = 0.82 + Math.sin(this.time * 9 + b.x) * 0.18;
+        ctx.fillStyle = "#5d5248";
+        this.rr(b.x + w / 2 - 6, b.y - 14, 24, 30, 3);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255,140,50,${(0.8 * flickF).toFixed(3)})`;
+        this.rr(b.x + w / 2, b.y - 6, 12, 15, 5);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255,224,150,${(0.92 * flickF).toFixed(3)})`;
+        this.rr(b.x + w / 2 + 3, b.y - 2, 6, 9, 3);
+        ctx.fill();
+        // fole de couro ao lado do forno
+        ctx.fillStyle = "#a8744e";
+        this.poly([[b.x + w / 2 - 16, b.y + 2], [b.x + w / 2 - 4, b.y - 4], [b.x + w / 2 - 4, b.y + 8]]);
+        ctx.fill();
+        ctx.strokeStyle = "#6e4a2c";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(b.x + w / 2 - 16, b.y + 2);
+        ctx.lineTo(b.x + w / 2 - 22, b.y - 2);
+        ctx.stroke();
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = i === 1 ? "#e8ecf2" : "#b8bcc2";
+          ctx.fillRect(b.x - 20 + i * 3, b.y + 15 - i * 3.4, 16, 3);
+        }
         // bigorna e faíscas
         ctx.fillStyle = "#4a4a52";
         this.rr(b.x + 12, b.y + 10, 17, 6.4, 2);
@@ -5763,6 +5985,19 @@ export class Renderer {
         ctx.stroke();
         ctx.fillStyle = "#d8b98a";
         for (let i = 0; i < 3; i++) this.rr(b.x - w / 2 - 16, b.y + 12 - i * 5, 22, 4.4, 1.6), ctx.fill();
+        // pilha de troncos esperando a serra
+        for (const [ox, oy] of [[-w / 2 - 12, 20], [-w / 2 + 2, 20], [-w / 2 - 5, 12]] as [number, number][]) {
+          ctx.fillStyle = "#8a6540";
+          this.circ(b.x + ox, b.y + oy, 6.4);
+          ctx.fill();
+          ctx.fillStyle = "#d8b98a";
+          this.circ(b.x + ox, b.y + oy, 4.2);
+          ctx.fill();
+          ctx.strokeStyle = "#a87e52";
+          ctx.lineWidth = 1.2;
+          this.circ(b.x + ox, b.y + oy, 2.2);
+          ctx.stroke();
+        }
         break;
       }
       case "taverna": {
@@ -5910,8 +6145,258 @@ export class Renderer {
         ctx.beginPath(); ctx.moveTo(b.x + 14, b.y + 18.4); ctx.lineTo(b.x + 31, b.y + 18.4); ctx.stroke();
         break;
       }
-      default:
+      case "fundicao": {
+        // fundição: chaminé alta de tijolo, cadinho incandescente com
+        // canal de metal líquido, lingotes empilhados e fumaça densa —
+        // o topo da cadeia do ferreiro, brilho maior que forja/ferraria
+        const lvl = b.level ?? 1;
+        const flick = 0.8 + Math.sin(this.time * 10 + b.x) * 0.2;
+        // chaminé alta (cresce com o nível)
+        const chimH = 34 + lvl * 7;
+        ctx.fillStyle = "#7a5a48";
+        this.rr(b.x + w * 0.26, top + 16 - chimH, 13, chimH, 2);
+        ctx.fill();
+        ctx.fillStyle = "#5d4434";
+        for (let i = 0; i < 4; i++) ctx.fillRect(b.x + w * 0.26, top + 16 - chimH + 6 + i * (chimH / 4), 13, 2.2);
+        ctx.fillStyle = "#4a3826";
+        this.rr(b.x + w * 0.26 - 2, top + 12 - chimH, 17, 6, 2);
+        ctx.fill();
+        for (let i = 0; i < 5; i++) {
+          const ph = (this.time * 0.34 + i / 5) % 1;
+          ctx.fillStyle = `rgba(120,112,104,${(0.6 * (1 - ph)).toFixed(3)})`;
+          this.circ(b.x + w * 0.26 + 6.5 + ph * 16, top + 8 - chimH - ph * 38, 4 + ph * 8);
+          ctx.fill();
+        }
+        // forno de fundir com boca larga e halo quente
+        ctx.fillStyle = `rgba(255,150,60,${(0.22 * flick).toFixed(3)})`;
+        this.ell(b.x + w / 2 + 2, b.y + 2, 24 + lvl * 3, 17 + lvl * 2);
+        ctx.fill();
+        ctx.fillStyle = "#54463a";
+        this.rr(b.x + w / 2 - 8, b.y - 16, 28, 34, 4);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255,150,50,${(0.88 * flick).toFixed(3)})`;
+        this.rr(b.x + w / 2 - 2, b.y - 8, 16, 18, 6);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255,232,170,${(0.95 * flick).toFixed(3)})`;
+        this.rr(b.x + w / 2 + 2, b.y - 3, 8, 11, 4);
+        ctx.fill();
+        // canal de metal líquido escorrendo para o molde
+        ctx.strokeStyle = `rgba(255,180,80,${(0.9 * flick).toFixed(3)})`;
+        ctx.lineWidth = 3.4;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(b.x + w / 2 + 6, b.y + 12);
+        ctx.lineTo(b.x + w / 2 - 12, b.y + 18);
+        ctx.stroke();
+        ctx.fillStyle = "#6e6258";
+        this.rr(b.x + w / 2 - 24, b.y + 14, 15, 7, 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255,200,110,${(0.85 * flick).toFixed(3)})`;
+        ctx.fillRect(b.x + w / 2 - 22, b.y + 15.4, 11, 2.6);
+        // pilha de lingotes e bigorna
+        for (let i = 0; i < 4; i++) {
+          ctx.fillStyle = i % 2 ? "#e8ecf2" : "#c4c9d2";
+          ctx.fillRect(b.x - w / 2 - 14 + (i % 2) * 4, b.y + 16 - Math.floor(i / 2) * 4.4, 17, 3.6);
+        }
+        ctx.fillStyle = "#3f3f48";
+        this.rr(b.x - 14, b.y + 11, 18, 6.4, 2);
+        ctx.fill();
+        this.rr(b.x - 9, b.y + 17, 7.4, 7, 1.6);
+        ctx.fill();
+        for (let i = 0; i < 5; i++) {
+          const ph = (this.time * 1.9 + i / 5) % 1;
+          ctx.fillStyle = `rgba(255,196,96,${(0.9 * (1 - ph)).toFixed(3)})`;
+          this.circ(b.x - 5 + Math.sin(i * 7.3) * 9 * ph, b.y + 9 - ph * 17, 1.8);
+          ctx.fill();
+        }
         break;
+      }
+      case "fazenda-galpao": {
+        // galpão da fazenda: telhado grande de duas águas sobre o corpo,
+        // portão largo com X, fardos de feno e silo ao lado
+        const roofCol = buildingById(b.type)?.roof ?? "#9a4a34";
+        ctx.fillStyle = mixColor(roofCol, "#4a2c18", 0.24);
+        this.poly([[b.x - w / 2 - 9, top + 16], [b.x - w * 0.3, top - 8], [b.x + w * 0.3, top - 8], [b.x + w / 2 + 9, top + 16]]);
+        ctx.fill();
+        ctx.fillStyle = roofCol;
+        this.poly([[b.x - w / 2 - 9, top + 16], [b.x - w * 0.3, top - 8], [b.x + w * 0.3, top - 8], [b.x + w * 0.34, top + 16]]);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(80,44,24,0.4)";
+        ctx.lineWidth = 1.6;
+        for (let i = 1; i <= 3; i++) {
+          const yy = top - 8 + i * 6;
+          ctx.beginPath();
+          ctx.moveTo(b.x - w * 0.3 - i * (w * 0.055), yy);
+          ctx.lineTo(b.x + w * 0.3 + i * (w * 0.02), yy);
+          ctx.stroke();
+        }
+        // portão largo com travessa em X
+        ctx.fillStyle = "#8a6540";
+        this.rr(b.x - 17, b.y + h / 2 - 32, 34, 32, 3);
+        ctx.fill();
+        ctx.strokeStyle = "#5d4630";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(b.x - 17, b.y + h / 2 - 32, 34, 32);
+        ctx.beginPath();
+        ctx.moveTo(b.x - 17, b.y + h / 2 - 32); ctx.lineTo(b.x + 17, b.y + h / 2);
+        ctx.moveTo(b.x + 17, b.y + h / 2 - 32); ctx.lineTo(b.x - 17, b.y + h / 2);
+        ctx.moveTo(b.x, b.y + h / 2 - 32); ctx.lineTo(b.x, b.y + h / 2);
+        ctx.stroke();
+        // janelinha do sótão sob a cumeeira
+        ctx.fillStyle = this.isNight() ? "#ffd98a" : "#b8ccd2";
+        ctx.fillRect(b.x - 5, top + 18, 10, 10);
+        ctx.strokeStyle = "rgba(110,74,44,0.7)";
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(b.x - 5, top + 18, 10, 10);
+        // silo de grãos ao lado
+        ctx.fillStyle = "#c9bda6";
+        this.rr(b.x + w / 2 + 2, b.y - 30, 20, 56, 7);
+        ctx.fill();
+        ctx.strokeStyle = INK_SOFT;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(130,114,88,0.55)";
+        for (let i = 1; i <= 3; i++) {
+          ctx.beginPath();
+          ctx.moveTo(b.x + w / 2 + 3, b.y - 30 + i * 14);
+          ctx.lineTo(b.x + w / 2 + 21, b.y - 30 + i * 14);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#8a6a35";
+        ctx.beginPath();
+        ctx.arc(b.x + w / 2 + 12, b.y - 30, 10.4, Math.PI, Math.PI * 2);
+        ctx.fill();
+        // fardos de feno redondos na frente
+        for (const [ox, oy, r] of [[-w / 2 - 8, 16, 9], [-w / 2 + 8, 20, 7.4]] as [number, number, number][]) {
+          ctx.fillStyle = "#e0c06a";
+          this.circ(b.x + ox, b.y + oy, r);
+          ctx.fill();
+          ctx.strokeStyle = "#b8933f";
+          ctx.lineWidth = 1.8;
+          this.circ(b.x + ox, b.y + oy, r * 0.62);
+          ctx.stroke();
+          this.circ(b.x + ox, b.y + oy, r * 0.3);
+          ctx.stroke();
+        }
+        break;
+      }
+      case "joalheria": {
+        // joalheria/lapidação: placa com gema facetada, toldo fino e
+        // vitrine brilhando com pedras coloridas
+        ctx.fillStyle = "#7a4a72";
+        for (let i = 0; i < 6; i++) {
+          ctx.fillStyle = i % 2 ? "#f2e4c0" : "#7a4a72";
+          ctx.fillRect(b.x - w / 2 + 3 + i * 10.4, b.y + h / 2 - 27, 10.4, 9);
+        }
+        // vitrine
+        ctx.fillStyle = this.isNight() ? "#ffe2a0" : "#cfe4e8";
+        this.rr(b.x - 22, b.y + 4, 44, 15, 3);
+        ctx.fill();
+        ctx.strokeStyle = "#6e4a2c";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        const gemCols = ["#9a5ac8", "#e8a83a", "#c8323c", "#2e9a5a", "#eef2f6"];
+        gemCols.forEach((col, i) => {
+          const gx = b.x - 16 + i * 8, gy = b.y + 11.5;
+          ctx.fillStyle = col;
+          this.poly([[gx, gy - 4.6], [gx + 3.6, gy + 2.6], [gx - 3.6, gy + 2.6]]);
+          ctx.fill();
+          ctx.fillStyle = "rgba(255,255,255,0.85)";
+          ctx.fillRect(gx - 1, gy - 3.4, 1.8, 1.8);
+        });
+        // placa pendurada com gema grande
+        ctx.strokeStyle = "#5d4630";
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(b.x + w / 2 - 4, top + 14);
+        ctx.lineTo(b.x + w / 2 + 12, top + 14);
+        ctx.moveTo(b.x + w / 2 + 8, top + 14);
+        ctx.lineTo(b.x + w / 2 + 8, top + 20);
+        ctx.stroke();
+        const sway = Math.sin(this.time * 1.8 + b.x) * 1.6;
+        ctx.fillStyle = "#8a5aa8";
+        this.poly([[b.x + w / 2 + 8 + sway, top + 20], [b.x + w / 2 + 16 + sway, top + 28],
+          [b.x + w / 2 + 8 + sway, top + 40], [b.x + w / 2 + sway, top + 28]]);
+        ctx.fill();
+        ctx.fillStyle = "#c9a0e8";
+        this.poly([[b.x + w / 2 + 8 + sway, top + 20], [b.x + w / 2 + 8 + sway, top + 40],
+          [b.x + w / 2 + sway, top + 28]]);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.9)";
+        ctx.fillRect(b.x + w / 2 + 5.4 + sway, top + 24, 2.4, 2.4);
+        break;
+      }
+      case "estabulo": {
+        // estábulo: baias abertas em arco, feno, ferradura na fachada,
+        // cocho e cercadinho na frente
+        for (let i = 0; i < 3; i++) {
+          const sx = b.x - w / 2 + 8 + i * ((w - 16) / 3);
+          const sw = (w - 16) / 3 - 5;
+          ctx.fillStyle = "#4a3826";
+          ctx.beginPath();
+          ctx.moveTo(sx, b.y + h / 2 - 2);
+          ctx.lineTo(sx, b.y - 8);
+          ctx.quadraticCurveTo(sx + sw / 2, b.y - 19, sx + sw, b.y - 8);
+          ctx.lineTo(sx + sw, b.y + h / 2 - 2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = "#7d5a36";
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          // meia-porta da baia + feno aparecendo
+          ctx.fillStyle = "#8a6540";
+          ctx.fillRect(sx + 1.4, b.y + h / 2 - 13, sw - 2.8, 11);
+          ctx.fillStyle = "#e0c06a";
+          this.ell(sx + sw / 2, b.y + h / 2 - 13.4, sw * 0.36, 3.4);
+          ctx.fill();
+        }
+        // ferradura da sorte sobre a baia do meio
+        ctx.strokeStyle = "#4a4a52";
+        ctx.lineWidth = 3.4;
+        ctx.beginPath();
+        ctx.arc(b.x, top + 22, 7, Math.PI * 0.85, Math.PI * 2.15);
+        ctx.stroke();
+        ctx.fillStyle = "#d8dce4";
+        for (const a of [0.2, 0.9, 1.6, 2.3]) {
+          this.circ(b.x + Math.cos(Math.PI + a) * 7, top + 22 + Math.sin(Math.PI + a) * 7, 1.3);
+          ctx.fill();
+        }
+        // cocho com água e cercadinho
+        ctx.fillStyle = "#7d5a36";
+        this.rr(b.x + w / 2 + 4, b.y + 14, 22, 8, 2.4);
+        ctx.fill();
+        ctx.fillStyle = "#5fb6d8";
+        ctx.fillRect(b.x + w / 2 + 6, b.y + 15.4, 18, 2.6);
+        ctx.strokeStyle = "rgba(110,79,48,0.9)";
+        ctx.lineWidth = 2.6;
+        this.rr(b.x - w / 2 - 16, b.y + 8, 30, 19, 5);
+        ctx.stroke();
+        ctx.fillStyle = "#e0c06a";
+        this.ell(b.x - w / 2 - 1, b.y + 20, 8.4, 4.8);
+        ctx.fill();
+        break;
+      }
+      default: {
+        // obra conhecida sem detalhe próprio: só o corpo genérico.
+        // Id desconhecido (novo, ainda sem desenho): placa e caixote
+        // sobre o corpo genérico — nunca quebra nem some do mapa
+        if (buildingById(b.type)) break;
+        ctx.fillStyle = "#a87e52";
+        this.rr(b.x + 10, b.y - 10, 22, 14, 2.4);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(94,66,38,0.8)";
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(b.x + 10, b.y - 10, 22, 14);
+        ctx.fillStyle = "#f2e4c0";
+        ctx.fillRect(b.x + 14, b.y - 6.4, 14, 2.6);
+        ctx.fillRect(b.x + 14, b.y - 1.4, 10, 2.6);
+        ctx.fillStyle = "#b08a5a";
+        this.rr(b.x - w / 2 - 13, b.y + 12, 15, 13, 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(94,66,38,0.7)";
+        ctx.strokeRect(b.x - w / 2 - 13, b.y + 12, 15, 13);
+        break;
+      }
     }
     void s;
   }
@@ -7410,6 +7895,11 @@ export class Renderer {
       if (!exploredAt(s, l.x, l.y)) continue; // nome só onde o mapa conhece
       label(l.x, l.y, l.name, 12.5, l.kind === "agua" ? "#2e5a66" : "#4a3826");
     }
+    // caverna só ganha nome depois de descoberta
+    for (const cave of this.cavesCached()) {
+      if (!(s.cavesFound ?? []).includes(cave.id)) continue;
+      label(cave.x, cave.y - 62, cave.name, 12.5, "#4a3826");
+    }
     // vizinhos: plaquinha sob o castelo, no lugar exato do reino
     const islandLockedLabel = !islandAccess(s).ok;
     for (const def of activeNeighbors()) {
@@ -7651,11 +8141,17 @@ export class Renderer {
 
   // Rocha/veio/mata/arbusto/sal/argila em blocos quadrados. Esgotado
   // vira entulho/toco apagado até regenerar; marcado ganha anel dourado.
+  // Veios dos 15 minérios: cor/accent de ORE_DEFS, gramática por família
+  // (carvão fosco, metal em faixas com brilho, gema em cristais
+  // facetados) e raridade legível sem farol. Nó de caverna não
+  // descoberta não desenha NADA (nem sombra/anel).
   private drawResourceNode(s: GameState, node: ResourceNode) {
+    if (nodeHiddenByCave(s, node)) return;
     const ctx = this.ctx;
     const gone = nodeDepleted(s, node);
     const marked = (s.markedNodes ?? []).includes(node.id);
     const v = node.v;
+    const detail = this.entityLod; // 1 = simples, 2 = completo (0 é marcador)
     this.shadow(node.x + 2, node.y + 9, 15, 5, 0.26);
     if (marked && !gone) {
       ctx.strokeStyle = "rgba(255,215,106,0.95)";
@@ -7677,42 +8173,123 @@ export class Renderer {
       ctx.fillRect(node.x - 3, node.y - 4, 7, 6);
       return;
     }
-    switch (node.kind) {
-      case "rocha":
-      case "veio-carvao":
-      case "veio-ferro":
-      case "veio-cobre":
-      case "veio-ouro":
-      case "veio-gemas": {
-        const w = 26 + v * 10, h = 17 + v * 8;
-        // bloco de pedra em degraus, face clara e lado na sombra
-        this.box(node.x - w / 2, node.y - h, w, h + 6, "#8f887c", 4);
-        this.box(node.x - w / 2 + 4, node.y - h - 7, w * 0.55, 9, "#a39a8c", 3);
-        ctx.fillStyle = "rgba(70,64,54,0.55)";
-        ctx.fillRect(node.x - w / 2 + 3, node.y - 3, w - 6, 2.4);
-        if (node.kind !== "rocha") {
-          // manchinhas do minério incrustadas na face
-          const col = RESOURCE_NODE_LABELS[node.kind].color;
+    if (node.kind === "rocha" || node.kind.startsWith("veio-")) {
+      const w = 26 + v * 10, h = 17 + v * 8;
+      const ore = oreIdOf(node);
+      const def = ore ? oreDef(ore) : undefined;
+      const col = safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9a9284");
+      const accent = safeHex(def?.accent, mixColor(col, "#ffffff", 0.45));
+      const rarity = ore ? oreRarityTier(ore) : 0;
+      // brilho sutil de raro/lendário atrás da rocha (nunca farol)
+      if (ore && rarity >= 2) {
+        ctx.fillStyle = accent;
+        ctx.globalAlpha = rarity >= 3 ? 0.16 : 0.1;
+        this.ell(node.x, node.y - h * 0.42, w * 0.72, h * 0.66);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      // bloco de pedra em degraus, face clara e lado na sombra
+      this.box(node.x - w / 2, node.y - h, w, h + 6, "#8f887c", 4);
+      this.box(node.x - w / 2 + 4, node.y - h - 7, w * 0.55, 9, "#a39a8c", 3);
+      ctx.fillStyle = "rgba(70,64,54,0.55)";
+      ctx.fillRect(node.x - w / 2 + 3, node.y - 3, w - 6, 2.4);
+      if (!ore && node.kind === "rocha") {
+        ctx.strokeStyle = "rgba(80,74,64,0.7)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(node.x - 4, node.y - h + 3);
+        ctx.lineTo(node.x + 1, node.y - h * 0.45);
+        ctx.lineTo(node.x - 3, node.y - 4);
+        ctx.stroke();
+        return;
+      }
+      const family = (ore ? ORE_VISUAL[ore]?.family : undefined) ?? "metal";
+      const shift = (v - 0.5) * 4;
+      if (family === "carvao") {
+        // carvão: torrões pretos foscos, sem brilho metálico — só uma
+        // aresta cinza fina no topo de cada torrão
+        const lumps: [number, number, number][] = detail >= 2
+          ? [[-0.3, -0.5, 7], [0.02, -0.72, 8.4], [0.3, -0.42, 6.4], [-0.08, -0.26, 5.6], [0.22, -0.82, 5]]
+          : [[-0.24, -0.52, 7.6], [0.16, -0.66, 8.4], [0.05, -0.28, 6]];
+        for (const [fx, fy, sz] of lumps) {
+          const px = node.x + fx * w + shift, py = node.y + fy * h;
           ctx.fillStyle = col;
-          const spots: [number, number][] = [[-0.3, -0.55], [0.05, -0.3], [0.28, -0.62], [-0.08, -0.78], [0.34, -0.18]];
-          for (const [fx, fy] of spots) {
-            const px = node.x + fx * w + (v - 0.5) * 4, py = node.y + fy * h;
-            ctx.fillRect(px - 2.6, py - 2.6, 5.2, 5.2);
-            ctx.fillStyle = "rgba(255,246,220,0.75)";
-            ctx.fillRect(px - 2.6, py - 2.6, 2, 2);
-            ctx.fillStyle = col;
-          }
-        } else {
-          ctx.strokeStyle = "rgba(80,74,64,0.7)";
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(node.x - 4, node.y - h + 3);
-          ctx.lineTo(node.x + 1, node.y - h * 0.45);
-          ctx.lineTo(node.x - 3, node.y - 4);
+          this.poly([[px - sz / 2, py + sz * 0.34], [px - sz * 0.28, py - sz * 0.4],
+            [px + sz * 0.3, py - sz * 0.5], [px + sz / 2, py + sz * 0.2], [px + sz * 0.14, py + sz * 0.46]]);
+          ctx.fill();
+          ctx.fillStyle = accent;
+          ctx.globalAlpha = 0.55;
+          ctx.fillRect(px - sz * 0.28, py - sz * 0.5, sz * 0.58, 1.6);
+          ctx.globalAlpha = 1;
+        }
+      } else if (family === "gema") {
+        // gemas: cristais facetados saindo da rocha — face clara
+        // (accent), face escura (cor sombreada) e ponta viva
+        const shards: [number, number, number, number][] = detail >= 2
+          ? [[-0.3, -0.34, 6.4, 13], [-0.06, -0.42, 8, 18], [0.2, -0.36, 6.8, 14.4], [0.36, -0.28, 4.8, 9.6]]
+          : [[-0.2, -0.36, 7.2, 14], [0.14, -0.4, 8.4, 17]];
+        for (const [fx, fy, sw, sh] of shards) {
+          const px = node.x + fx * w + shift, py = node.y + fy * h;
+          const tipY = py - sh, baseY = py + 3;
+          ctx.fillStyle = mixColor(col, "#1e1408", 0.28); // faceta da sombra
+          this.poly([[px, tipY], [px + sw / 2, baseY], [px, baseY]]);
+          ctx.fill();
+          ctx.fillStyle = col; // faceta principal
+          this.poly([[px, tipY], [px, baseY], [px - sw / 2, baseY]]);
+          ctx.fill();
+          ctx.fillStyle = accent; // fio de luz na aresta
+          this.poly([[px, tipY], [px + sw * 0.16, baseY - sh * 0.34], [px, baseY - sh * 0.3]]);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(43,30,18,0.45)";
+          ctx.lineWidth = 1;
+          this.poly([[px, tipY], [px + sw / 2, baseY], [px - sw / 2, baseY]]);
           ctx.stroke();
         }
-        break;
+        if (detail >= 2 && rarity >= 2) this.oreSparkle(node.x + shift, node.y - h - 9, rarity);
+      } else {
+        // metais (e veio legado): faixas diagonais do minério cortando a
+        // face da rocha, fio de accent por cima e pepitas nos cruzamentos
+        const bands = detail >= 2 ? 3 : 2;
+        ctx.lineCap = "round";
+        for (let i = 0; i < bands; i++) {
+          const t = i / (bands - 1);
+          const y0 = node.y - h * (0.82 - t * 0.52);
+          const slope = (i % 2 ? -1 : 1) * h * 0.16;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 4.6 - i * 0.7;
+          ctx.beginPath();
+          ctx.moveTo(node.x - w * 0.4 + shift, y0 + slope);
+          ctx.lineTo(node.x - w * 0.05 + shift, y0 - slope * 0.4);
+          ctx.lineTo(node.x + w * 0.38 + shift, y0 - slope);
+          ctx.stroke();
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          ctx.moveTo(node.x - w * 0.4 + shift, y0 + slope - 1.8);
+          ctx.lineTo(node.x - w * 0.05 + shift, y0 - slope * 0.4 - 1.8);
+          ctx.lineTo(node.x + w * 0.38 + shift, y0 - slope - 1.8);
+          ctx.stroke();
+        }
+        // pepitas quadradas (pixel) com ponto de luz metálico
+        const nuggets: [number, number][] = detail >= 2
+          ? [[-0.3, -0.6], [0.06, -0.34], [0.3, -0.68], [-0.1, -0.84], [0.34, -0.2]]
+          : [[-0.26, -0.58], [0.18, -0.4], [0.3, -0.76]];
+        for (const [fx, fy] of nuggets) {
+          const px = node.x + fx * w + shift, py = node.y + fy * h;
+          ctx.fillStyle = col;
+          ctx.fillRect(px - 2.8, py - 2.8, 5.6, 5.6);
+          ctx.fillStyle = accent;
+          ctx.fillRect(px - 2.8, py - 2.8, 5.6, 2);
+          if (detail >= 2) {
+            ctx.fillStyle = "rgba(255,250,235,0.9)";
+            ctx.fillRect(px - 1.8, py - 1.8, 1.8, 1.8);
+          }
+        }
+        if (detail >= 2 && rarity >= 3) this.oreSparkle(node.x + w * 0.3 + shift, node.y - h - 6, rarity);
       }
+      return;
+    }
+    switch (node.kind) {
       case "mata": {
         // moita densa de blocos verdes com galhos de lenha ao pé
         for (const [ox, oy, sz, col] of [
@@ -7765,6 +8342,120 @@ export class Renderer {
         ctx.stroke();
         break;
       }
+      default:
+        break;
+    }
+  }
+
+  // Faísca de raridade: cruzeta de 4 pontas, pequena e parada no
+  // assado (Pixi) — sinaliza "isto é raro" sem entregar o mapa.
+  private oreSparkle(x: number, y: number, rarity: number) {
+    const ctx = this.ctx;
+    const r = rarity >= 3 ? 6.4 : 4.8;
+    ctx.fillStyle = "rgba(255,248,220,0.92)";
+    this.poly([[x, y - r], [x + r * 0.28, y - r * 0.28], [x + r, y], [x + r * 0.28, y + r * 0.28],
+      [x, y + r], [x - r * 0.28, y + r * 0.28], [x - r, y], [x - r * 0.28, y - r * 0.28]]);
+    ctx.fill();
+  }
+
+  // Marcador de LOD longe: losango na cor do recurso com o símbolo
+  // curto (Fe/Cu/Au/✦/●...), anel de accent só nos raros. Uma textura
+  // assada por kind no Pixi; no Canvas é o mesmo desenho direto.
+  private drawNodeMarker(s: GameState, node: ResourceNode) {
+    if (nodeHiddenByCave(s, node)) return;
+    const ctx = this.ctx;
+    const gone = nodeDepleted(s, node);
+    const marked = (s.markedNodes ?? []).includes(node.id);
+    const ore = oreIdOf(node);
+    const def = ore ? oreDef(ore) : undefined;
+    const col = safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9a9284");
+    const accent = safeHex(def?.accent, mixColor(col, "#ffffff", 0.45));
+    const glyph = ore ? ORE_VISUAL[ore]?.glyph ?? "✦"
+      : node.kind === "rocha" ? "◆" : node.kind === "mata" ? "♣"
+      : node.kind === "arbusto" ? "❀" : node.kind === "sal" ? "○" : "▦";
+    const r = ore ? 12.5 : 11;
+    ctx.globalAlpha = gone ? 0.4 : 0.96;
+    ctx.fillStyle = gone ? "#8a8274" : col;
+    this.poly([[node.x, node.y - r], [node.x + r, node.y], [node.x, node.y + r], [node.x - r, node.y]]);
+    ctx.fill();
+    ctx.strokeStyle = marked ? "#ffd76a"
+      : ore && oreRarityTier(ore) >= 2 ? accent : "rgba(43,30,18,0.75)";
+    ctx.lineWidth = marked ? 3 : 2;
+    ctx.stroke();
+    ctx.fillStyle = inkOn(gone ? "#8a8274" : col);
+    ctx.font = `900 ${glyph.length > 1 ? 10.5 : 12}px Nunito, system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(glyph, node.x, node.y + 0.5);
+    ctx.globalAlpha = 1;
+  }
+
+  // Boca de caverna descoberta: monte de rocha em degraus com boca
+  // escura em arco, estalactites, cascalho e sombra funda. Só é
+  // chamada para caverna em s.cavesFound (gate em collectEntities,
+  // camada de recursos e seleção) — antes disso não existe no desenho.
+  private drawCave(cave: CaveSite, marker: boolean) {
+    const ctx = this.ctx;
+    const v = Math.abs(Math.round(cave.x * 3 + cave.y)) % 3;
+    if (marker) {
+      // LOD longe: arco escuro sobre pedra, sem rótulo
+      ctx.fillStyle = "#8f887c";
+      this.poly([[cave.x - 14, cave.y + 8], [cave.x - 8, cave.y - 10], [cave.x + 8, cave.y - 10], [cave.x + 14, cave.y + 8]]);
+      ctx.fill();
+      ctx.fillStyle = "#171008";
+      ctx.beginPath();
+      ctx.arc(cave.x, cave.y + 2, 7.4, Math.PI, Math.PI * 2);
+      ctx.lineTo(cave.x + 7.4, cave.y + 8);
+      ctx.lineTo(cave.x - 7.4, cave.y + 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(43,30,18,0.7)";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      return;
+    }
+    this.shadow(cave.x + 4, cave.y + 14, 40, 10, 0.3);
+    // monte de rocha: degraus largos afinando, tom varia com a variante
+    const rock = ["#8f887c", "#96897a", "#857c6e"][v] ?? "#8f887c";
+    this.box(cave.x - 42, cave.y - 16, 84, 30, mixColor(rock, "#4a3a28", 0.14), 5);
+    this.box(cave.x - 33, cave.y - 34, 66, 22, rock, 5);
+    this.box(cave.x - 22, cave.y - 48, 44, 18, mixColor(rock, "#ffffff", 0.1), 4);
+    // cascalho quadradinho nos degraus
+    ctx.fillStyle = "rgba(80,70,56,0.4)";
+    const sr = mulberry(Math.floor(cave.x * 3 + cave.y * 7));
+    for (let i = 0; i < 9; i++) {
+      ctx.fillRect(cave.x - 38 + sr() * 72, cave.y - 44 + sr() * 42, 4.6, 3.4);
+    }
+    // boca: arco externo na sombra, fundo quase preto (profundidade)
+    const mouth = (rx: number, top: number, base: number, color: string) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(cave.x - rx, base);
+      ctx.lineTo(cave.x - rx, top + rx * 0.7);
+      ctx.quadraticCurveTo(cave.x - rx, top, cave.x, top);
+      ctx.quadraticCurveTo(cave.x + rx, top, cave.x + rx, top + rx * 0.7);
+      ctx.lineTo(cave.x + rx, base);
+      ctx.closePath();
+      ctx.fill();
+    };
+    mouth(19, cave.y - 34, cave.y + 13, "#3a2e20");
+    mouth(15.5, cave.y - 30, cave.y + 13, "#120d08");
+    // estalactites pendendo do teto da boca
+    ctx.fillStyle = "#5d5244";
+    for (const [ox, len] of [[-11, 8], [-4, 11], [3.4, 7], [10, 9.4]] as [number, number][]) {
+      this.poly([[cave.x + ox - 2.6, cave.y - 29], [cave.x + ox + 2.6, cave.y - 29], [cave.x + ox, cave.y - 29 + len]]);
+      ctx.fill();
+    }
+    // pedras caídas e terra mexida na entrada
+    ctx.fillStyle = "rgba(120,100,74,0.5)";
+    this.ell(cave.x, cave.y + 15, 26, 6);
+    ctx.fill();
+    ctx.fillStyle = "#9a9184";
+    for (const [ox, oy, w] of [[-26, 9, 10], [20, 10, 12], [30, 5, 8], [-34, 4, 8]] as [number, number, number][]) {
+      ctx.fillRect(cave.x + ox, cave.y + oy, w, 5.4);
+      ctx.fillStyle = "#a89e8e";
+      ctx.fillRect(cave.x + ox, cave.y + oy, w, 2);
+      ctx.fillStyle = "#9a9184";
     }
   }
 
@@ -7985,28 +8676,53 @@ export class Renderer {
       const vx0 = view.x - WORLD_OX - 80, vx1 = view.x - WORLD_OX + view.w + 80;
       const vy0 = view.y - WORLD_OY - 80, vy1 = view.y - WORLD_OY + view.h + 80;
       const GLYPH: Record<string, string> = {
-        rocha: "◆", "veio-carvao": "●", "veio-ferro": "Fe", "veio-cobre": "Cu",
-        "veio-ouro": "Au", "veio-gemas": "✦", mata: "♣", arbusto: "❀", sal: "○", argila: "▦",
+        rocha: "◆", mata: "♣", arbusto: "❀", sal: "○", argila: "▦",
       };
       const k = Math.max(0.8, this.labelScale());
+      const cavesFound = new Set<string>(s.cavesFound ?? []);
       for (const node of resourceNodes()) {
         if (node.x < vx0 || node.x > vx1 || node.y < vy0 || node.y > vy1) continue;
+        if (nodeHiddenByCave(s, node, cavesFound)) continue; // nem na camada
         if (!exploredAt(s, node.x, node.y)) continue;
         const gone = nodeDepleted(s, node);
         const marked = (s.markedNodes ?? []).includes(node.id);
+        const ore = oreIdOf(node);
+        const def = ore ? oreDef(ore) : undefined;
+        const col = safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9a9284");
         const r = (node.kind.startsWith("veio-") ? 11 : 9.5) * k;
         ctx.globalAlpha = gone ? 0.35 : 0.95;
-        ctx.fillStyle = RESOURCE_NODE_LABELS[node.kind].color;
+        ctx.fillStyle = col;
         ctx.fillRect(node.x - r, node.y - r, r * 2, r * 2);
-        ctx.strokeStyle = marked ? "#ffd76a" : "rgba(30,22,14,0.85)";
-        ctx.lineWidth = marked ? 3 : 1.8;
+        // raro/lendário ganha borda no accent (leitura rápida, sem farol)
+        const rare = ore !== null && oreRarityTier(ore) >= 2;
+        ctx.strokeStyle = marked ? "#ffd76a"
+          : rare ? safeHex(def?.accent, "#fff6dc") : "rgba(30,22,14,0.85)";
+        ctx.lineWidth = marked ? 3 : rare ? 2.6 : 1.8;
         ctx.strokeRect(node.x - r, node.y - r, r * 2, r * 2);
-        ctx.fillStyle = node.kind === "sal" || node.kind === "veio-ouro" ? "#4a3826" : "#fff6dc";
+        ctx.fillStyle = inkOn(col);
         ctx.font = `900 ${(11 * k).toFixed(1)}px Nunito, system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(GLYPH[node.kind] ?? "◆", node.x, node.y + 0.5);
+        ctx.fillText(ore ? ORE_VISUAL[ore]?.glyph ?? "✦" : GLYPH[node.kind] ?? "◆", node.x, node.y + 0.5);
         ctx.globalAlpha = 1;
+      }
+      // cavernas descobertas: arco escuro na camada (antes: nada)
+      for (const cave of this.cavesCached()) {
+        if (!cavesFound.has(cave.id)) continue;
+        if (cave.x < vx0 || cave.x > vx1 || cave.y < vy0 || cave.y > vy1) continue;
+        const r = 12 * k;
+        ctx.fillStyle = "#8f887c";
+        ctx.fillRect(cave.x - r, cave.y - r, r * 2, r * 2);
+        ctx.strokeStyle = "#ffd76a";
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(cave.x - r, cave.y - r, r * 2, r * 2);
+        ctx.fillStyle = "#171008";
+        ctx.beginPath();
+        ctx.arc(cave.x, cave.y + r * 0.18, r * 0.52, Math.PI, Math.PI * 2);
+        ctx.lineTo(cave.x + r * 0.52, cave.y + r * 0.72);
+        ctx.lineTo(cave.x - r * 0.52, cave.y + r * 0.72);
+        ctx.closePath();
+        ctx.fill();
       }
       return;
     }
@@ -9097,6 +9813,9 @@ export class Renderer {
     for (const r of s.clearings ?? []) { mix(r.x); mix(r.y); mix(r.w); mix(r.h); }
     for (const r of s.groves ?? []) { mix(r.x); mix(r.y); mix(r.w); mix(r.h); }
     mix((s.trails ?? []).length);
+    for (const id of s.cavesFound ?? []) for (let i = 0; i < id.length; i++) mix(id.charCodeAt(i));
+    mix((s.markedNodes ?? []).length);
+    for (const id of s.markedNodes ?? []) for (let i = 0; i < id.length; i++) mix(id.charCodeAt(i));
     mix((s.felledTrees ?? []).length);
     mix(s.villages.length);
     for (const v of s.villages) for (let i = 0; i < v.length; i++) mix(v.charCodeAt(i));
@@ -9120,7 +9839,8 @@ export class Renderer {
     const pal = this.paletteFor(s);
     const lod = this.lodTier();
     const sig = this.overlaySignature(s, selected, lod);
-    const SS = [0.5, 0.85, 1.15][lod] ?? 0.85;
+    const ssBucket = this.chunkScaleBucket();
+    const SS = this.chunkSS(lod, ssBucket);
     const r = this.visibleChunkRange(24);
     const out: ChunkSprite[] = [];
     const prevPreview = this.preview;
@@ -9128,7 +9848,7 @@ export class Renderer {
     try {
       for (let cy = r.cy0; cy <= r.cy1; cy++) {
         for (let cx = r.cx0; cx <= r.cx1; cx++) {
-          const id = `ov:${cx},${cy}@${lod}`;
+          const id = `ov:${cx},${cy}@${lod}.${ssBucket}`;
           const cached = this.overlayCache.get(id);
           if (cached && cached.sig === sig) {
             const b = chunkBounds(cx, cy);
@@ -9267,6 +9987,13 @@ export class Renderer {
       text: ["Cabana da coroa", "Casa da aldeia", "Prefeitura da vila", "Prefeitura da cidade", "Palácio da capital", "Prefeitura real"][s.tier ?? 0] ?? "Casa Central",
       size: 12.5, color: "#6e4a1e", font: "Cinzel, Georgia, serif", weight: 700,
     });
+    for (const cave of this.cavesCached()) {
+      if (!(s.cavesFound ?? []).includes(cave.id) || !inView(cave.x, cave.y)) continue;
+      out.push({
+        x: cave.x, y: cave.y - 62, text: cave.name, size: 12.5,
+        color: "#4a3826", font: "Cinzel, Georgia, serif", weight: 700,
+      });
+    }
     for (const l of WORLD.labels) {
       if (!exploredAt(s, l.x, l.y) || !inView(l.x, l.y)) continue;
       out.push({

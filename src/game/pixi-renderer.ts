@@ -21,7 +21,8 @@ import {
   Application, CanvasSource, Container, Graphics, Sprite, Text, Texture,
 } from "pixi.js";
 import {
-  CAPITAL, RIVERS, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, isWaterAt,
+  CAPITAL, RIVERS, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, caves, isWaterAt,
+  resourceNodes,
 } from "./data";
 import {
   BUILD_GRID_STEP, gridLinesInRange, pointInView, snapToBuildGrid,
@@ -342,16 +343,21 @@ export class PixiRenderer {
   // frente e nunca destrói textura usada neste quadro.
   private static TEXTURE_CAP = 640;
   private textureFor(ent: EntSprite): Texture {
-    const cached = this.textureCache.get(ent.key);
+    // faixa de resolução pelo zoom (bakeScale): aproximar reassava as
+    // entidades visíveis maiores em vez de esticar a textura de longe;
+    // o teto LRU é o mesmo e as faixas antigas saem pela frente
+    const ss = this.renderer.bakeScaleFor(ent.w, ent.h);
+    const key = `${ent.key}@${ss}`;
+    const cached = this.textureCache.get(key);
     if (cached) {
       cached.used = this.frameCount;
-      this.textureCache.delete(ent.key);
-      this.textureCache.set(ent.key, cached);
+      this.textureCache.delete(key);
+      this.textureCache.set(key, cached);
       return cached.texture;
     }
-    const canvas = this.renderer.bakeEnt(ent, 2);
+    const canvas = this.renderer.bakeEnt(ent, ss);
     const texture = canvasTexture(canvas);
-    this.textureCache.set(ent.key, { texture, used: this.frameCount });
+    this.textureCache.set(key, { texture, used: this.frameCount });
     while (this.textureCache.size > PixiRenderer.TEXTURE_CAP) {
       const oldest = this.textureCache.entries().next().value;
       if (!oldest || oldest[1].used >= this.frameCount) break;
@@ -848,7 +854,8 @@ export class PixiRenderer {
       g.moveTo(x + Math.cos(a0) * rx, y + Math.sin(a0) * ry);
       g.lineTo(x + Math.cos(a1) * rx, y + Math.sin(a1) * ry);
     }
-    g.stroke({ width, color, alpha: 0.95 });
+    const k = Math.min(1, 2.2 / Math.max(0.2, this.renderer.scale));
+    g.stroke({ width: width * k, color, alpha: 0.95 });
   }
 
   private drawDynamic(s: GameState, selected: string | null) {
@@ -934,17 +941,17 @@ export class PixiRenderer {
         g.lineTo(ghost.x + 10, ghost.y + 10);
         g.moveTo(ghost.x + 10, ghost.y - 10);
         g.lineTo(ghost.x - 10, ghost.y + 10);
-        g.stroke({ width: 4, color: 0xe05a3c, alpha: 0.95, cap: "round" });
+        g.stroke({ width: 4 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: 0xe05a3c, alpha: 0.95, cap: "round" });
       }
       g.roundRect(ghost.x - 32, ghost.y - 26, 64, 55, 8)
         .fill({ color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.16 })
-        .stroke({ width: 3, color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95 });
+        .stroke({ width: 3 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95 });
       // mira no cruzamento de snap (válido verde / inválido vermelho)
       if (r.buildGrid) {
         const snapped = snapToBuildGrid(ghost.x, ghost.y, CAPITAL.x, CAPITAL.y);
         g.moveTo(snapped.x - 11, snapped.y); g.lineTo(snapped.x + 11, snapped.y);
         g.moveTo(snapped.x, snapped.y - 11); g.lineTo(snapped.x, snapped.y + 11);
-        g.stroke({ width: 2.2, color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95, cap: "round" });
+        g.stroke({ width: 2.2 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95, cap: "round" });
         g.circle(snapped.x, snapped.y, 3.4).fill({ color: 0xfff3d6, alpha: 0.95 });
       }
     }
@@ -962,6 +969,22 @@ export class PixiRenderer {
           info.x + 5, info.y - 30 + bob,
           info.x, info.y - 21 + bob,
         ]).fill({ color: 0xe8b84a, alpha: 1 });
+      }
+    } else if (selected?.startsWith("node:")) {
+      const node = resourceNodes().find((n) => n.id === selected.slice(5));
+      if (node && (!node.caveId || (s.cavesFound ?? []).includes(node.caveId))) {
+        this.dashedEllipse(
+          g, node.x, node.y + 4,
+          24 + Math.sin(t * 4) * 1.8, 13, 0xe8b84a, 2.8, t * 5,
+        );
+      }
+    } else if (selected?.startsWith("cave:")) {
+      const cave = caves().find((c) => c.id === selected.slice(5));
+      if (cave && (s.cavesFound ?? []).includes(cave.id)) {
+        this.dashedEllipse(
+          g, cave.x, cave.y + 6,
+          40 + Math.sin(t * 4) * 2, 20, 0xe8b84a, 3, t * 5,
+        );
       }
     } else if (selected === "central") {
       const rr = [52, 59, 67, 77, 87, 96][s.tier ?? 0] ?? 67;
