@@ -17,7 +17,49 @@ npm test        # testes do motor (Vitest, 31 testes)
 npm run smoke   # boot test do bundle em happy-dom (após o build)
 ```
 
-Para publicar no GitHub Pages, basta ativar Pages com fonte "GitHub Actions" nas configurações do repositório: o workflow em `.github/workflows/pages.yml` instala, builda e publica a cada push na `main`. O `base: "./"` do Vite faz o jogo funcionar em subpasta (`usuario.github.io/repositorio/`).
+Para publicar no GitHub Pages: crie o arquivo `.github/workflows/pages.yml` no repositório com o conteúdo abaixo (ele não pôde ser enviado pelo app de integração, que não tem permissão de workflows) e ative Pages com fonte "GitHub Actions" nas configurações do repositório. O workflow instala, builda e publica a cada push na `main`. O `base: "./"` do Vite faz o jogo funcionar em subpasta (`usuario.github.io/repositorio/`).
+
+```yaml
+name: Publicar no GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+```
 
 ## Arquitetura
 
