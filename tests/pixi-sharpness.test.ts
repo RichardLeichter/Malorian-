@@ -166,10 +166,22 @@ describe("contrato de amostragem no fonte (sem blur, sem listra)", () => {
     expect(pixiSource).not.toContain('"repeat"');
   });
 
-  it("nenhum filtro/blur lavando o mundo", () => {
+  it("nenhum filtro/blur lavando o mundo; véus são os do original", () => {
     expect(pixiSource).not.toMatch(/BlurFilter|\.filters\s*=/);
-    expect(PIXI_VIGNETTE_ALPHA * PIXI_VIGNETTE_EDGE_ALPHA).toBeLessThan(0.1);
-    expect(PIXI_SEASON_VEIL_ALPHA_K).toBeLessThan(1);
+    // Contrato ORIGINAL restaurado (volta ao estilo original,
+    // 2026-12-16): a vinheta é a radial centrada na capital do pacote
+    // original — rgba(60,40,20,0 -> 0,24) de 620 a 1650 unidades, com
+    // alpha do sprite em 1 — e o véu da estação entra cheio
+    // (pal.overlay, sem desconto). O teto <0,1 anterior era da
+    // identidade rejeitada (véu atenuado); travar o valor original
+    // exato impede tanto voltar ao atenuado quanto escurecer além
+    // do original. A vinheta só desenha nos degraus >= 3 do
+    // governador, então o custo continua cortado no degrau baixo.
+    expect(PIXI_VIGNETTE_ALPHA).toBe(1);
+    expect(PIXI_VIGNETTE_EDGE_ALPHA).toBe(0.24);
+    expect(PIXI_SEASON_VEIL_ALPHA_K).toBe(1);
+    expect(pixiSource).toContain('g.addColorStop(0, "rgba(60,40,20,0)")');
+    expect(pixiSource).toContain("128 * (620 / 1650)");
   });
 
   it("backing não herda mais a resolução interna do Canvas", () => {

@@ -1,3 +1,16 @@
+// ⚠️ ESTILO ORIGINAL RESTAURADO (2026-12-16): Richard rejeitou o
+// pixel e a identidade vetorial saturada; a direção definitiva é o
+// estilo do pacote original (maloria-original/.../client/src):
+// blocos quadrados estilo Minecraft (helper box() abaixo), paleta
+// terrosa dessaturada, tinta suave rgba(74,52,32,0.55). Os VALORES
+// de PARCHMENT/VECTOR/SEASON_WATERCOLOR abaixo voltaram aos
+// originais (SEASON_PALETTES/INK do render.ts original); os nomes
+// de export ficam por compatibilidade. Helpers vetoriais antigos
+// (roundCanopy, creamWall, capsule...) permanecem só para não
+// quebrar chamadores — item NOVO deve ser desenhado com
+// originalBox()/fillRect quadrado e cores desta paleta, não com
+// forma redonda chapada saturada nem contorno forte uniforme.
+//
 // Identidade visual VETORIAL LIMPA do Maloria (mundo; aprovada por
 // Richard nas referências mockup de mapa + folha de sprites em
 // maloria-design/): forma simples e definida desenhada em código,
@@ -26,51 +39,51 @@ export const PARCHMENT = {
   paper: "#f7e8c3",
   paperLight: "#fff6dc",
   paperDark: "#e8cf96",
-  ink: "#4a2c14",
-  inkSoft: "rgba(74,44,20,0.78)",
-  inkFaint: "rgba(74,44,20,0.45)",
-  inkLine: "rgba(74,44,20,0.95)",
-  wallCream: "#fff3d6",
-  wallShade: "#f0d9a8",
-  stone: "#9aa3a8",
-  stoneLight: "#c3ccd1",
-  stoneDark: "#6b7680",
-  timber: "#8a5a2b",
-  timberDark: "#5d3a1a",
-  terracotta: "#e05a26",
-  terracottaDark: "#b23e16",
-  terracottaLight: "#f07f3f",
-  straw: "#e8b93e",
-  slate: "#2e6da8",
-  slateDark: "#1f4e7d",
+  ink: "#4a3420",
+  inkSoft: "rgba(74,52,32,0.55)",
+  inkFaint: "rgba(74,52,32,0.28)",
+  inkLine: "rgba(43,30,18,0.4)",
+  wallCream: "#f0e2c2",
+  wallShade: "#e6d2a8",
+  stone: "#9a8a76",
+  stoneLight: "#b8a888",
+  stoneDark: "#7d7260",
+  timber: "#7d5a36",
+  timberDark: "#54391f",
+  terracotta: "#a85b3a",
+  terracottaDark: "#7d4028",
+  terracottaLight: "#c47a4a",
+  straw: "#e0c06a",
+  slate: "#5d6a8a",
+  slateDark: "#4a5d9a",
   copperRoof: "#1fa8a0",
-  moss: "#3fae2e",
-  mossDark: "#237a24",
-  mossLight: "#7ed957",
-  turquoise: "#12b5c9",
-  turquoiseLight: "#5fe3e0",
-  turquoiseDeep: "#0787b8",
+  moss: "#4c9436",
+  mossDark: "#35702c",
+  mossLight: "#7ab84a",
+  turquoise: "#4da3b8",
+  turquoiseLight: "#79c2cf",
+  turquoiseDeep: "#2f7f9c",
   foam: "#ffffff",
-  road: "#f2d492",
-  roadEdge: "#c49a54",
-  soil: "#a06a35",
-  gold: "#f2b01e",
+  road: "#c2a878",
+  roadEdge: "#a87e52",
+  soil: "#8a5f36",
+  gold: "#e8b84a",
 } as const;
 
 // Tokens da identidade vetorial: UM contorno (marrom, largura numa
 // faixa estreita qualquer que seja o chamador) e UMA sombra por
 // forma. Quem desenha fora dos helpers usa estes valores.
 export const VECTOR = {
-  outline: "rgba(74,44,20,0.95)",
-  outlineWidth: 1.7,
-  outlineMin: 1.25,
-  outlineMax: 1.9,
-  grass: "#57c93a",
-  grassDark: "#35a02c",
-  pine: "#14703c",
-  mountain: "#93a7b5",
-  mountainShade: "#6d8698",
-  snow: "#ffffff",
+  outline: "rgba(43,30,18,0.4)",
+  outlineWidth: 1.2,
+  outlineMin: 1,
+  outlineMax: 1.4,
+  grass: "#9cc45e",
+  grassDark: "#6fa843",
+  pine: "#26543a",
+  mountain: "#a89c88",
+  mountainShade: "#9a8f7c",
+  snow: "#f2f0e4",
 } as const;
 
 export type SeasonWatercolor = {
@@ -86,22 +99,15 @@ export type SeasonWatercolor = {
 // no inverno. (O nome SEASON_WATERCOLOR fica por compatibilidade
 // de import; a pintura não é mais aquarela.)
 export const SEASON_WATERCOLOR: SeasonWatercolor[] = [
-  // Primavera: verde vivo da referência
-  { base: "#57c93a", meadow: "#46b832", meadow2: "#35a02c", dry: "#e8c84a",
-    forest: "#2e8a34", desert: "#f2d98c", tree: "#2f9e2e", tree2: "#57c93a",
-    pine: "#14703c", soil: "#96683a", plaza: "#e3c184", overlay: "rgba(120,220,80,0.04)" },
-  // Verão: o verde mais forte do ano
-  { base: "#63cf35", meadow: "#52bd2e", meadow2: "#3da82a", dry: "#f0cf4e",
-    forest: "#2c8f30", desert: "#f6de96", tree: "#2aa832", tree2: "#63cf35",
-    pine: "#177a42", soil: "#9c7038", plaza: "#e8c98c", overlay: "rgba(255,210,80,0.05)" },
-  // Outono: grama dourada, copa laranja
-  { base: "#c9a83e", meadow: "#b89334", meadow2: "#9c7c2c", dry: "#eec95a",
-    forest: "#8a7a2e", desert: "#f2d98c", tree: "#e07f26", tree2: "#eda83e",
-    pine: "#1a7a44", soil: "#8f6234", plaza: "#dcb87e", overlay: "rgba(240,150,50,0.06)" },
-  // Inverno: verde apagado sob a neve (a neve entra no terreno)
-  { base: "#b9cdb4", meadow: "#a8c2a4", meadow2: "#96b294", dry: "#e2d2a4",
-    forest: "#6f9478", desert: "#eee0ba", tree: "#5f9470", tree2: "#7cab84",
-    pine: "#1f6e4c", soil: "#7d6242", plaza: "#cbb894", overlay: "rgba(190,220,255,0.10)" },
+  // vale aconchegante: verde vivo, terra quente, cor de desenho animado
+  { base: "#9cc45e", meadow: "#84b84e", meadow2: "#6fa843", dry: "#d8c078", forest: "#4f7f3e", desert: "#eccf92",
+    tree: "#35702c", tree2: "#4c9436", pine: "#26543a", soil: "#8a5f36", plaza: "#c2a878", overlay: "rgba(150,220,120,0.05)" },
+  { base: "#a8c25e", meadow: "#8fb84e", meadow2: "#7aa843", dry: "#e6c87e", forest: "#56823e", desert: "#f2d89c",
+    tree: "#3c7a2c", tree2: "#589c36", pine: "#2c5c3a", soil: "#94683a", plaza: "#c6ac7e", overlay: "rgba(255,190,70,0.08)" },
+  { base: "#c2a55e", meadow: "#b08f4a", meadow2: "#9c7c3e", dry: "#e8c87e", forest: "#7f7038", desert: "#f0d296",
+    tree: "#c05e1e", tree2: "#d47e26", pine: "#44663e", soil: "#86603c", plaza: "#c0a276", overlay: "rgba(220,130,50,0.07)" },
+  { base: "#b4bda0", meadow: "#9cab84", meadow2: "#879873", dry: "#dcc8a2", forest: "#6b7f60", desert: "#e8d6ae",
+    tree: "#637d5a", tree2: "#7c9470", pine: "#35584c", soil: "#7d6c50", plaza: "#b2a488", overlay: "rgba(170,200,230,0.12)" },
 ];
 
 // Cores de bioma do mapa pintado (data.ts espelha estes valores;
@@ -272,19 +278,22 @@ export function chunkBakeScale(
 // testado); quem pinta o chunk usa ESTA tabela em faixas planas
 // (posterizadas, sem grão nem véu), então o mundo ganha a cor da
 // referência sem dessincronizar regra/minimapa.
+// Terreno/água nos valores ORIGINAIS: biomas terrosos de data.ts
+// (mesmos de BIOME_PARCHMENT_COLORS) e rio do drawRiver original
+// (raso #79c2cf, meio #4da3b8, canal #2f7f9c, areia #ecd9a4).
 export const TERRAIN_PAINT: Record<string, string> = {
-  oceano: "#0b93c4", praia: "#f6dc9e", rio: "#12b5c9", lago: "#17c2c2",
-  delta: "#63cf4e", pradaria: "#57c93a", floresta: "#35a83a",
-  "floresta-antiga": "#237a34", taiga: "#2e9e6e", selva: "#1fa84e",
-  savana: "#e8c84a", deserto: "#f2d98c", pantano: "#4da84e",
-  colinas: "#63cf4e", montanha: "#93a7b5", "picos-gelados": "#ffffff",
-  tundra: "#a8c8a0",
+  oceano: "#4f8f9a", praia: "#ecd9ac", rio: "#63b3b8", lago: "#6fb6b4",
+  delta: "#9dbb6e", pradaria: "#a9bf72", floresta: "#6d9455",
+  "floresta-antiga": "#527a48", taiga: "#5f8570", selva: "#5c8f57",
+  savana: "#d9be7d", deserto: "#ecd3a0", pantano: "#8ba06e",
+  colinas: "#97b96a", montanha: "#b3a58c", "picos-gelados": "#f0ead8",
+  tundra: "#bcc0a4",
 };
 export const WATER_PAINT = {
-  deep: "#0787b8", mid: "#0fb2cc", shallow: "#3fd8dd",
-  foam: "#ffffff", sand: "#f6dc9e", wetSand: "#eac98a",
-  ink: "rgba(10,90,110,0.55)",
-} as const;;
+  deep: "#2f7f9c", mid: "#4da3b8", shallow: "#79c2cf",
+  foam: "#beebf0", sand: "#ecd9a4", wetSand: "#c4a86e",
+  ink: "rgba(47,127,156,0.55)",
+} as const;
 
 /** Satura/aprofunda um hex mantendo o matiz (cor chapada viva). */
 export function saturateHex(hex: string, amount = 0.35, darken = 0.06): string {
@@ -435,6 +444,29 @@ export function mixHex(a: string, b: string, t: number): string {
   const k = Math.max(0, Math.min(1, t));
   const c = (u: number, v: number) => Math.round(u + (v - u) * k);
   return `rgb(${c(r1, r2)},${c(g1, g2)},${c(b1, b2)})`;
+}
+
+/**
+ * Bloco estilo Minecraft do render.ts ORIGINAL (restaurado):
+ * face da frente, topo mais claro e lado na sombra — é o tijolo
+ * visual de NPC, árvore, bicho e obra quadrados. Item novo do
+ * mundo deve nascer daqui (e de fillRect quadrado), não de forma
+ * redonda/cápsula. `depth` é a altura da face do topo.
+ */
+export function originalBox(
+  ctx: CanvasRenderingContext2D,
+  x: number, y: number, w: number, h: number,
+  color: string, depth = 3,
+): void {
+  ctx.fillStyle = mixHex(color, "#ffffff", 0.22); // topo
+  ctx.fillRect(x, y - depth, w, depth);
+  ctx.fillStyle = color; // frente
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = mixHex(color, "#1e1408", 0.26); // lado na sombra
+  ctx.fillRect(x + w - Math.max(2, w * 0.2), y, Math.max(2, w * 0.2), h);
+  ctx.strokeStyle = "rgba(43,30,18,0.4)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y - depth + 0.5, w - 1, h + depth - 1);
 }
 
 export function withAlpha(hex: string, alpha: number): string {
@@ -889,7 +921,7 @@ export function inkRock(
   ctx.lineTo(x - w * 0.02, y - h * 0.44);
   ctx.lineTo(x - w * 0.1, y - h * 0.2);
   ctx.stroke();
-  ctx.fillStyle = flatColor("#3fae2e");
+  ctx.fillStyle = flatColor("#4c9436");
   ctx.beginPath();
   ctx.ellipse(x - w * 0.16, y - h * 0.9, w * 0.13, h * 0.08, 0.25, 0, Math.PI * 2);
   ctx.fill();

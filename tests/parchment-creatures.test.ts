@@ -1,16 +1,14 @@
-// Criaturas vetoriais: continuidade das
-// animações (sem teleporte/pop), tokens de pose/clima da chave de
-// bake, teto de texturas de animal intacto e regressão do desenho
-// quadrado (helper box removido; gente/bicho sem retângulo).
+// Criaturas originais de blocos: continuidade das animações
+// (sem teleporte/pop), tokens de pose/clima da chave de bake,
+// teto de texturas de animal intacto e regressão do desenho em
+// bloco (helper box restaurado; gente/bicho quadrados).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import {
-  blobPath, capsule, paperBubble, poseBucketPhase, smoothStep01,
-  washBlob, washEllipse,
-} from "../src/game/parchment";
+import { poseBucketPhase, smoothStep01 } from "../src/game/parchment";
 import {
   ANIMAL_KINDS, WORLD_SCALE, agentPoseToken, agentWeatherToken,
   animalBakedPose, animalPalette, animalPose, animalTextureCeiling,
+  blobPath, boxRect, capsule, paperBubble, washBlob, washEllipse,
 } from "../src/game/render";
 
 describe("continuidade das animações de criatura", () => {
@@ -115,7 +113,7 @@ describe("tetos e escala intactos", () => {
     expect(WORLD_SCALE.carroca).toEqual({ length: 27, height: 24 });
   });
 
-  it("pelagens chapadas vivas sem neon", () => {
+  it("pelagens naturais sem neon", () => {
     const sat = (hex: string) => {
       const [r, g, b] = [1, 3, 5].map(
         (i) => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -131,7 +129,7 @@ describe("tetos e escala intactos", () => {
   });
 });
 
-describe("helpers vetoriais das criaturas", () => {
+describe("helpers de bloco das criaturas", () => {
   const fakeCtx = () => {
     const calls: string[] = [];
     const ctx = {
@@ -153,66 +151,84 @@ describe("helpers vetoriais das criaturas", () => {
       translate: () => calls.push("translate"),
       rotate: () => calls.push("rotate"),
       fillRect: () => calls.push("fillRect"),
+      strokeRect: () => calls.push("strokeRect"),
     };
     return ctx;
   };
 
-  it("forma chapada: base + 1 sombra recortada + contorno", () => {
+  it("box: topo claro + frente + lado na sombra + contorno fino", () => {
     const ctx = fakeCtx();
-    washEllipse(ctx as never, 0, 0, 8, 6, "#a87a52", 0, 2);
-    // exatamente 2 fills (base e a sombra única), 1 clip, 1 stroke
-    // de contorno e nenhum véu em fillRect/grão
-    expect(ctx.calls.filter((c) => c === "fill").length).toBe(2);
-    expect(ctx.calls.filter((c) => c === "clip").length).toBe(1);
-    expect(ctx.calls.filter((c) => c === "stroke").length).toBe(1);
-    expect(ctx.calls).not.toContain("fillRect");
-    expect(ctx.calls.slice(-4)).toContain("stroke"); // contorno por cima
+    boxRect(ctx as never, 0, 0, 16, 12, "#a87a52", 3);
+    expect(ctx.calls.filter((c) => c === "fillRect").length).toBe(3);
+    expect(ctx.calls).toContain("strokeRect");
+    expect(ctx.calls).not.toContain("ellipse");
+    expect(ctx.calls).not.toContain("quad");
   });
 
-  it("blob usa curvas, cápsula usa traço redondo, balão é nuvem", () => {
+  it("forma cheia: base + sombra recortada + contorno fino", () => {
+    const ctx = fakeCtx();
+    washEllipse(ctx as never, 0, 0, 8, 6, "#a87a52", 0, 2);
+    expect(ctx.calls.filter((c) => c === "fill").length).toBe(1);
+    expect(ctx.calls.filter((c) => c === "clip").length).toBe(1);
+    expect(ctx.calls).toContain("fillRect"); // sombra do bloco
+    expect(ctx.calls.slice(-4)).toContain("stroke");
+  });
+
+  it("blob é polígono de retas, cápsula é traço quadrado, balão é quadrado", () => {
     const ctx = fakeCtx();
     blobPath(ctx as never, [[0, 0], [10, 0], [10, 10], [0, 10]]);
-    expect(ctx.calls.filter((c) => c === "quad").length).toBe(4);
-    expect(ctx.calls).not.toContain("line");
+    expect(ctx.calls.filter((c) => c === "line").length).toBe(3);
+    expect(ctx.calls).not.toContain("quad");
 
     const ctx2 = fakeCtx();
     capsule(ctx2 as never, 0, 0, 10, 6, 5, "#8a6540");
-    expect(ctx2.lineCap).toBe("round");
-    // contorno + cor chapada (o fio de luz da aquarela saiu)
+    expect(ctx2.lineCap).toBe("square");
     expect(ctx2.calls.filter((c) => c === "stroke").length).toBe(2);
 
     const ctx3 = fakeCtx();
     paperBubble(ctx3 as never, 50, 40, 18, 15, 42, 58, 1);
-    expect(ctx3.calls).toContain("quad");
-    expect(ctx3.calls).toContain("clip");
+    expect(ctx3.calls).toContain("fillRect");
+    expect(ctx3.calls).toContain("strokeRect");
+    expect(ctx3.calls).not.toContain("quad");
   });
 
-  it("washBlob posiciona a sombra no centro da forma (balão longe da origem)", () => {
+  it("washBlob recorta a sombra na silhueta e contorna por cima", () => {
     const ctx = fakeCtx();
     washBlob(ctx as never,
-      [[690, 390], [710, 390], [710, 410], [690, 410]], "#faf0d4", 1);
+      [[690, 390], [710, 390], [710, 410], [690, 410]], "#f2e4c0", 1);
     expect(ctx.calls).toContain("clip");
-    expect(ctx.calls.slice(-4)).toContain("stroke"); // contorno por cima
+    expect(ctx.calls).toContain("fillRect");
+    expect(ctx.calls.slice(-4)).toContain("stroke");
   });
 });
 
-describe("regressão do desenho quadrado", () => {
+describe("regressão do desenho em bloco", () => {
   const src = readFileSync(
     new URL("../src/game/render.ts", import.meta.url), "utf8");
 
-  it("helper box foi removido do render", () => {
-    expect(src).not.toContain("this.box(");
-    expect(src).not.toContain("private box(");
+  it("helper box restaurado no render", () => {
+    expect(src).toContain("this.box(");
+    expect(src).toContain("boxRect");
   });
 
-  it("gente (aldeão/ferramenta/carga/batedor) sem retângulo", () => {
+  it("gente (aldeão/ferramenta/carga/batedor) em blocos quadrados", () => {
     const a = src.indexOf("private drawAgent");
     const b = src.indexOf("private drawBuildGrid");
     const people = src.slice(a, b);
-    expect(people).not.toContain("fillRect");
-    expect(people).not.toContain("strokeRect");
+    expect(people).toContain("boxRect");
+    expect(people).toContain("fillRect");
+    expect(people).toContain("cabeça em cubo");
     const c = src.indexOf("private drawScoutFigure");
-    const d = src.indexOf("drawMarketFair");
-    expect(src.slice(c, d)).not.toContain("fillRect");
+    const d = src.lastIndexOf("drawMarketFair");
+    expect(src.slice(c, d)).toContain("boxRect");
+  });
+
+  it("animal em blocos: corpo retangular e marcador quadrado", () => {
+    const a = src.indexOf("private drawAnimal(");
+    const b = src.indexOf("private drawShipments");
+    const animal = src.slice(a, b);
+    expect(animal).toContain("gramática original");
+    expect(animal).toContain("ctx.strokeRect(-bw, cyB - bh");
+    expect(animal).toContain("lã em cubos empilhados");
   });
 });

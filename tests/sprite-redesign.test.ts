@@ -1,17 +1,18 @@
-// Sprites/terreno/água na identidade vetorial limpa (mockup de
-// mapa + folha de sprites): nitidez de bake, paleta chapada
-// saturada, auditoria item a item do catálogo e WORLD_SCALE
-// intacta.
+// Sprites/terreno/água na volta ao estilo visual ORIGINAL
+// (blocos): nitidez de bake, paleta naturalista do render,
+// auditoria item a item do catálogo e WORLD_SCALE intacta.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { BUILDINGS, ORE_DEFS } from "../src/game/data";
 import {
   ANIMAL_SPRITE_AUDIT, BAKE_SCALE, BUILDING_SPRITE_AUDIT,
-  NPC_SPRITE_AUDIT, NATURE_SPRITE_AUDIT, ORE_SPRITE_AUDIT, PARCHMENT,
-  SEASON_WATERCOLOR, TERRAIN_PAINT, WATER_PAINT, chunkBakeScale,
-  hexRgb, hexSaturation, spriteResolutionForZoom,
+  NPC_SPRITE_AUDIT, NATURE_SPRITE_AUDIT, ORE_SPRITE_AUDIT,
+  chunkBakeScale, hexRgb, hexSaturation, spriteResolutionForZoom,
 } from "../src/game/parchment";
-import { ANIMAL_KINDS, WORLD_SCALE } from "../src/game/render";
+import {
+  ANIMAL_KINDS, ORIGINAL_PALETTE, TERRAIN_PAINT, WATER_PAINT,
+  WORLD_SCALE,
+} from "../src/game/render";
 
 const renderSrc = readFileSync(
   new URL("../src/game/render.ts", import.meta.url), "utf8");
@@ -51,27 +52,20 @@ describe("nitidez: bake nunca menor que o pixel final", () => {
   });
 });
 
-describe("paleta saturada da referência (sem lavado)", () => {
-  it("água turquesa viva, grama saturada, tinta marrom forte", () => {
-    expect(hexSaturation(WATER_PAINT.mid)).toBeGreaterThan(0.55);
-    expect(hexSaturation(WATER_PAINT.deep)).toBeGreaterThan(0.55);
-    expect(hexSaturation(TERRAIN_PAINT.pradaria!)).toBeGreaterThan(0.45);
-    expect(hexSaturation(TERRAIN_PAINT.floresta!)).toBeGreaterThan(0.45);
-    expect(hexSaturation(PARCHMENT.terracotta)).toBeGreaterThan(0.6);
-    expect(hexSaturation(PARCHMENT.turquoise)).toBeGreaterThan(0.6);
-    const [ir, ig, ib] = hexRgb(PARCHMENT.ink);
+describe("paleta original naturalista (sem neon)", () => {
+  it("água azul original, grama de campo, tinta marrom", () => {
+    expect(WATER_PAINT.mid).toBe("#549eb2");
+    expect(WATER_PAINT.deep).toBe("#1e5c7a");
+    expect(TERRAIN_PAINT.pradaria).toBe("#9cc45e");
+    expect(TERRAIN_PAINT.floresta).toBe("#5d9440");
+    expect(hexSaturation(TERRAIN_PAINT.pradaria!)).toBeLessThan(0.6);
+    expect(hexSaturation(WATER_PAINT.mid)).toBeLessThan(0.85);
+    expect(ORIGINAL_PALETTE.terracotta).toBe("#a85b3a");
+    expect(ORIGINAL_PALETTE.turquoise).toBe("#4da3b8");
+    const [ir, ig, ib] = hexRgb(ORIGINAL_PALETTE.ink);
     expect(ir).toBeGreaterThan(ig);
     expect(ig).toBeGreaterThan(ib);
     expect(Math.max(ir, ig, ib)).toBeLessThan(90); // tinta escura
-    // estações chapadas vivas, sem neon (contrato parchment-style)
-    for (const pal of SEASON_WATERCOLOR) {
-      for (const v of Object.values(pal)) {
-        if (v.startsWith("#")) expect(hexSaturation(v)).toBeLessThan(0.85);
-      }
-    }
-    expect(hexSaturation(SEASON_WATERCOLOR[0]!.base)).toBeGreaterThan(0.6);
-    expect(hexSaturation(TERRAIN_PAINT.pradaria!)).toBeGreaterThan(0.6);
-    expect(hexSaturation(WATER_PAINT.mid)).toBeGreaterThan(0.85);
   });
 
   it("todos os biomas têm cor pintada própria", () => {
@@ -83,8 +77,8 @@ describe("paleta saturada da referência (sem lavado)", () => {
   });
 });
 
-describe("auditoria de sprites item a item (folhas)", () => {
-  it("44 construções com traços reconhecíveis da folha", () => {
+describe("auditoria de sprites item a item", () => {
+  it("44 construções com traços reconhecíveis", () => {
     expect(BUILDINGS.length).toBe(44);
     expect(Object.keys(BUILDING_SPRITE_AUDIT).sort())
       .toEqual(BUILDINGS.map((b) => b.id).sort());
@@ -92,7 +86,7 @@ describe("auditoria de sprites item a item (folhas)", () => {
       const traits = BUILDING_SPRITE_AUDIT[b.id]!;
       expect(traits.length, b.id).toBeGreaterThanOrEqual(3);
     }
-    // itens-âncora da referência
+    // itens-âncora
     expect(BUILDING_SPRITE_AUDIT.casa).toContain("telha-terracota-individual");
     expect(BUILDING_SPRITE_AUDIT.templo).toContain("pinaculo-azul-ardosia");
     expect(BUILDING_SPRITE_AUDIT.moinho).toContain("roda-agua");
@@ -129,9 +123,11 @@ describe("auditoria de sprites item a item (folhas)", () => {
   it("desenhos-âncora existem no render (não é só tabela)", () => {
     for (const token of [
       "paintTerrain", "drawGate", "gateAt(Math.PI / 2, true)",
-      "paliçada", "pináculo", "caminho de terra vetorial",
-      "DENSIDADE DE CHÃO", "quintal da folha",
-      "Montanha vetorial", "correnteza simples da referência",
+      "muralha de pedra original em anel", "pináculo",
+      "caminho de terra original em camadas",
+      "DENSIDADE DE CHÃO", "quintal em quadradinhos",
+      "pirâmide em degraus quadrados", "Rio original em camadas",
+      "PORTÕES da cerca",
     ]) {
       expect(renderSrc, token).toContain(token);
     }

@@ -12,15 +12,17 @@
 // - cenas episódicas (ameaça, caravanas, frotas, desastre, festival):
 //   assadas em sprite a ~6 fps enquanto duram o evento.
 //
-// Identidade VETORIAL LIMPA (referências aprovadas por Richard):
-// tudo que o Pixi pinta por conta própria — partículas, clima,
-// luz/noite, marcadores, seleção, rótulos e floaters — usa a
-// paleta chapada saturada do mundo: contorno marrom uniforme,
-// verde vivo, terracota, dourado, rio turquesa e correnteza
-// branca simples. Só cor/traço: pools, culling, LOD e tetos de
-// textura/entidade são os mesmos; terreno e entidades assadas
-// vêm do mesmo desenho do Canvas (render.ts/parchment.ts), então
-// a paridade é automática e o bake ficou mais barato.
+// Estilo ORIGINAL restaurado (pacote maloria-original, render.ts):
+// tudo que o Pixi pinta por conta própria — correnteza, clima,
+// partículas, noite/tochas, seleção, marcadores, vinheta e moldura —
+// usa os MESMOS valores do original (noite azul rgba(14,22,54),
+// tocha radial quente sem blend aditivo, seleção #e8b84a, vinheta
+// centrada na capital, overlay de estação cheio). Nada de pixel
+// nearest como identidade: textura linear+mipmap, como o original
+// (suave). Terreno/entidades assadas vêm do mesmo desenho do
+// Canvas (render.ts/parchment.ts), então a paridade é automática;
+// melhorias posteriores ao original (rio que muda, governador,
+// pools, culling, LOD, tetos) ficam — só a cor volta ao original.
 //
 // EQUILÍBRIO fluidez x nitidez: backing 2,5 num celular 390x844 são
 // 975x2110 = 2,06 Mpx por quadro com várias passadas translúcidas —
@@ -52,9 +54,11 @@ import {
 import type { GameState } from "./engine";
 import {
   FISHING_SPOTS, lightCapForLod,
-  type ChunkSprite, type EntSprite, type Renderer,
+  type AdaptiveQuality, type ChunkSprite, type EntSprite, type Renderer,
+  type SceneSprite,
 } from "./render";
-import { supplySources } from "./engine";
+import { spriteResolutionForZoom } from "./parchment";
+import { ZONE_LABELS, supplySources, type ZoneKind } from "./engine";
 
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
@@ -70,12 +74,14 @@ export const PIXI_ENTITY_TEXTURE_MAX_PX = 896;
 export const PIXI_ENTITY_TEXTURE_BYTE_CAP = 48 * 1024 * 1024;
 export const PIXI_SCENE_TEXTURE_MAX_PX = 1280;
 export const PIXI_SCENE_TEXTURE_PIXEL_BUDGET = 1_250_000;
-// Véus sempre-ligados não podem lavar a cor chapada: a vinheta é
-// quase nada (alpha efetivo ~0.02 no canto; o Canvas nem tem) e o
-// véu da estação entra pela metade do valor do Canvas.
-export const PIXI_VIGNETTE_ALPHA = 0.25;
-export const PIXI_VIGNETTE_EDGE_ALPHA = 0.08;
-export const PIXI_SEASON_VEIL_ALPHA_K = 0.5;
+// Véus do original, sem desconto: overlay da estação cheio
+// (pal.overlay) e vinheta radial centrada na capital
+// (rgba(60,40,20,0 -> 0,24) de 620 a 1650 unidades). A vinheta só
+// desenha nos degraus >= 3 do governador (passada translúcida de
+// tela cheia é o custo que o degrau baixo corta — fluidez primeiro).
+export const PIXI_VIGNETTE_ALPHA = 1;
+export const PIXI_VIGNETTE_EDGE_ALPHA = 0.24;
+export const PIXI_SEASON_VEIL_ALPHA_K = 1;
 
 export type PixiQualityMode = "auto" | "baixa" | "media" | "alta";
 
@@ -224,24 +230,45 @@ const WATER_PASSES: [number, number, number, number, number][] = [
 ];
 const CLOUD_LOBES: [number, number][] = [[0, 1], [-0.45, 0.62], [0.48, 0.7]];
 const FOG_LOBES: [number, number][] = [[0, 1], [-52, 0.66], [54, 0.72]];
-// Paleta vetorial do Pixi (mesmos valores de parchment.ts)
-const INK = 0x4a2c14; // contorno marrom uniforme
-const PARCHMENT = 0xf7e8c3; // creme claro (rótulos/grade)
-const CREAM = 0xffffff; // branco chapado (espuma/correnteza)
-const GOLD_AGED = 0xf2b01e; // dourado vivo (seleção/marcadores)
-const MOSS = 0x2e8a34;
-const MOSS_LIGHT = 0x57c93a;
-const TERRACOTTA = 0xe05a26;
-const TERRACOTTA_RED = 0xd63a2a; // inválido/ameaça
-const TURQUOISE = 0x12b5c9;
-const TURQUOISE_DEEP = 0x0787b8;
-const BUTTERFLY_COLORS = [0xf27aa8, 0xf2b01e, 0x35a8e8, 0xffffff];
-// por kind: chuva turquesa, folha terracota, neve branca, pétala
-// rosa, calor/faísca dourados, poeira de areia
+// Paleta do ORIGINAL (render.ts do pacote) do que o Pixi pinta:
+const INK = 0x4a3826; // poste/corpo/marcador marrom do original
+const PARCHMENT = 0xfff4d2; // rgba(255,244,210) da grade
+const CREAM = 0xffffff; // correnteza/espuma brancas
+const GOLD_AGED = 0xe8b84a; // seleção/eixo da grade do original
+const MOSS = 0x4f7f3e; // floresta da paleta naturalista
+const MOSS_LIGHT = 0x8fbf5a; // válido do ghost (#8fbf5a)
+const TERRACOTTA = 0xe06a4a; // inválido do ghost (#e06a4a)
+const TERRACOTTA_RED = 0xe05a3c; // X do ghost rgba(224,90,60)
+const TURQUOISE = 0x5a9ab8; // azul de rio p/ cheia/poça (melhoria)
+const TURQUOISE_DEEP = 0x265466; // sombra do peixe rgba(38,84,102)
+const BUTTERFLY_COLORS = [0xe8a8bf, 0xf2c53a, 0xa8c8e8, 0xf6efdc];
+// por kind, cores do drawWeather original: chuva rgba(130,180,210),
+// folha rgba(207,110,48), neve branca, pétala rgba(240,184,204),
+// calor rgba(255,205,130), faísca rgba(255,196,84),
+// poeira rgba(214,192,150), burst #ffd97a
 const PARTICLE_COLORS = [
-  0x5fe3e0, TERRACOTTA, CREAM, 0xf27aa8,
-  0xffd23e, 0xf2b01e, 0xe3c184, GOLD_AGED,
+  0x82b4d2, 0xcf6e30, CREAM, 0xf0b8cc,
+  0xffcd82, 0xffc454, 0xd6c096, 0xffd97a,
 ];
+// Tabelas fixas fora do caminho quente (antes: um objeto novo por
+// quadro/item em drawWeather/drawVale/drawDynamic). Só estrutura:
+// mesmos valores, nenhuma decisão de estilo nova aqui.
+const FORAGE_COLORS: Record<string, number> = {
+  cogumelos: TERRACOTTA, frutas: 0xe02e3d, ervas: MOSS,
+  conchas: 0xe8d0a8, castanhas: 0x8a5c30,
+};
+const PREVIEW_COLORS: Record<string, number> = {
+  estrada: 0xd8bc8a, cerca: 0xa87e52, campo: MOSS_LIGHT, praca: 0xc9a86a,
+  desmatar: TERRACOTTA, reflorestar: MOSS,
+};
+// [alpha no LOD longe, alpha perto]
+const WEATHER_VEILS: Record<string, { color: number; far: number; near: number }> = {
+  chuva: { color: 0x5a6e7a, far: 0.18, near: 0.09 },
+  neve: { color: 0xeef2ee, far: 0.2, near: 0.09 },
+  nevasca: { color: 0xeef2ee, far: 0.3, near: 0.18 },
+  neblina: { color: 0xeef2ee, far: 0.13, near: 0.13 },
+  areia: { color: 0xdeb268, far: 0.12, near: 0.12 },
+};
 
 const cssColorCache = new Map<string, { color: number; alpha: number }>();
 function cssColor(css: string): { color: number; alpha: number } {
@@ -265,7 +292,7 @@ function parseCssColor(css: string): { color: number; alpha: number } {
 }
 
 function canvasTexture(canvas: HTMLCanvasElement): Texture {
-  // Ilustração pede linear (nearest pixelaria o traço de tinta), com
+  // Original é suave: linear (nearest seria outra identidade), com
   // mipmaps+anisotropia para minificar sem apagar detalhe nem
   // cintilar no arrasto — o padrão do Pixi é SEM mipmap. clamp-to-edge
   // (nunca repeat): nada de tiling/UV repetido reintroduzindo faixas
@@ -292,6 +319,20 @@ function radialTexture(inner: string, outer: string, size = 128): Texture {
     g.addColorStop(1, outer);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
+  }
+  return canvasTexture(c);
+}
+
+function vignetteTexture(): Texture {
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    const g = ctx.createRadialGradient(128, 128, 128 * (620 / 1650), 128, 128, 128);
+    g.addColorStop(0, "rgba(60,40,20,0)");
+    g.addColorStop(1, `rgba(60,40,20,${PIXI_VIGNETTE_EDGE_ALPHA})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 256);
   }
   return canvasTexture(c);
 }
@@ -325,15 +366,15 @@ class SpritePool {
       sprite = new Sprite(texture);
       this.sprites.push(sprite);
       this.parent.addChild(sprite);
-    } else {
+    } else if (sprite.texture !== texture) {
       sprite.texture = texture;
     }
     this.index += 1;
-    sprite.visible = true;
-    sprite.alpha = 1;
-    sprite.rotation = 0;
-    sprite.tint = 0xffffff;
-    sprite.blendMode = "normal";
+    if (!sprite.visible) sprite.visible = true;
+    if (sprite.alpha !== 1) sprite.alpha = 1;
+    if (sprite.rotation !== 0) sprite.rotation = 0;
+    if (sprite.tint !== 0xffffff) sprite.tint = 0xffffff;
+    if (sprite.blendMode !== "normal") sprite.blendMode = "normal";
     return sprite;
   }
   end() {
@@ -362,7 +403,8 @@ export class PixiRenderer {
   private gridCover: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private scratchSeen = new Set<string>();
   private borderCacheKey = "";
-  private lastLabel = "";
+  private lastLabelSprites = -1;
+  private lastLabelTextures = -1;
   private waterGfx = new Graphics();
   private scenesUnder = new Container();
   private entityLayer = new Container();
@@ -383,8 +425,19 @@ export class PixiRenderer {
   private overlayChunkMap = new Map<string, ChunkEntry>();
   private textureCache = new Map<string, { texture: Texture; used: number; bytes: number }>();
   private textureBytes = 0;
-  private sceneCache = new Map<string, { texture: Texture; bucket: number; region: string; ss: number }>();
+  private sceneCache = new Map<string, { texture: Texture; bucket: number; ss: number }>();
   private resolution = 1;
+  // Snapshot do quadro (performance neutra, sem efeito visual):
+  // qualidade/viewport/cenas lidos UMA vez por frame. Antes,
+  // adaptiveQuality() alocava um objeto novo por chamada — inclusive
+  // por entidade em textureFor (centenas/quadro) — e viewportWorld()
+  // alocava outro em cada uma das ~12 seções. Câmera/governador não
+  // mudam no meio do quadro (seções sequenciais, mesma thread), logo
+  // o snapshot é idêntico às leituras repetidas. Fora de frame()
+  // (null) os helpers leem direto do Renderer, como antes.
+  private frameQuality: AdaptiveQuality | null = null;
+  private frameView: { x: number; y: number; w: number; h: number } | null = null;
+  private frameScenes: SceneSprite[] | null = null;
   private lastViewW = 0;
   private lastViewH = 0;
   private sceneSprites = new Map<string, Sprite>();
@@ -434,11 +487,13 @@ export class PixiRenderer {
       this.nightGfx,
       this.borderGfx,
     );
-    // bordas do papel envelhecido, sem escurecer a cena
-    this.vignette = new Sprite(radialTexture(
-      "rgba(74,50,32,0)", `rgba(74,50,32,${PIXI_VIGNETTE_EDGE_ALPHA})`, 256,
-    ));
+    // vinheta do original: radial centrada na capital (620 -> 1650
+    // unidades, rgba(60,40,20,0 -> 0,24)), em coordenadas do mundo.
+    // A textura de 256px tem o miolo transparente até 620/1650 do
+    // raio; o sprite cobre 3300x3300 ao redor da capital.
+    this.vignette = new Sprite(vignetteTexture());
     this.vignette.alpha = PIXI_VIGNETTE_ALPHA;
+    this.vignette.anchor.set(0.5);
     app.stage.addChild(this.world, this.vignette);
     this.entityPool = new SpritePool(this.entityLayer);
     this.shadowPool = new SpritePool(this.entityLayer);
@@ -454,8 +509,11 @@ export class PixiRenderer {
     this.world.addChildAt(cloudLayer, this.world.getChildIndex(this.lifeGfx));
     this.cloudPool = new SpritePool(cloudLayer);
     this.shadowTexture = ellipseTexture();
+    // halo da tocha do original: rgba(255,214,130,0,52) no centro,
+    // rgba(255,170,80,0,2) a 45%, some na borda (sem blend aditivo;
+    // o alpha do sprite entra com o k da escuridão)
     this.glowTexture = radialTexture(
-      "rgba(255,196,110,0.8)", "rgba(217,122,54,0)",
+      "rgba(255,214,130,0.52)", "rgba(255,150,60,0)",
     );
     this.dotTexture = radialTexture(
       "rgba(255,255,255,1)", "rgba(255,255,255,0)", 64,
@@ -480,24 +538,24 @@ export class PixiRenderer {
     onContextLost?: () => void,
   ): Promise<PixiRenderer> {
     const app = new Application();
+    const initialResolution = pixiResolutionForDpr(
+      window.devicePixelRatio || 1, {
+        viewW: renderer.viewW, viewH: renderer.viewH,
+        backingCap: renderer.adaptiveQuality().backingCap,
+      },
+    );
     await app.init({
       width: Math.max(2, renderer.viewW),
       height: Math.max(2, renderer.viewH),
-      background: 0x2e8a34, // verde vivo fora do mundo (borda chapada)
+      background: 0x241a10, // fora do mundo, como no original
       preference: "webgl",
       powerPreference: "high-performance",
       // MSAA só compensa em resolução baixa: com backing em DPR a
       // borda já nasce no pixel físico e o antialias custaria banda
       // de GPU em todo quadro no zoom afastado
-      antialias: pixiResolutionForDpr(window.devicePixelRatio || 1, {
-        viewW: renderer.viewW, viewH: renderer.viewH,
-        backingCap: renderer.adaptiveQuality().backingCap,
-      }) < 1.5,
+      antialias: initialResolution < 1.5,
       autoDensity: true,
-      resolution: pixiResolutionForDpr(window.devicePixelRatio || 1, {
-        viewW: renderer.viewW, viewH: renderer.viewH,
-        backingCap: renderer.adaptiveQuality().backingCap,
-      }),
+      resolution: initialResolution,
     });
     const canvas = app.canvas;
     canvas.style.position = "absolute";
@@ -611,10 +669,24 @@ export class PixiRenderer {
   // Devolve null quando o orçamento de bake do quadro acabou: a
   // entidade aparece no próximo quadro em vez de travar este
   // (nascimento da cena espalhado por ~0,3-0,5s, sem freeze).
+  private quality(): AdaptiveQuality {
+    return this.frameQuality ?? this.renderer.adaptiveQuality();
+  }
+  private view(): { x: number; y: number; w: number; h: number } {
+    return this.frameView ?? this.renderer.viewportWorld();
+  }
+  private scenes(s: GameState): SceneSprite[] {
+    // drawScenes roda 2x/quadro (under/over): a lista é a mesma
+    if (!this.frameScenes) this.frameScenes = this.renderer.dynamicScenes(s);
+    return this.frameScenes;
+  }
+
   private textureFor(ent: EntSprite, priority = false): Texture | null {
-    const q = this.renderer.adaptiveQuality();
+    const q = this.quality();
     const desired = Math.max(
-      this.renderer.bakeScaleFor(ent.w, ent.h),
+      // mesmo valor de Renderer.bakeScaleFor (delega p/ este contrato
+      // em parchment.ts), sem alocar adaptiveQuality() por entidade
+      spriteResolutionForZoom(this.renderer.scale, ent.w, ent.h, q.bakeK),
       bakeScaleForZoom(this.renderer.scale, this.resolution, ent.w, ent.h)
         * q.bakeK,
     );
@@ -633,9 +705,11 @@ export class PixiRenderer {
     const key = `${ent.key}@${ss}`;
     const cached = this.textureCache.get(key);
     if (cached) {
-      cached.used = this.frameCount;
-      this.textureCache.delete(key);
-      this.textureCache.set(key, cached);
+      if (cached.used !== this.frameCount) {
+        cached.used = this.frameCount;
+        this.textureCache.delete(key);
+        this.textureCache.set(key, cached);
+      }
       return cached.texture;
     }
     if (!priority && this.bakeSpentMs > q.bakeBudgetMs) return null;
@@ -695,7 +769,7 @@ export class PixiRenderer {
     }
     // teto de chunks/texturas residentes: explorar o mundo inteiro não
     // pode acumular sprite+textura para sempre (era vazamento lento)
-    const residentCap = this.renderer.adaptiveQuality().cacheCap + 8;
+    const residentCap = this.quality().cacheCap + 8;
     if (map.size > residentCap) {
       for (const [id, entry] of map) {
         if (map.size <= residentCap - 8) break;
@@ -716,6 +790,9 @@ export class PixiRenderer {
     this.bakeSpentMs = 0;
     this.chunkUploads = 0;
     const quality = r.adaptiveQuality();
+    this.frameQuality = quality;
+    this.frameView = r.viewportWorld();
+    this.frameScenes = null;
     // efeitos (água/vida/clima) em quadro alternado nos degraus
     // baixos: a fase é função do tempo, então nada salta — só a
     // geometria desses Graphics reconstrói a 30Hz em vez de 60Hz
@@ -748,9 +825,13 @@ export class PixiRenderer {
     );
     this.world.scale.set(r.scale);
     this.vignette.visible = quality.level >= 3;
-    this.vignette.position.set(0, 0);
-    this.vignette.width = viewW;
-    this.vignette.height = viewH;
+    // mundo -> tela: mesmo transform do world, raio 1650 do original
+    this.vignette.position.set(
+      this.world.position.x + CAPITAL.x * r.scale,
+      this.world.position.y + (CAPITAL.y + 20) * r.scale,
+    );
+    this.vignette.width = 3300 * r.scale;
+    this.vignette.height = 3300 * r.scale;
     const pal = r.paletteFor(s);
     const section = (name: string, fn: () => void) => {
       const t0 = performance.now();
@@ -783,7 +864,7 @@ export class PixiRenderer {
       if (this.backdropSprite) {
         // backdrop (raster 1px/10un, listrado na água) só aparece
         // onde ainda falta chunk; coberto, nem desenha por baixo
-        const view = r.viewportWorld();
+        const view = this.view();
         this.backdropSprite.visible = !viewportCoveredByChunks(
           { x: view.x - WORLD_OX, y: view.y - WORLD_OY, w: view.w, h: view.h },
           chunks,
@@ -826,13 +907,10 @@ export class PixiRenderer {
       this.borderGfx
         .rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
         .fill({ color: veil.color, alpha: veil.alpha * PIXI_SEASON_VEIL_ALPHA_K });
-      // moldura de mapa antigo: filete duplo de tinta + fio dourado
+      // moldura de pergaminho do original: filete único
       this.borderGfx
         .rect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3)
-        .stroke({ width: 3, color: INK, alpha: 0.8 });
-      this.borderGfx
-        .rect(-WORLD_OX + 7, -WORLD_OY + 7, WORLD_W - 14, WORLD_H - 14)
-        .stroke({ width: 1.2, color: GOLD_AGED, alpha: 0.5 });
+        .stroke({ width: 3, color: 0x5a4026, alpha: 0.65 });
     }
 
     this.spritesDrawn =
@@ -851,14 +929,18 @@ export class PixiRenderer {
         + this.particlePool.total + this.glowPool.total
         + this.cloudPool.total,
     });
-    const label =
-      `PixiJS 8 (WebGL, sprites em lote) · ${this.spritesDrawn} sprites · `
-      + `${this.textureCache.size} texturas assadas`;
-    if (label !== this.lastLabel) {
-      this.lastLabel = label;
-      r.rendererLabel = label;
+    if (this.spritesDrawn !== this.lastLabelSprites
+      || this.textureCache.size !== this.lastLabelTextures) {
+      this.lastLabelSprites = this.spritesDrawn;
+      this.lastLabelTextures = this.textureCache.size;
+      r.rendererLabel =
+        `PixiJS 8 (WebGL, sprites em lote) · ${this.spritesDrawn} sprites · `
+        + `${this.textureCache.size} texturas assadas`;
     }
     this.app.render();
+    this.frameQuality = null;
+    this.frameView = null;
+    this.frameScenes = null;
     r.noteFrameWork(performance.now() - workT0);
   }
 
@@ -901,7 +983,7 @@ export class PixiRenderer {
       return;
     }
     g.visible = true;
-    const view = r.viewportWorld();
+    const view = this.view();
     const vx0 = view.x - WORLD_OX, vy0 = view.y - WORLD_OY;
     const vx1 = vx0 + view.w, vy1 = vy0 + view.h;
     const scaleBucket = Math.round(r.scale * 20);
@@ -921,8 +1003,8 @@ export class PixiRenderer {
     g.clear();
     // um traço em lote por classe: miúdas, mestras (200), eixos
     for (const [cls, color, alpha, width] of [
-      [0, PARCHMENT, 0.16, 1],
-      [1, 0xe6cf9a, 0.4, 1.7],
+      [0, PARCHMENT, 0.17, 1],
+      [1, 0xfff0c8, 0.42, 1.7],
       [2, GOLD_AGED, 0.75, 1.7],
     ] as [number, number, number, number][]) {
       for (let i = 0; i < xs.count; i++) {
@@ -949,7 +1031,7 @@ export class PixiRenderer {
         g.rect(mx.first + i * MAJOR - dotR / 2, my.first + j * MAJOR - dotR / 2, dotR, dotR);
       }
     }
-    g.fill({ color: 0xe6cf9a, alpha: 0.55 });
+    g.fill({ color: 0xfff0c8, alpha: 0.55 });
   }
 
   private drawEntities(s: GameState, pal: ReturnType<Renderer["paletteFor"]>, selected: string | null) {
@@ -1002,18 +1084,17 @@ export class PixiRenderer {
 
   private drawScenes(s: GameState, which: "under" | "over") {
     const r = this.renderer;
-    const allScenes = r.dynamicScenes(s);
+    const allScenes = this.scenes(s);
     const layer = which === "under" ? this.scenesUnder : this.scenesOver;
-    const view = r.viewportWorld();
+    const view = this.view();
     const region = {
       x: view.x - WORLD_OX - 24,
       y: view.y - WORLD_OY - 24,
       w: view.w + 48,
       h: view.h + 48,
     };
-    const quality = r.adaptiveQuality();
+    const quality = this.quality();
     const bucket = Math.floor(r.timeNow() * quality.sceneFps);
-    const regionKey = `${Math.round(region.x / 40)},${Math.round(region.y / 40)},${Math.round(region.w)}`;
     const seen = this.scratchSeen;
     seen.clear();
     for (const scene of allScenes) {
@@ -1036,7 +1117,7 @@ export class PixiRenderer {
         const canvas = r.bakeRegion(region, ss, scene.draw);
         const texture = canvasTexture(canvas);
         if (cached) cached.texture.destroy(true);
-        this.sceneCache.set(scene.key, { texture, bucket, region: regionKey, ss });
+        this.sceneCache.set(scene.key, { texture, bucket, ss });
         sprite.texture = texture;
       }
       sprite.visible = true;
@@ -1053,7 +1134,7 @@ export class PixiRenderer {
     const r = this.renderer;
     const g = this.waterGfx;
     g.clear();
-    const view = r.viewportWorld();
+    const view = this.view();
     const vx0 = view.x - WORLD_OX - 80, vx1 = view.x - WORLD_OX + view.w + 80;
     const vy0 = view.y - WORLD_OY - 80, vy1 = view.y - WORLD_OY + view.h + 80;
     const time = r.timeNow();
@@ -1087,6 +1168,9 @@ export class PixiRenderer {
       }
     }
     const bridges = rv.flood > 0.04 ? r.bridgeCrossings(s) : [];
+    const waterPasses = Math.min(
+      WATER_PASSES.length, this.quality().waterPasses,
+    );
     const nearBridge = (x: number, y: number) =>
       bridges.some((b) => Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 30);
     for (const river of RIVERS) {
@@ -1119,8 +1203,7 @@ export class PixiRenderer {
           cap: "round", join: "round",
         });
       }
-      const passes = Math.min(WATER_PASSES.length,
-        r.adaptiveQuality().waterPasses);
+      const passes = waterPasses;
       for (let pass = 0; pass < passes; pass++) {
         const [offset, , alpha, width, dash] = WATER_PASSES[pass]!;
         // Traços rio ABAIXO: intervalos [fase, fase+traço] módulo
@@ -1159,8 +1242,8 @@ export class PixiRenderer {
           dist = d - seg;
         }
         g.stroke({
-          width: width * (0.85 + rv.foam * 0.45), color: CREAM, // correnteza branca simples
-          alpha: alpha * (rv.frozen ? 0.35 : 0.65 + rv.foam * 0.6),
+          width: width * (0.85 + rv.foam * 0.45), color: CREAM, // branca, como no original
+          alpha: alpha * (rv.frozen ? 0.35 : 0.85 + rv.foam * 0.6),
           cap: "round",
         });
       }
@@ -1171,7 +1254,7 @@ export class PixiRenderer {
     const r = this.renderer;
     const g = this.waterGfx;
     const time = r.timeNow();
-    const view = r.viewportWorld();
+    const view = this.view();
     const inView = (x: number, y: number, pad = 90) =>
       x + WORLD_OX > view.x - pad && x + WORLD_OX < view.x + view.w + pad
       && y + WORLD_OY > view.y - pad && y + WORLD_OY < view.y + view.h + pad;
@@ -1193,14 +1276,10 @@ export class PixiRenderer {
       if (!inView(f.x, f.y, 70)) continue;
       const pulse = 0.5 + Math.sin(time * 3.2 + f.x) * 0.5;
       g.ellipse(f.x, f.y + 6, 15 + pulse * 3.4, 6.4 + pulse * 1.4)
-        .stroke({ width: 2.2, color: GOLD_AGED, alpha: 0.34 + pulse * 0.4 });
+        .stroke({ width: 2.2, color: 0xffd97a, alpha: 0.34 + pulse * 0.4 });
       const bob = Math.sin(time * 2.6 + f.x * 0.11 + f.y * 0.07) * 1.7;
-      const colors: Record<string, number> = {
-        cogumelos: TERRACOTTA, frutas: 0xe02e3d, ervas: MOSS,
-        conchas: 0xe8d0a8, castanhas: 0x8a5c30,
-      };
       g.circle(f.x, f.y - 4 + bob, 7)
-        .fill({ color: colors[f.kind] ?? GOLD_AGED, alpha: 0.95 });
+        .fill({ color: FORAGE_COLORS[f.kind] ?? GOLD_AGED, alpha: 0.95 });
       g.circle(f.x - 2.4, f.y - 6.4 + bob, 2)
         .fill({ color: CREAM, alpha: 0.9 });
     }
@@ -1211,7 +1290,7 @@ export class PixiRenderer {
     const t = r.timeNow();
     const g = this.lifeGfx;
     g.clear();
-    const view = r.viewportWorld();
+    const view = this.view();
     const viewRect = {
       x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
@@ -1231,8 +1310,8 @@ export class PixiRenderer {
         cloud.position.set(cx + fx * rx, cy + (fx === 0 ? 0 : fx < 0 ? 12 : 9));
         cloud.width = rx * k * 2;
         cloud.height = rx * 0.68 * k;
-        cloud.tint = 0x2e5a2e; // sombra de nuvem verde-escura chapada
-        cloud.alpha = 0.14;
+        cloud.tint = 0x2e3a28; // rgba(46,58,40) do original
+        cloud.alpha = 0.12; // textura radial já cai p/ 0 nas bordas
       }
     }
     this.cloudPool.end();
@@ -1248,6 +1327,7 @@ export class PixiRenderer {
           .fill({ color: cols[i % 4]!, alpha: 0.9 });
         g.ellipse(bx + 3 * flap, by, 3.4 * flap, 2.4)
           .fill({ color: cols[i % 4]!, alpha: 0.9 });
+        g.ellipse(bx, by, 1, 2.6).fill({ color: INK, alpha: 0.9 });
       }
     }
     // bandos de pássaros (com sombra no chão)
@@ -1264,11 +1344,11 @@ export class PixiRenderer {
         const flap = Math.sin(t * 9 + i * 1.4) * 3.6;
         g.moveTo(bx + 20, by + 44 + flap * 0.4);
         g.quadraticCurveTo(bx + 26, by + 40, bx + 32, by + 44 + flap * 0.4);
-        g.stroke({ width: 1.8, color: INK, alpha: 0.28 });
+        g.stroke({ width: 1.8, color: 0x3c3228, alpha: 0.28 });
         g.moveTo(bx - 6.4, by + flap);
         g.quadraticCurveTo(bx - 2, by - 2.4, bx, by);
         g.quadraticCurveTo(bx + 2, by - 2.4, bx + 6.4, by + flap);
-        g.stroke({ width: 2.1, color: INK, alpha: 0.85, cap: "round" });
+        g.stroke({ width: 2.1, color: 0x2c2622, alpha: 0.85, cap: "round" });
       }
     }
     // vaga-lumes ao cair da noite (somem no LOD longe)
@@ -1279,7 +1359,7 @@ export class PixiRenderer {
         if (!pointInView(x, y, viewRect, 20)) continue;
         const pulse = Math.max(0, Math.sin(t * 2.2 + i * 2.9));
         if (pulse < 0.25) continue;
-        g.circle(x, y, 1.9).fill({ color: 0xe8c476, alpha: pulse * 0.9 });
+        g.circle(x, y, 1.9).fill({ color: 0xf0e68c, alpha: pulse * 0.9 });
       }
     }
   }
@@ -1313,11 +1393,7 @@ export class PixiRenderer {
     // igual ao Canvas), vértices com ponto de snap se a grade ligada.
     const pv = r.preview;
     if (pv && pv.points.length > 1) {
-      const colors: Record<string, number> = {
-        estrada: 0xd8bc8a, cerca: 0xa87e52, campo: MOSS_LIGHT, praca: 0xc9a86a,
-        desmatar: TERRACOTTA, reflorestar: MOSS,
-      };
-      const color = colors[pv.kind] ?? GOLD_AGED;
+      const color = PREVIEW_COLORS[pv.kind] ?? GOLD_AGED;
       const pts = pv.points;
       const isRect = pv.kind === "campo" || pv.kind === "praca"
         || pv.kind === "desmatar" || pv.kind === "reflorestar"
@@ -1326,9 +1402,24 @@ export class PixiRenderer {
         const a = pts[0]!, b = pts[pts.length - 1]!;
         const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
         const w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
+        // prévia retangular do original: preenchimento e borda têm
+        // cores próprias por tipo (zona usa a cor do ZONE_LABELS)
+        const zoneKind = pv.kind.startsWith("zona-")
+          ? pv.kind.slice(5) as ZoneKind : null;
+        const zoneColor = zoneKind
+          ? cssColor(ZONE_LABELS[zoneKind].color).color : null;
+        const fill = zoneColor !== null
+          ? { color: zoneColor, alpha: 0x55 / 255 }
+          : pv.kind === "campo" ? { color: 0x7a5a36, alpha: 0.35 }
+          : pv.kind === "desmatar" ? { color: 0xe07a2c, alpha: 0.3 }
+          : pv.kind === "reflorestar" ? { color: 0x6eaa50, alpha: 0.35 }
+          : { color, alpha: 0.3 };
+        const stroke = zoneColor ?? (pv.kind === "desmatar" ? 0xe07a2c
+          : pv.kind === "reflorestar" ? MOSS_LIGHT
+          : pv.kind === "campo" ? GOLD_AGED : color);
         g.roundRect(x, y, w, h, 9)
-          .fill({ color, alpha: 0.3 })
-          .stroke({ width: 3, color, alpha: 0.95 });
+          .fill(fill)
+          .stroke({ width: 3, color: stroke, alpha: 1 });
       } else {
         // segmentos: cerca sobre água = inválida (vermelho), resto na cor
         for (let i = 0; i + 1 < pts.length; i++) {
@@ -1356,7 +1447,7 @@ export class PixiRenderer {
     const ghost = r.ghost;
     if (ghost) {
       for (const src of supplySources(s)) {
-        this.dashedEllipse(g, src.x, src.y, src.r, src.r, 0xe0c184, 2.2, t * 2);
+        this.dashedEllipse(g, src.x, src.y, src.r, src.r, 0xf5d68c, 2.2, t * 2, 0.55);
       }
       const depotR = ghost.type === "patio" ? 310 : ghost.type === "armazem" ? 280 : 0;
       if (depotR > 0) {
@@ -1364,7 +1455,7 @@ export class PixiRenderer {
           .fill({ color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.13 });
         this.dashedEllipse(
           g, ghost.x, ghost.y, depotR, depotR,
-          ghost.valid ? MOSS_LIGHT : TERRACOTTA, 2.4, t * 2,
+          ghost.valid ? MOSS_LIGHT : TERRACOTTA, 2.4, t * 2, 0.8,
         );
       }
       const ent: EntSprite = {
@@ -1390,8 +1481,8 @@ export class PixiRenderer {
         g.stroke({ width: 4 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: TERRACOTTA_RED, alpha: 0.95, cap: "round" });
       }
       g.roundRect(ghost.x - 32, ghost.y - 26, 64, 55, 8)
-        .fill({ color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.16 })
-        .stroke({ width: 3 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.95 });
+        .fill({ color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: ghost.valid ? 0.16 : 0.2 })
+        .stroke({ width: 3 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 1 });
       // mira no cruzamento de snap (válido verde / inválido vermelho)
       if (r.buildGrid) {
         const snapped = snapToBuildGrid(ghost.x, ghost.y, CAPITAL.x, CAPITAL.y);
@@ -1401,10 +1492,8 @@ export class PixiRenderer {
         g.circle(snapped.x, snapped.y, 3.4).fill({ color: CREAM, alpha: 0.95 });
       }
     }
-    // seleção: elipse tracejada de dourado envelhecido sobre contorno
-    // marrom (legível em qualquer bioma chapado)
+    // seleção do original: tracejado #e8b84a único, sem contorno
     const selectionEllipse = (x: number, y: number, rx: number, ry: number, width: number) => {
-      this.dashedEllipse(g, x, y, rx, ry, INK, width + 1.6, t * 5, 0.55);
       this.dashedEllipse(g, x, y, rx, ry, GOLD_AGED, width, t * 5);
     };
     if (selected?.startsWith("npc:")) {
@@ -1419,8 +1508,7 @@ export class PixiRenderer {
           info.x - 5, info.y - 30 + bob,
           info.x + 5, info.y - 30 + bob,
           info.x, info.y - 21 + bob,
-        ]).fill({ color: GOLD_AGED, alpha: 1 })
-          .stroke({ width: 1.4, color: INK, alpha: 0.8 });
+        ]).fill({ color: GOLD_AGED, alpha: 1 });
       }
     } else if (selected?.startsWith("node:")) {
       const node = resourceNodes().find((n) => n.id === selected.slice(5));
@@ -1461,6 +1549,7 @@ export class PixiRenderer {
       return;
     }
     const k = r.labelScale();
+    const tres = textResolutionForZoom(r.scale, this.resolution);
     const labels = r.labelsSnapshot(s);
     labels.forEach((label, i) => {
       let item = this.labelPool[i];
@@ -1480,7 +1569,6 @@ export class PixiRenderer {
       if (item.text.text !== label.text) item.text.text = label.text;
       // estilo de Text só quando muda: atribuir fontSize/fill/stroke a
       // cada quadro invalida a textura do rótulo e reassava o texto
-      const tres = textResolutionForZoom(r.scale, this.resolution);
       const styleKey = `${label.font}|${Math.round(fontSize * 4)}|${label.weight}`
         + `|${label.color}|${label.bg ? 1 : 0}|${Math.round(k * 20)}|${tres}`;
       if (item.styleKey !== styleKey) {
@@ -1493,7 +1581,7 @@ export class PixiRenderer {
         if (label.bg) {
           item.text.style.stroke = { color: 0x000000, width: 0 };
         } else {
-          item.text.style.stroke = { color: PARCHMENT, width: 4 * k, alpha: 0.9 }; // halo de papel
+          item.text.style.stroke = { color: 0xf3e6c4, width: 4 * k, alpha: 0.85 }; // halo do original
         }
       }
       item.text.position.set(label.x, label.y);
@@ -1536,7 +1624,8 @@ export class PixiRenderer {
       return;
     }
     const k = r.labelScale();
-    const view = r.viewportWorld();
+    const tres = textResolutionForZoom(r.scale, this.resolution);
+    const view = this.view();
     const viewRect = {
       x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
@@ -1562,7 +1651,6 @@ export class PixiRenderer {
       }
       slot += 1;
       if (item.text.text !== f.text) item.text.text = f.text;
-      const tres = textResolutionForZoom(r.scale, this.resolution);
       const styleKey = `${Math.round(k * 20)}|${f.color}|${tres}`;
       if (item.styleKey !== styleKey) {
         item.styleKey = styleKey;
@@ -1581,10 +1669,11 @@ export class PixiRenderer {
 
   private drawWeather(s: GameState) {
     const r = this.renderer;
+    const weather = r.weatherVisual();
     const t = r.timeNow();
     const g = this.weatherGfx;
     g.clear();
-    const view = r.viewportWorld();
+    const view = this.view();
     const viewRect = {
       x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
@@ -1597,8 +1686,8 @@ export class PixiRenderer {
           .fill({ color: TURQUOISE, alpha: 0.45 });
         g.ellipse(spot.x - spot.rx * 0.28, spot.y - spot.ry * 0.3,
           spot.rx * 0.42, spot.ry * 0.4)
-          .fill({ color: CREAM, alpha: 0.5 });
-        if (r.weatherVisual() === "chuva") {
+          .fill({ color: 0xbee1f0, alpha: 0.5 });
+        if (weather === "chuva") {
           const rr = ((t * 9 + spot.seed * 7) % 1) * spot.rx * 0.8 + 2;
           g.ellipse(spot.x, spot.y, rr, rr * 0.38)
             .stroke({ width: 1.3, color: CREAM, alpha: 0.6 });
@@ -1617,7 +1706,7 @@ export class PixiRenderer {
             g.lineTo(x, y);
           }
         }
-        g.stroke({ width: 1.7, color: INK, alpha: 0.72, cap: "round" }); // rachadura a tinta
+        g.stroke({ width: 1.7, color: 0x5a4026, alpha: 0.72, cap: "round" });
       }
     }
     // véu do clima sobre a viewport (no LOD longe conta a chuva/neve
@@ -1625,19 +1714,12 @@ export class PixiRenderer {
     const lod = r.lodNow();
     // véus de clima translúcidos: chuva turquesa, neve/neblina
     // brancas — leves o bastante p/ não lavar a cor chapada
-    const veils: Record<string, { color: number; alpha: number }> = {
-      chuva: { color: 0x5a7a7c, alpha: lod === 0 ? 0.18 : 0.09 },
-      neve: { color: 0xf0e6cc, alpha: lod === 0 ? 0.2 : 0.09 },
-      nevasca: { color: 0xf3ead2, alpha: lod === 0 ? 0.3 : 0.18 },
-      neblina: { color: 0xe8e0c8, alpha: 0.13 },
-      areia: { color: 0xd9a86a, alpha: 0.12 },
-    };
-    const veil = veils[r.weatherVisual()];
+    const veil = WEATHER_VEILS[weather];
     if (veil) {
       g.rect(viewRect.x0, viewRect.y0, view.w, view.h)
-        .fill({ color: veil.color, alpha: veil.alpha });
+        .fill({ color: veil.color, alpha: lod === 0 ? veil.far : veil.near });
     }
-    if (r.weatherVisual() === "nevasca") {
+    if (weather === "nevasca") {
       const n = lod === 0 ? 26 : 16;
       for (let i = 0; i < n; i++) {
         const x = viewRect.x0
@@ -1648,7 +1730,7 @@ export class PixiRenderer {
       }
       g.stroke({ width: 2, color: CREAM, alpha: 0.55, cap: "round" }); // risco de tinta clara
     }
-    if (r.weatherVisual() === "neblina") {
+    if (weather === "neblina") {
       for (let i = 0; i < 10; i++) {
         const fx = viewRect.x0
           + ((i * 211 + t * (9 + (i % 3) * 3)) % Math.max(80, view.w + 240)) - 120;
@@ -1656,7 +1738,7 @@ export class PixiRenderer {
           + Math.sin(t * 0.22 + i * 1.9) * 12;
         for (const [ox, k] of FOG_LOBES) {
           g.ellipse(fx + ox * 1.08, fy, 82 * k, 18 * k)
-            .fill({ color: 0xf3ead2, alpha: 0.14 });
+            .fill({ color: 0xeef2ee, alpha: 0.16 });
         }
       }
     }
@@ -1667,12 +1749,12 @@ export class PixiRenderer {
         if (!pointInView(fx, fy, viewRect, 140)) continue;
         for (const [ox, k] of FOG_LOBES) {
           g.ellipse(fx + ox, fy, 74 * k, 17 * k)
-            .fill({ color: 0xf3ead2, alpha: 0.15 });
+            .fill({ color: 0xeef2ee, alpha: 0.16 });
         }
       }
     }
     if (s.weather === "tempestade-areia") {
-      g.rect(880, 430, WORLD_W, 450).fill({ color: 0xd9a86a, alpha: 0.2 });
+      g.rect(880, 430, WORLD_W, 450).fill({ color: 0xdeb268, alpha: 0.2 });
       for (let i = 0; i < 34; i++) {
         const x = 920 + ((i * 137 + t * 330) % 520);
         const y = 470 + ((i * 89) % 380) + Math.sin(t * 3 + i) * 7;
@@ -1680,7 +1762,7 @@ export class PixiRenderer {
         g.moveTo(x, y);
         g.lineTo(x + 34 + (i % 4) * 9, y - 3);
       }
-      g.stroke({ width: 2.2, color: 0xe0c184, alpha: 0.65, cap: "round" });
+      g.stroke({ width: 2.2, color: 0xecc882, alpha: 0.65, cap: "round" });
     }
     if (s.weather === "vento") {
       for (let i = 0; i < 16; i++) {
@@ -1690,7 +1772,7 @@ export class PixiRenderer {
         g.moveTo(x, y);
         g.quadraticCurveTo(x + 26, y - 6, x + 52, y);
       }
-      g.stroke({ width: 2, color: CREAM, alpha: 0.4, cap: "round" });
+      g.stroke({ width: 2, color: 0xf6f2e2, alpha: 0.4, cap: "round" });
     }
   }
 
@@ -1705,14 +1787,13 @@ export class PixiRenderer {
     // textura só já é um lote único — ParticleContainer não ganharia
     // nada com <=440 partículas e exigiria objetos Particle por quadro.
     const lod = r.lodNow();
-    const view = r.viewportWorld();
+    const view = this.view();
     const viewRect = {
       x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
     };
     let drawn = 0;
-    const drawnCap = Math.round(300
-      * r.adaptiveQuality().particleMul);
+    const drawnCap = Math.round(300 * this.quality().particleMul);
     for (let i = 0; lod > 0 && i < pool.count; i++) {
       if (drawn >= drawnCap) break;
       if (lod === 1 && i % 2 === 1) continue;
@@ -1726,11 +1807,16 @@ export class PixiRenderer {
       sprite.anchor.set(0.5);
       sprite.position.set(px, py);
       sprite.tint = kind === 7 && pool.color[i] ? pool.color[i]! : (colors[kind] ?? 0xffffff);
-      if (kind === 0) { // chuva: risco fino de tinta turquesa
-        sprite.width = 2;
+      if (kind === 0) { // chuva: risco rgba(130,180,210,0.65) do original
+        sprite.width = 1.7;
         sprite.height = 15;
         sprite.rotation = 0.28;
-        sprite.alpha = 0.55;
+        sprite.alpha = 0.65;
+      } else if (kind === 5) { // faísca: risco curto dourado
+        sprite.width = 1.6;
+        sprite.height = Math.max(4, size * 2.2);
+        sprite.rotation = 0.6;
+        sprite.alpha = 0.95 * fade;
       } else if (kind === 4) { // calor
         sprite.width = size * 4.8;
         sprite.height = size * 2;
@@ -1772,18 +1858,18 @@ export class PixiRenderer {
       Math.exp(-((h - 6.6) ** 2) / 1.15),
       Math.exp(-((h - 18.6) ** 2) / 1.15),
     );
-    const viewNow = r.viewportWorld();
+    const viewNow = this.view();
     const vx = viewNow.x - WORLD_OX, vy = viewNow.y - WORLD_OY;
     if (warm > 0.03) {
       g.rect(vx, vy, viewNow.w, viewNow.h)
-        .fill({ color: 0xd98a4a, alpha: warm * 0.15 }); // entardecer
+        .fill({ color: 0xee8a3e, alpha: warm * 0.17 }); // rgba(238,138,62)
     }
     if (darkness > 0.02) {
       g.rect(vx, vy, viewNow.w, viewNow.h)
-        .fill({ color: 0x33283e, alpha: darkness * 0.4 });
+        .fill({ color: 0x0e1636, alpha: darkness * 0.46 }); // rgba(14,22,54)
     }
     if (darkness > 0.45) {
-      const view = r.viewportWorld();
+      const view = this.view();
       const vx0 = view.x - WORLD_OX, vy0 = view.y - WORLD_OY;
       const alpha = (darkness - 0.45) * 1.5;
       for (let i = 0; i < 90; i++) {
@@ -1792,7 +1878,7 @@ export class PixiRenderer {
         const tw = 0.55 + 0.45 * Math.sin(t * 2.4 + i * 1.7);
         const sz = (i % 5 === 0 ? 3 : 2) / Math.max(0.5, r.scale);
         g.rect(vx0 + hx * view.w, vy0 + hy * view.h * 0.72, sz, sz)
-          .fill({ color: CREAM, alpha: alpha * tw });
+          .fill({ color: 0xfff8dc, alpha: alpha * tw }); // rgba(255,248,220)
       }
     }
     this.glowPool.begin();
@@ -1806,19 +1892,18 @@ export class PixiRenderer {
         glow.position.set(pt.x, pt.y);
         glow.width = pt.r * flick * 2;
         glow.height = pt.r * flick * 2;
-        glow.alpha = 0.7 * k;
-        glow.blendMode = "add";
+        glow.alpha = k; // o 0,52 do centro já mora na textura
         g.moveTo(pt.x, pt.y + 12);
         g.lineTo(pt.x, pt.y + 1);
         g.stroke({ width: 2.4, color: INK, alpha: 1 });
         const fw = 5.4 * flick;
         g.rect(pt.x - fw / 2, pt.y - 8 * flick, fw, 8.6 * flick)
-          .fill({ color: 0xf07f26, alpha: 1 }); // chama chapada
+          .fill({ color: 0xff9a3c, alpha: 1 }); // chama do original
         g.rect(pt.x - fw / 4, pt.y - 5.4 * flick, fw / 2, 5 * flick)
-          .fill({ color: 0xffe3a3, alpha: 1 });
+          .fill({ color: 0xffe9a8, alpha: 1 });
       });
       // janelas acesas (teto por LOD; fonte/portão não têm janela)
-      const view = r.viewportWorld();
+      const view = this.view();
       let windows = 0;
       const windowCap = lightCapForLod(r.lodNow());
       for (const b of s.buildings) {
@@ -1831,9 +1916,9 @@ export class PixiRenderer {
         if (b.y + WORLD_OY < view.y - 70 || b.y + WORLD_OY > view.y + view.h + 70) continue;
         windows += 1;
         g.rect(b.x - 18, b.y + 1, 6.5, 6.5)
-          .fill({ color: 0xf0c46a, alpha: 0.92 * k });
+          .fill({ color: 0xffd678, alpha: 0.92 * k }); // rgba(255,214,120)
         g.rect(b.x + 12, b.y + 1, 6.5, 6.5)
-          .fill({ color: 0xf0c46a, alpha: 0.92 * k });
+          .fill({ color: 0xffd678, alpha: 0.92 * k }); // rgba(255,214,120)
       }
     }
     this.glowPool.end();

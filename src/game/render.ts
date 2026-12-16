@@ -2,17 +2,24 @@
 // Cisterna, campos que crescem estágio a estágio e NPCs que executam
 // as ordens do jogador (plantar, colher, construir, patrulhar...).
 //
-// Direção de arte: VETORIAL LIMPA (referências aprovadas por
-// Richard: mockup de mapa + folha de sprites) — forma simples e
-// definida desenhada em código, cor chapada saturada com uma
-// sombra, contorno marrom uniforme. Grama verde viva, rio
-// turquesa com correnteza branca fluindo rio abaixo, telha
-// terracota, ardósia azul, parede creme, montanha azul-cinza com
-// neve, copa redonda. Paleta/helpers em parchment.ts; interface e
-// botões ficam fora daqui. Sombras giram com o sol ao longo do
-// dia e tochas acendem à noite. Governador adaptativo, cache,
-// LOD, escala e animações contínuas intactos — a identidade nova
-// pinta menos por sprite/chunk que a aquarela anterior.
+// Direção de arte: ESTILO VISUAL ORIGINAL do Maloria (volta ao
+// original de maloria-original/.../client/src/game/render.ts) —
+// mundo de blocos estilo Minecraft visto de cima: terreno em
+// células quadradas com tom próprio, NPCs, árvores, bichos e obras
+// de modelos quadrados (cabeça, tronco e copa em cubos, telhado em
+// degraus), paleta naturalista (verde de campo, terra e areia
+// quentes, água azul), sombras que giram com o sol ao longo do dia
+// e tochas acesas à noite. Nada de vetorial redondo, pergaminho,
+// pixel novo ou imagem gerada: tudo que nasceu depois (44 obras,
+// Casa Central por era, profissões/idades/patentes, animais e
+// filhotes, 15 minérios, cavernas/ruínas, pontes, cercas/muros com
+// portões, carroças/caravanas/barco, campos por fase, clima/noite/
+// tochas, rio que muda) é desenhado nessa mesma gramática de bloco.
+// Melhorias mantidas: Pixi por bake deste mesmo desenho, governador
+// adaptativo, cache com teto, culling/LOD, cercado manda no rebanho,
+// grade alinhada, WORLD_SCALE, zoom tablet/PC e animações contínuas
+// sem salto (a matemática de fase vem de parchment.ts; a paleta e
+// as formas NÃO — moram aqui, nas tabelas ORIGINAIS abaixo).
 
 import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, resourceNodes, RESOURCE_NODE_LABELS, caves, oreDef, type OreId, type ResourceNode } from "./data";
 import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, riverState as engineRiverState, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
@@ -27,19 +34,19 @@ simTierFor, snapToBuildGrid, SIM_STEP, utilityScore, unpackRgbCss,
 visualHerdCount, type LodTier, type ParticleKind, type QualityMode,
 type StreamerStats, type ViewRect, type ZoomLimits,
 } from "./engine-core";
+// De parchment.ts só a matemática que não é estilo: fase contínua
+// de animação/correnteza/clima, hash determinístico e resolução de
+// bake (performance/nitidez). Paleta, formas e helpers de desenho
+// são os originais, definidos neste arquivo.
 import {
-  PARCHMENT, SEASON_WATERCOLOR, TERRAIN_PAINT, VECTOR, WATER_PAINT,
-  blobPath, capsule, chunkBakeScale, creamWall, currentMark, flatColor,
-  flatShade, flatTint, hexRgb,
-  currentMarkCount, cycleEnvelope, inkOutline, inkRock, paperBubble,
-  paperHash, poseBucketPhase, roofSlope, roofStyleOf,
-  roundCanopy, smoothStep01, spriteResolutionForZoom, washBlob,
-  washEllipse, watercolorWash, weatherPhase,
+  chunkBakeScale, currentMark, currentMarkCount, cycleEnvelope,
+  hexRgb, paperHash, poseBucketPhase, smoothStep01,
+  spriteResolutionForZoom, weatherPhase,
 } from "./parchment";
 export {
   BAKE_SCALE, BUILDING_SPRITE_AUDIT, NPC_SPRITE_AUDIT,
   ANIMAL_SPRITE_AUDIT, ORE_SPRITE_AUDIT, NATURE_SPRITE_AUDIT,
-  TERRAIN_PAINT, WATER_PAINT, chunkBakeScale, spriteResolutionForZoom,
+  chunkBakeScale, spriteResolutionForZoom,
 } from "./parchment";
 export type { QualityMode };
 
@@ -90,8 +97,8 @@ interface Agent {
   ageKind: "crianca" | "adulto" | "velho";
 }
 
-const INK = PARCHMENT.inkSoft;
-const INK_SOFT = PARCHMENT.inkFaint;
+const INK = "rgba(74,52,32,0.55)";
+const INK_SOFT = "rgba(74,52,32,0.28)";
 // Um sol só para o mapa inteiro (o Sol Moribundo, a nordeste): toda sombra
 // cai para sudoeste, na mesma direção e com o mesmo achatamento — árvore,
 // casa, pessoa e ponte concordam sobre onde está a luz.
@@ -100,19 +107,19 @@ const INK_SOFT = PARCHMENT.inkFaint;
 // lua deixa uma sombra fraca. Quem atualiza é o quadro (dayProgress).
 
 const ROLE_COLORS: Record<Role, string[]> = {
-  agricultor: ["#3fae2e", "#57c93a", "#2e8a34", "#e8b93e"],
-  lenhador: ["#d63a2a", "#c22e22", "#e04a30"],
-  mineiro: ["#5d7a94", "#4d6a84", "#6d8aa4"],
-  construtor: ["#e07a2e", "#d66a22", "#eda83e"],
-  ferreiro: ["#6d4a30", "#7d5638", "#5d3e28"],
-  escriba: ["#2e6da8", "#357ab8", "#265e94"],
-  sacerdote: ["#fff3d6", "#f7e3b0", "#f2d492"],
-  comerciante: ["#a83a72", "#e08a2e", "#1fa8a0", "#7d4ab8"],
-  soldado: ["#c22e2e", "#b02828", "#7d9ab8"],
-  morador: ["#c98a4a", "#8a6ad8", "#2ea87a", "#e8a04a", "#4a8ad8"],
-  crianca: ["#f2b01e", "#35a8e8", "#f27aa8", "#57c93a"],
-  vaqueiro: ["#c47a3a", "#a86630", "#d68a44", "#96603a"],
-  pescador: ["#1f8aa8", "#2a9ab8", "#177a94", "#35a8c2"],
+  agricultor: ["#7a9a3f", "#8aa64a", "#6b8c35", "#9a8c3f"],
+  lenhador: ["#8a5a34", "#7d4f2c", "#96683c"],
+  mineiro: ["#6a6a78", "#5d5d6e", "#75758a"],
+  construtor: ["#c06a3a", "#a85b3a", "#b87448"],
+  ferreiro: ["#4a3a34", "#5d4038", "#3e3430"],
+  escriba: ["#4a5d9a", "#5468a8", "#3f5078"],
+  sacerdote: ["#f0e4c4", "#e8dcc0", "#e2d2ac"],
+  comerciante: ["#9d4a72", "#b06a3a", "#3f8a8a", "#7a4a9d"],
+  soldado: ["#a83232", "#982c2c", "#8a3434"],
+  morador: ["#b08a5a", "#8a7aa8", "#5f9680", "#c08a6a", "#7a94b8"],
+  crianca: ["#e0b84a", "#6ab0d8", "#e08aa0", "#8ac86a"],
+  vaqueiro: ["#a86a3a", "#8a5a34", "#b87a48", "#7d4f2c"],
+  pescador: ["#3f7a8a", "#4a8a9a", "#35707e", "#5d94a4"],
 };
 const SKINS = ["#f0c9a0", "#e8b88a", "#c98a5a", "#9a6540", "#7a4a2c"];
 const HAIRS = ["#3a2a1c", "#5d4028", "#8a6a3a", "#c9a86a", "#2c2c2c", "#9a9a9a"];
@@ -136,6 +143,356 @@ function mixColor(c1: string, c2: string, t: number): string {
     : [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
   const [r1, g1, b1] = p(c1); const [r2, g2, b2] = p(c2);
   return `rgb(${Math.round(lerp(r1 ?? 0, r2 ?? 0, t))},${Math.round(lerp(g1 ?? 0, g2 ?? 0, t))},${Math.round(lerp(b1 ?? 0, b2 ?? 0, t))})`;
+}
+
+
+// ------------------------------------ paleta e formas ORIGINAIS
+// Valores copiados do render/data originais (biomas, rio, parede,
+// pedra, madeira, telha). Quem desenha usa estas tabelas — nunca a
+// paleta vetorial/pergaminho de parchment.ts, mesmo que data.ts
+// ainda espelhe cores daquela fase (telhado/cultura/bioma têm
+// tabela local aqui e vencem no desenho do mapa).
+export const ORIGINAL_PALETTE = {
+  paper: "#f2ead8",
+  paperLight: "#fff6dc",
+  paperDark: "#e8dcc0",
+  ink: "#4a3826",
+  inkSoft: "rgba(74,52,32,0.55)",
+  inkFaint: "rgba(74,52,32,0.28)",
+  inkLine: "rgba(74,52,32,0.55)",
+  wallCream: "#f2e4c0",
+  wallShade: "#e6d2a8",
+  stone: "#9a8f7c",
+  stoneLight: "#b8a888",
+  stoneDark: "#7d7260",
+  timber: "#7d5a36",
+  timberDark: "#54391f",
+  terracotta: "#a85b3a",
+  terracottaDark: "#8a4a3a",
+  terracottaLight: "#c06a3a",
+  straw: "#e0c06a",
+  slate: "#4a5d8a",
+  slateDark: "#3f5078",
+  copperRoof: "#3d7a8a",
+  moss: "#6fa843",
+  mossDark: "#4f7f3e",
+  mossLight: "#9cc45e",
+  turquoise: "#4da3b8",
+  turquoiseLight: "#79c2cf",
+  turquoiseDeep: "#2f7f9c",
+  foam: "rgba(255,255,255,0.55)",
+  road: "#dec493",
+  roadEdge: "#a8885a",
+  soil: "#8a5f36",
+  gold: "#e8b84a",
+} as const;
+const ORIG = ORIGINAL_PALETTE;
+// Contorno/linha do original: tinta marrom translúcida fina, nunca
+// o contorno uniforme grosso da fase vetorial.
+export const ORIGINAL_LINE = {
+  outline: "rgba(43,30,18,0.4)",
+  outlineWidth: 1,
+  outlineMin: 0.8,
+  outlineMax: 1.2,
+  grass: "#9cc45e",
+  grassDark: "#6fa843",
+  pine: "#26543a",
+  mountain: "#a89c88",
+  mountainShade: "#9a8f7c",
+  snow: "#f2f0e4",
+} as const;
+// Biomas na cor original de data.ts (o terreno nasce daqui).
+export const TERRAIN_PAINT: Record<string, string> = {
+  oceano: "#2e7086", praia: "#eed9a4", rio: "#4a96ad", lago: "#5aa4b4",
+  delta: "#8fca62", pradaria: "#9cc45e", floresta: "#5d9440",
+  "floresta-antiga": "#43763a", taiga: "#4a7a5e", selva: "#3f8a44",
+  savana: "#d8c078", deserto: "#eccf92", pantano: "#7d9a6a",
+  colinas: "#84b84e", montanha: "#a89c88", "picos-gelados": "#eef0e6",
+  tundra: "#b4bda0",
+};
+// Água original: rasa turquesa, meio, canal profundo, areia da margem.
+export const WATER_PAINT = {
+  deep: "#1e5c7a", mid: "#549eb2", shallow: "#74b8bc",
+  foam: "rgba(255,255,255,0.55)", sand: "#eed9a4", wetSand: "#d8c49c",
+  ink: "rgba(74,52,32,0.28)",
+} as const;
+// Telhado original de cada obra (36 do catálogo original; as 8
+// novas na mesma família de cor: galpão terracota de celeiro,
+// joalheria roxa de tecelagem, estábulo madeira de lenhadora,
+// fundição ferro escuro, treinamento quartel, fonte água de poço,
+// escola azul de biblioteca, portão pedra de torre).
+const ORIGINAL_ROOF: Record<string, string> = {
+  casa: "#a85b3a", poco: "#4a7a8a", "barril-chuva": "#7a9ab8",
+  "cisterna-chuva": "#3d7a8a", patio: "#96754a", lenhadora: "#6e4f30",
+  pedreira: "#8a8274", serraria: "#96754a", taverna: "#8a4a3a",
+  celeiro: "#8a6a35", armazem: "#7a6248", mercado: "#b7791f",
+  quartel: "#6e4a3a", templo: "#c9a227", oficina: "#5d5d66",
+  canais: "#2e6f7e", aqueduto: "#3d7a8a", muralha: "#7a7268",
+  estufa: "#7fae9c", hospital: "#d8cfc0", moinho: "#96754a",
+  biblioteca: "#4a5d8a", porto: "#3a6a7a", curral: "#8a6a45",
+  queijaria: "#d8b84a", torre: "#6e6258", forja: "#5a4632",
+  ferraria: "#4a4a52", padaria: "#c98a4a", cervejaria: "#a8742c",
+  tecelagem: "#7a4a72", farol: "#b83a32", espantalho: "#e0c06a",
+  composteira: "#7a9a4a", colmeia: "#e8b84a", "caixa-entregas": "#b06a3a",
+  "fazenda-galpao": "#8a4a3a", joalheria: "#7a4a72", estabulo: "#6e4f30",
+  fundicao: "#4a4a52", "centro-treinamento": "#6e4a3a",
+  "praca-fonte": "#4a7a8a", escola: "#4a5d8a", "portao-muralha": "#6e6258",
+};
+export const originalRoofOf = (type: string, fallback = "#a85b3a"): string =>
+  ORIGINAL_ROOF[type] ?? fallback;
+// Cultura jovem/madura nas cores originais de data.ts.
+export const ORIGINAL_CROP: Record<string, { young: string; ripe: string }> = {
+  trigo: { young: "#7fae4c", ripe: "#d9a441" },
+  cevada: { young: "#8fbf5a", ripe: "#c9b458" },
+  milho: { young: "#5d9c46", ripe: "#e0b73c" },
+  legumes: { young: "#4e8f3e", ripe: "#7a9a3a" },
+  vinhedo: { young: "#5c7a3d", ripe: "#7d4a63" },
+  ervas: { young: "#6fae7a", ripe: "#a8c686" },
+  pastagem: { young: "#86b45e", ripe: "#b5b06a" },
+  arroz: { young: "#7ec86a", ripe: "#e8d98a" },
+  batata: { young: "#6a9a4e", ripe: "#a8885a" },
+  mandioca: { young: "#5d8f52", ripe: "#8a7a4a" },
+  sorgo: { young: "#8aa854", ripe: "#c97a3a" },
+  algodao: { young: "#6f9a52", ripe: "#f2ead8" },
+  cana: { young: "#6fae4e", ripe: "#b8c86a" },
+  cafe: { young: "#3f7a42", ripe: "#a83a32" },
+  olival: { young: "#7a9a72", ripe: "#5d6e3a" },
+  girassol: { young: "#6a9a46", ripe: "#e8b84a" },
+  tamaras: { young: "#5d9a5e", ripe: "#d98a3a" },
+};
+
+// Cor como ela é (sem saturar): o original mistura com branco para
+// o topo do bloco e com marrom escuro para o lado na sombra.
+export const flatColor = (color: string): string => color;
+export const flatShade = (color: string, k = 0.24): string =>
+  color.startsWith("#") || color.startsWith("rgb")
+    ? mixColor(color, "#1e1408", clamp(k, 0, 0.7)) : color;
+export const flatTint = (color: string, k = 0.28): string =>
+  color.startsWith("#") || color.startsWith("rgb")
+    ? mixColor(color, "#ffffff", clamp(k, 0, 0.7)) : color;
+
+type Ctx2 = CanvasRenderingContext2D;
+// Bloco solto (mesma gramática do Renderer.box): topo claro, frente,
+// lado direito na sombra, contorno fino marrom.
+export function boxRect(ctx: Ctx2, x: number, y: number, w: number, h: number,
+  color: string, depth = 3) {
+  if (w <= 0 || h <= 0) return;
+  ctx.fillStyle = mixColor(color, "#ffffff", 0.22);
+  ctx.fillRect(x, y - depth, w, depth);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = mixColor(color, "#1e1408", 0.26);
+  const side = Math.max(2, w * 0.2);
+  ctx.fillRect(x + w - side, y, side, h);
+  ctx.strokeStyle = "rgba(43,30,18,0.4)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y - depth + 0.5, w - 1, h + depth - 1);
+}
+// Polígono de retas (sem curva de blob): forma de bloco/poligonal.
+export function blobPath(ctx: Ctx2, pts: [number, number][]) {
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
+}
+// Forma cheia original: frente + lado direito na sombra recortado
+// na silhueta + contorno fino. Serve tronco/vestido/manto/capa e
+// qualquer item novo sem virar gota redonda vetorial.
+export function washBlob(ctx: Ctx2, pts: [number, number][], color: string,
+  _seed = 0, ink = 1.5) {
+  if (pts.length < 2) return;
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const y0 = Math.min(...ys), y1 = Math.max(...ys);
+  ctx.fillStyle = color;
+  blobPath(ctx, pts);
+  ctx.fill();
+  ctx.save();
+  blobPath(ctx, pts);
+  ctx.clip();
+  ctx.fillStyle = "rgba(30,20,8,0.20)"; // lado na sombra do bloco
+  ctx.fillRect(x1 - Math.max(2, (x1 - x0) * 0.22), y0, (x1 - x0) * 0.22, y1 - y0);
+  ctx.fillStyle = "rgba(255,246,220,0.16)"; // luz do topo
+  ctx.fillRect(x0, y0, x1 - x0, Math.max(1.4, (y1 - y0) * 0.14));
+  ctx.restore();
+  if (ink > 0) {
+    blobPath(ctx, pts);
+    ctx.strokeStyle = "rgba(43,30,18,0.4)";
+    ctx.lineWidth = 1;
+    ctx.lineJoin = "miter";
+    ctx.stroke();
+  }
+}
+// Elipse do original (olho, focinho, carga, mancha): cheia, sombra
+// à direita, contorno fino — sem saturar a cor.
+export function washEllipse(ctx: Ctx2, x: number, y: number, rx: number,
+  ry: number, color: string, rot = 0, _seed = 0, ink = 1.4) {
+  const path = () => {
+    ctx.beginPath();
+    ctx.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), rot, 0, Math.PI * 2);
+  };
+  ctx.fillStyle = color;
+  path();
+  ctx.fill();
+  if (rx >= 3.5) {
+    ctx.save();
+    path();
+    ctx.clip();
+    ctx.fillStyle = "rgba(30,20,8,0.16)";
+    ctx.fillRect(x + rx * 0.45, y - ry, rx * 0.6, ry * 2);
+    ctx.restore();
+  }
+  if (ink > 0) {
+    path();
+    ctx.strokeStyle = "rgba(43,30,18,0.4)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+}
+// Membro/cabo como traço de ponta quadrada (perna/braço de bloco),
+// sem halo de contorno grosso.
+export function capsule(ctx: Ctx2, x1: number, y1: number, x2: number,
+  y2: number, width: number, color: string, ink = true) {
+  ctx.lineCap = "square";
+  if (ink) {
+    ctx.strokeStyle = "rgba(43,30,18,0.32)";
+    ctx.lineWidth = width + 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+// Contorno fino original.
+export function inkOutline(ctx: Ctx2, width = 1.2, _alpha = 0.45) {
+  ctx.strokeStyle = "rgba(43,30,18,0.45)";
+  ctx.lineWidth = Math.max(0.8, Math.min(1.2, width));
+  ctx.lineJoin = "miter";
+  ctx.lineCap = "square";
+  ctx.stroke();
+}
+// Parede de bloco: reboco quadrado, lado na sombra, enxaimel de
+// madeira (ou fiadas de pedra) e contorno fino — sem canto redondo.
+export function creamWall(ctx: Ctx2, x: number, y: number, w: number,
+  h: number, fill: string = ORIG.wallCream, timber = true) {
+  const wall = fill === "#fff3d6" ? ORIG.wallCream : fill;
+  boxRect(ctx, x, y, w, h, wall, 3);
+  if (timber) {
+    ctx.strokeStyle = "rgba(110,74,44,0.55)";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x + 3, y + 3); ctx.lineTo(x + 3, y + h - 3);
+    ctx.moveTo(x + w - 3, y + 3); ctx.lineTo(x + w - 3, y + h - 3);
+    ctx.moveTo(x + 3, y + h * 0.52); ctx.lineTo(x + w - 3, y + h * 0.52);
+    const posts = Math.max(1, Math.round(w / 34));
+    for (let i = 1; i < posts; i++) {
+      const px = x + (w / posts) * i;
+      ctx.moveTo(px, y + 3); ctx.lineTo(px, y + h - 3);
+    }
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = "rgba(110,90,64,0.45)";
+    ctx.lineWidth = 1.2;
+    const rows = Math.max(2, Math.min(4, Math.round(h / 11)));
+    ctx.beginPath();
+    for (let i = 1; i < rows; i++) {
+      const yy = y + (h / rows) * i;
+      ctx.moveTo(x + 2, yy); ctx.lineTo(x + w - 2, yy);
+      for (let fx = (i % 2) * 10 + 12; fx < w - 5; fx += 20) {
+        ctx.moveTo(x + fx, yy - h / rows + 1);
+        ctx.lineTo(x + fx, yy - 1);
+      }
+    }
+    ctx.stroke();
+  }
+}
+// Telhado em três degraus de bloco (casa/obra do original), com
+// telhas quadradinhas no degrau de baixo. Palha ganha fios retos;
+// pedra/ardósia/cobre mudam só o tom das juntas quadradas.
+export function roofSlope(ctx: Ctx2, cx: number, ridgeY: number,
+  eaveY: number, ridgeHalf: number, eaveHalf: number, color: string,
+  style: string) {
+  const rise = Math.max(6, eaveY - ridgeY);
+  const stepH = rise / 3;
+  const halfAt = (f: number) => eaveHalf + (ridgeHalf - eaveHalf) * f;
+  boxRect(ctx, cx - eaveHalf, eaveY - stepH, eaveHalf * 2, stepH + 2,
+    mixColor(color, "#4a2c18", 0.2), 4);
+  const midHalf = halfAt(0.42);
+  boxRect(ctx, cx - midHalf, eaveY - stepH * 2, midHalf * 2, stepH + 2,
+    color, 4);
+  const topHalf = Math.max(ridgeHalf, halfAt(0.78));
+  boxRect(ctx, cx - topHalf, ridgeY + stepH * 0.18, topHalf * 2,
+    stepH + 2, mixColor(color, "#ffffff", 0.1), 4);
+  if (style === "palha") {
+    ctx.fillStyle = "rgba(122,90,40,0.4)";
+    for (let fx = -eaveHalf + 4; fx < eaveHalf - 3; fx += 7) {
+      ctx.fillRect(cx + fx, eaveY - stepH + 2, 2.2, stepH - 2);
+    }
+  } else {
+    ctx.fillStyle = "rgba(80,44,24,0.32)";
+    const tiles = Math.max(3, Math.min(9, Math.round(eaveHalf / 9)));
+    for (let i = 0; i < tiles; i++) {
+      ctx.fillRect(cx - eaveHalf + 4 + i * ((eaveHalf * 2 - 8) / tiles),
+        eaveY - stepH + 3, 5.4, 4);
+    }
+  }
+}
+// Rocha em degraus de bloco (cinza-marrom do original), cascalho
+// quadradinho determinístico — sem face vetorial nem musgo chapado.
+export function inkRock(ctx: Ctx2, x: number, y: number, w: number,
+  h: number, base: string = ORIG.stone, seed = 0) {
+  const rock = ["#9a8f7c", "#8a8274", "#7d7260", "#b8a888"].includes(base)
+    ? "#a89c88" : base;
+  const layers = 3;
+  for (let i = 0; i < layers; i++) {
+    const f = i / layers;
+    const lw = w * (1 - f * 0.52);
+    const ly = y - (h / layers) * (i + 1);
+    boxRect(ctx, x - lw / 2, ly, lw, h / layers + 1.5,
+      i % 2 ? mixColor(rock, "#5d5244", 0.18) : rock, 3.4);
+  }
+  ctx.fillStyle = "rgba(90,80,64,0.35)";
+  for (let k = 0; k < 4; k++) {
+    const gx = x - w / 2 + paperHash(seed, k * 3.1, 41) * Math.max(4, w - 9);
+    const gy = y - paperHash(k, seed, 43) * Math.max(3, h - 7) - 4;
+    ctx.fillRect(gx, gy, 4.6, 3.4);
+  }
+}
+// Copa em cubos empilhados (árvore/arbusto/pomar do original):
+// cubo escuro embaixo, médio, cubo de luz no topo.
+export function roundCanopy(ctx: Ctx2, x: number, y: number, r: number,
+  base: string, light: string, dark: string, _seed = 0) {
+  boxRect(ctx, x - r * 1.02, y - r * 0.14, r * 2.04, r * 1.06, dark, 5);
+  boxRect(ctx, x - r * 0.86, y - r * 0.6, r * 1.72, r * 0.92, base, 5);
+  boxRect(ctx, x - r * 0.56, y - r * 1.02, r * 1.12, r * 0.66, light, 5);
+}
+// Mancha de solo translúcida (original), sem saturar.
+export function watercolorWash(ctx: Ctx2, x: number, y: number, rx: number,
+  ry: number, color: string, _seed = 0, alpha = 0.5) {
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+// Balão de humor quadrado do original, com rabicho triangular.
+export function paperBubble(ctx: Ctx2, x: number, y: number, w: number,
+  h: number, tailX: number, tailY: number, _seed = 0) {
+  ctx.fillStyle = "rgba(255,250,238,0.94)";
+  ctx.fillRect(x - w / 2, y - h / 2, w, h);
+  blobPath(ctx, [[x - w * 0.24, y + h / 2], [tailX, tailY],
+    [x + w * 0.08, y + h / 2]]);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(120,90,58,0.55)";
+  ctx.lineWidth = 1.1;
+  ctx.strokeRect(x - w / 2, y - h / 2, w, h);
 }
 
 // ------------------------------------------- fase 2: leitura defensiva
@@ -655,18 +1012,18 @@ export interface AnimalPalette {
   accent: string; // crista, coleira, chifre, bico
   muzzle: string; // focinho/bico
 }
-// 4 pelagens por espécie, cores chapadas da folha de sprites
+// 4 pelagens por espécie, cores naturais originais
 // (vaca malhada de focinho rosa, ovelha branca de cara escura,
 // porco rosa, galinha de crista vermelha).
 const ANIMAL_PALETTES: Record<AnimalKind, AnimalPalette[]> = {
   vacas: [
-    { body: "#ffffff", belly: "#f2ead8", patch: "#8a5a34", dark: "#6e4630", accent: "#f2d492", muzzle: "#f2a8b8" },
+    { body: "#f2ead8", belly: "#f2ead8", patch: "#8a5a34", dark: "#6e4630", accent: "#f2d492", muzzle: "#e8b8c0" },
     { body: "#a87a52", belly: "#c49a6e", patch: "#f2ead8", dark: "#7d4f2c", accent: "#e8dcc0", muzzle: "#d89aa4" },
     { body: "#f6f1e4", belly: "#e8e0cc", patch: "#3a3430", dark: "#2c2622", accent: "#d8cfc0", muzzle: "#e0a8b4" },
     { body: "#d8b384", belly: "#ecd2a8", patch: "#96683c", dark: "#7a5230", accent: "#f0e4c4", muzzle: "#e8b8a8" },
   ],
   ovelhas: [
-    { body: "#ffffff", belly: "#f6efdc", patch: "#e8dcc0", dark: "#4a3826", accent: "#8a7358", muzzle: "#5d4630" },
+    { body: "#f2ead8", belly: "#f6efdc", patch: "#e8dcc0", dark: "#4a3826", accent: "#8a7358", muzzle: "#5d4630" },
     { body: "#efe0c4", belly: "#e4d2ac", patch: "#d8c096", dark: "#4a3826", accent: "#7a6248", muzzle: "#5d4630" },
     { body: "#d8d2c4", belly: "#c8c0ac", patch: "#b4aa94", dark: "#3e3430", accent: "#6a5a4a", muzzle: "#4c4038" },
     { body: "#c9a87e", belly: "#b8946a", patch: "#a87e52", dark: "#4c3420", accent: "#8a6a44", muzzle: "#5d4028" },
@@ -678,14 +1035,14 @@ const ANIMAL_PALETTES: Record<AnimalKind, AnimalPalette[]> = {
     { body: "#c98a5a", belly: "#e8c49a", patch: "#7d4f2c", dark: "#5d3a20", accent: "#e8dcc0", muzzle: "#a8764e" },
   ],
   porcos: [
-    { body: "#f7b8c4", belly: "#fcd2da", patch: "#ee8aa0", dark: "#d65a72", accent: "#e86a84", muzzle: "#f78aa0" },
+    { body: "#e8a8b0", belly: "#f2d2d8", patch: "#e88a98", dark: "#c96a7a", accent: "#e88a98", muzzle: "#e88a98" },
     { body: "#e8a0a8", belly: "#f2c4c8", patch: "#8a6a5a", dark: "#b06070", accent: "#c96a7a", muzzle: "#e88a98" },
     { body: "#d88a7a", belly: "#eab09a", patch: "#7a4a34", dark: "#a85b4a", accent: "#c96a5a", muzzle: "#e89a8a" },
     { body: "#5d4a42", belly: "#8a7264", patch: "#eeb4bc", dark: "#3e302a", accent: "#c96a7a", muzzle: "#d89aa4" },
   ],
   galinhas: [
-    { body: "#ffffff", belly: "#f6efdc", patch: "#e8dcc0", dark: "#c9ae7a", accent: "#e02e2e", muzzle: "#f2a81e" },
-    { body: "#d67a3a", belly: "#f0b884", patch: "#a85a26", dark: "#7d421c", accent: "#d62e2e", muzzle: "#f2a81e" },
+    { body: "#f2ead8", belly: "#f6efdc", patch: "#e8dcc0", dark: "#c9ae7a", accent: "#b83a32", muzzle: "#e0a83a" },
+    { body: "#d67a3a", belly: "#f0b884", patch: "#a85a26", dark: "#7d421c", accent: "#b83a32", muzzle: "#e0a83a" },
     { body: "#4a4038", belly: "#6a5c4e", patch: "#2c2622", dark: "#241e1a", accent: "#c03a30", muzzle: "#d89a34" },
     { body: "#e8dcc0", belly: "#f6efdc", patch: "#8a6540", dark: "#6e4e2e", accent: "#b83a32", muzzle: "#e0a83a" },
   ],
@@ -1068,9 +1425,19 @@ buildDecor(WORLD.seedNum);
 
 interface House { x: number; y: number; w: number; v: number; roof: string }
 
-// Paleta de estações vetorial (fonte: parchment.ts): verde vivo
-// chapado, terra/areia quentes, copa por estação.
-const SEASON_PALETTES = SEASON_WATERCOLOR;
+// Paleta naturalista original: verde de campo e mata de verdade,
+// terra e areia quentes, água azul — o mundo é vivo por estação.
+const SEASON_PALETTES = [
+  // vale aconchegante: verde vivo, terra quente, cor de desenho animado
+  { base: "#9cc45e", meadow: "#84b84e", meadow2: "#6fa843", dry: "#d8c078", forest: "#4f7f3e", desert: "#eccf92",
+    tree: "#35702c", tree2: "#4c9436", pine: "#26543a", soil: "#8a5f36", plaza: "#c2a878", overlay: "rgba(150,220,120,0.05)" },
+  { base: "#a8c25e", meadow: "#8fb84e", meadow2: "#7aa843", dry: "#e6c87e", forest: "#56823e", desert: "#f2d89c",
+    tree: "#3c7a2c", tree2: "#589c36", pine: "#2c5c3a", soil: "#94683a", plaza: "#c6ac7e", overlay: "rgba(255,190,70,0.08)" },
+  { base: "#c2a55e", meadow: "#b08f4a", meadow2: "#9c7c3e", dry: "#e8c87e", forest: "#7f7038", desert: "#f0d296",
+    tree: "#c05e1e", tree2: "#d47e26", pine: "#44663e", soil: "#86603c", plaza: "#c0a276", overlay: "rgba(220,130,50,0.07)" },
+  { base: "#b4bda0", meadow: "#9cab84", meadow2: "#879873", dry: "#dcc8a2", forest: "#6b7f60", desert: "#e8d6ae",
+    tree: "#637d5a", tree2: "#7c9470", pine: "#35584c", soil: "#7d6c50", plaza: "#b2a488", overlay: "rgba(170,200,230,0.12)" },
+];
 type Palette = (typeof SEASON_PALETTES)[number];
 
 export interface Camera { zoom: number; panX: number; panY: number }
@@ -1855,40 +2222,45 @@ export class Renderer {
     ctx.closePath();
   }
   private shadow(x: number, y: number, rx: number, ry: number, alpha = 0.22) {
-    // sombra vetorial: UMA elipse chapada translúcida, direção e
-    // comprimento conforme o sol (longa de manhã/tarde, curta ao
-    // meio-dia, fraca sob a lua). Antes: 2-3 manchas empilhadas.
+    // sombra projetada conforme a hora: direção e comprimento mudam com
+    // o sol (longa de manhã/tarde, curta ao meio-dia, fraca sob a lua);
+    // duas manchas marrons empilhadas, como no original
     const ctx = this.ctx;
     const a = alpha * this.shadowK;
     if (a < 0.012) return;
     const len = 0.55 + Math.abs(this.sunDx) * 0.85;
     const ox = this.sunDx * rx * len, oy = this.sunDy * ry * 1.15;
     const rot = Math.atan2(oy, ox || 0.001) * 0.32;
-    ctx.fillStyle = `rgba(46,74,32,${(a * 0.85).toFixed(3)})`;
-    this.ell(x + ox * 0.72, y + oy * 0.72, rx, ry, rot);
+    ctx.fillStyle = `rgba(52,40,30,${(a * 0.45).toFixed(3)})`;
+    this.ell(x + ox, y + oy, rx * (1.05 + Math.abs(this.sunDx) * 0.4), ry * 1.2, rot);
+    ctx.fill();
+    ctx.fillStyle = `rgba(46,34,24,${a.toFixed(3)})`;
+    this.ell(x + ox * 0.68, y + oy * 0.68, rx, ry, rot);
     ctx.fill();
   }
-  // Sombra da criatura: a mesma elipse chapada única (no bake do
-  // Pixi shadowK=0 e a sombra vira sprite próprio — aqui é Canvas).
+  // Sombra da criatura: a mesma sombra do sol (no bake do Pixi
+  // shadowK=0 e a sombra vira sprite próprio — aqui é Canvas).
   private creatureShadow(x: number, y: number, rx: number, ry: number, alpha = 0.3) {
     this.shadow(x, y, rx, ry, alpha);
   }
-  // Fumaça vetorial: baforadas brancas redondas que nascem e
-  // morrem com envelope senoidal (ciclo contínuo, sem teleporte),
-  // subindo e derivando com o vento. Usada em casa/Casa Central;
-  // os detalhes de construção têm a sua, no mesmo espírito.
+  // Bloco estilo Minecraft: face da frente, topo mais claro e lado na
+  // sombra — é o tijolo visual de NPC, árvore, bicho e obra quadrados.
+  private box(x: number, y: number, w: number, h: number, color: string, depth = 3) {
+    boxRect(this.ctx, x, y, w, h, color, depth);
+  }
+  // Fumaça em quadradinhos que nascem e morrem com envelope
+  // senoidal (ciclo contínuo, sem teleporte), subindo e derivando.
   private inkSmoke(x: number, y: number, seed: number, puffs = 3, scale = 1) {
     const ctx = this.ctx;
     for (let i = 0; i < puffs; i++) {
       const ph = (this.time * 0.13 + seed + i / puffs) % 1;
       const env = cycleEnvelope(ph);
       if (env < 0.03) continue;
-      const r = (3.2 + ph * 7.5) * scale;
-      const px = x + Math.sin(ph * 5.2 + seed * 9) * 3.4 * scale + ph * 13 * scale;
-      const py = y - ph * 30 * scale;
-      ctx.fillStyle = `rgba(255,252,246,${(0.62 * env).toFixed(3)})`;
-      this.circ(px, py, r);
-      ctx.fill();
+      const sz = (4 + ph * 8) * scale;
+      const px = x + ph * 15 * scale - sz / 2;
+      const py = y - ph * 28 * scale - sz / 2;
+      ctx.fillStyle = `rgba(246,242,234,${(0.5 * env).toFixed(3)})`;
+      ctx.fillRect(px, py, sz, sz);
     }
   }
   hour(): number { return this.dayProgress * 24; }
@@ -2009,31 +2381,30 @@ export class Renderer {
     const rv = river ?? riverVisualOf({});
     const wk = rv.widthK;
     if (rv.flood > 0.04) {
-      // margem de cheia: uma faixa rasa chapada sobre a grama
-      this.taperedStroke(path, (38 + rv.flood * 20) * k,
-        `rgba(63,216,221,${(0.22 + rv.flood * 0.2).toFixed(3)})`,
+      // margem de cheia: água rasa translúcida sobre a grama
+      this.taperedStroke(path, (42 + rv.flood * 20) * k,
+        `rgba(121,194,207,${(0.2 + rv.flood * 0.2).toFixed(3)})`,
         0, bounds, "margem", mouth);
     }
-    // Rio vetorial da referência: margem de areia clara, água
-    // turquesa chapada, canal fundo mais escuro e fio de margem.
-    // Antes eram 11 passadas translúcidas (mata ciliar dupla,
-    // areia úmida, raso/meio/fundo/brilho, 2 contornos e argolas
-    // assadas); agora 5 — e a correnteza animada branca por cima
-    // (drawWaterMotion) continua contínua rio abaixo.
-    this.taperedStroke(path, 29 * k, rv.flood > 0.3 ? "#eac98a" : "#f6dc9e",
-      0, bounds, "margem", mouth); // margem de areia
-    const mid = rv.frozen ? "#cfe8ec"
-      : mixColor(PARCHMENT.turquoise, "#1fa87a", clamp((rv.level - 0.45) * 1.2, 0, 0.55));
-    const deep = rv.frozen ? "#a8ccd6"
-      : mixColor(PARCHMENT.turquoiseDeep, "#0a7a8a", clamp((rv.level - 0.45) * 1.2, 0, 0.55));
-    this.taperedStroke(path, 21 * wk * k, mid, 0, bounds, "agua", mouth);
-    this.taperedStroke(path, 9 * wk * k, deep, 2 * k, bounds, "canal", mouth);
-    for (const side of [-1, 1]) {
-      this.taperedStroke(path, 2 * k, "rgba(10,90,110,0.65)",
-        side * 10.6 * wk * k, bounds, "margem", mouth);
-    }
+    // Rio original em camadas: mata ciliar, areia úmida, areia clara,
+    // água rasa, água do meio, canal profundo e brilho — largura e
+    // cor seguem o nível do rio (cheia alarga, seca estreita e
+    // clareia, gelo fino no inverno rigoroso).
+    const frozenMix = rv.frozen ? 0.55 : 0;
+    const shallow = mixColor("#79c2cf", "#d8e6e4", frozenMix);
+    const mid = mixColor("#4da3b8", "#d8e6e4", frozenMix);
+    const deep = mixColor("#2f7f9c", "#a8ccd6", frozenMix);
+    this.taperedStroke(path, 46 * k, "rgba(92,140,74,0.20)", 0, bounds, "margem", mouth);
+    this.taperedStroke(path, 38 * k, "rgba(92,140,74,0.34)", 0, bounds, "margem", mouth);
+    this.taperedStroke(path, 31 * k, "rgba(196,168,110,0.6)", 0, bounds, "margem", mouth);
+    this.taperedStroke(path, 27 * k, "#ecd9a4", 0, bounds, "margem", mouth);
+    this.taperedStroke(path, 21 * wk * k, shallow, 0, bounds, "agua", mouth);
+    this.taperedStroke(path, 15 * wk * k, mid, 0, bounds, "agua", mouth);
+    this.taperedStroke(path, 8 * wk * k, deep, 2.2 * k, bounds, "canal", mouth);
+    this.taperedStroke(path, 3.4 * wk * k, "rgba(190,235,240,0.5)", -4.6 * k, bounds, "canal", mouth);
     if (mouth && (!bounds || boundsHit(bounds, endPt[0] - 110, endPt[1] - 110, endPt[0] + 110, endPt[1] + 110))) {
-      // delta chapado: leque turquesa plano + barras de areia
+      // pluma do estuário + barras laterais do delta: a água do rio se
+      // espalha e mistura na do mar, com areia só nas laterais
       const before = path[Math.max(0, path.length - 3)] ?? endPt;
       const ang = Math.atan2(endPt[1] - before[1], endPt[0] - before[0]);
       const plumeX = endPt[0] - Math.cos(ang) * 16 * k;
@@ -2041,14 +2412,22 @@ export class Renderer {
       ctx.save();
       ctx.translate(plumeX, plumeY);
       ctx.rotate(ang);
-      ctx.fillStyle = "rgba(18,181,201,0.4)";
+      const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 86 * k);
+      grad.addColorStop(0, "rgba(121,194,207,0.42)");
+      grad.addColorStop(0.55, "rgba(96,168,188,0.22)");
+      grad.addColorStop(1, "rgba(80,150,175,0)");
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.ellipse(10 * k, 0, 72 * k, 34 * k, 0, 0, Math.PI * 2);
+      ctx.ellipse(10 * k, 0, 86 * k, 40 * k, 0, 0, Math.PI * 2);
       ctx.fill();
       for (const side of [-1, 1]) {
-        ctx.fillStyle = "#f6dc9e";
+        ctx.fillStyle = "rgba(236,217,164,0.75)";
         ctx.beginPath();
         ctx.ellipse(-6 * k, side * 30 * k, 30 * k, 8.5 * k, side * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(150,180,105,0.5)";
+        ctx.beginPath();
+        ctx.ellipse(-14 * k, side * 34 * k, 20 * k, 6 * k, side * 0.32, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -3676,7 +4055,7 @@ export class Renderer {
       section("daynight", () => this.drawDayNight(s));
       ctx.fillStyle = pal.overlay;
       ctx.fillRect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H);
-      // sem vinheta/moldura de pergaminho: cor chapada até a
+      // sem vinheta/moldura: cor até a
       // borda (e um fill translúcido de mundo inteiro a menos
       // por quadro)
       // Canvas: "sprites" = entidades+animais+partículas desenhados;
@@ -3736,16 +4115,16 @@ export class Renderer {
     this.chunkLodPrev = lod;
     return lod;
   }
-  // PINTURA DO TERRENO/ÁGUA (redesenho): o chunk NÃO estica mais o
-  // raster de 2px/célula do Worker (causa das listras verticais e
-  // do lavado no print). Aqui cada pixel nasce de interpolação
-  // bilinear das cores pintadas dos biomas (TERRAIN_PAINT) + máscara
-  // de água interpolada: a costa vira contorno suave com bandas de
-  // areia molhada, espuma e fio de tinta; o mar/rio é turquesa liso
-  // com variação suave e reflexo curvo, sem degrau de célula. Roda
-  // só no bake do chunk (streaming/cache/LOD intactos), em
-  // resolução própria com teto, e o vetor (tufos/flores/rio) entra
-  // por cima na resolução cheia do chunk.
+  // PINTURA DO TERRENO/ÁGUA ORIGINAL em células quadradas: cada
+  // célula de 10 un. tem seu tom (blockShade do raster original,
+  // 0,93–1,06 + xadrez leve) sobre a cor original do bioma — o
+  // terreno lê quadrado, não borrado nem posterizado. Sem esticar
+  // raster de colunas do Worker (listras) e sem fio de tinta na
+  // costa: a máscara de água interpolada só suaviza a beira
+  // (areia, areia molhada, espuma, raso/meio/fundo do original).
+  // Roda só no bake do chunk (streaming/cache/LOD intactos), em
+  // resolução própria com teto; decoração e rio entram por cima na
+  // resolução cheia do chunk.
   private paintTerrain(
     cctx: CanvasRenderingContext2D, bounds: ChunkBounds,
     season: number, lod: number, ss: number, pxKOverride?: number,
@@ -3780,12 +4159,12 @@ export class Renderer {
         let [r, g, b] = rgb;
         const water = isWaterAt(x, y) ? 1 : 0;
         if (!water) {
-          if (season === 1) { r *= 1.04; g *= 1.02; b *= 0.9; }
-          else if (season === 2) { r *= 1.14; g *= 0.88; b *= 0.72; }
+          if (season === 1) { r *= 1.05; g *= 1.02; b *= 0.92; }
+          else if (season === 2) { r *= 1.1; g *= 0.9; b *= 0.78; }
           else if (season === 3) {
             const k = biome.id === "montanha" || biome.id === "picos-gelados"
               ? 0.72 : biome.id === "deserto" || biome.id === "praia" ? 0.18 : 0.5;
-            r += (244 - r) * k; g += (246 - g) * k; b += (238 - b) * k;
+            r += (242 - r) * k; g += (244 - g) * k; b += (238 - b) * k;
           }
         } else if (season === 3) {
           r += (216 - r) * 0.45; g += (232 - g) * 0.45; b += (230 - b) * 0.45;
@@ -3822,24 +4201,34 @@ export class Renderer {
         let b = sb[o00]! * w00 + sb[o10]! * w10 + sb[o01]! * w01 + sb[o11]! * w11;
         const mask = sw[o00]! * w00 + sw[o10]! * w10
           + sw[o01]! * w01 + sw[o11]! * w11;
-        // VETORIAL: terra posterizada em faixas chapadas (a
-        // transição de bioma vira degrau definido, como no mockup)
-        // e água em 3 faixas planas + areia + espuma + fio de
-        // margem. Sem wash/grain/streak: saíram 4 senos e 1 hash
-        // POR PIXEL do bake de chunk — o bake ficou mais barato.
+        // terra em célula quadrada: cor da célula mais próxima com
+        // o tom de bloco original (hash inteiro da célula, barato e
+        // igual em qualquer chunk — sem emenda nem cintilação);
+        // água em bandas suaves da costa ao fundo, sem fio de tinta.
         if (mask > 0.3) {
           const c = mask < 0.42 ? sand
             : mask < 0.5 ? wet
-            : mask < 0.56 ? [255, 255, 255] as const // espuma da margem
+            : mask < 0.56 ? [246, 242, 230] as const // espuma da margem
             : mask < 0.68 ? shallow
             : mask < 0.86 ? mid : deep;
-          r = c[0]; g = c[1]; b = c[2];
-          if (Math.abs(mask - 0.5) < 0.014) { r = 10; g = 90; b = 110; }
+          // mistura curta entre bandas vizinhas: costa sem degrau duro
+          const mixK = clamp((mask - 0.3) / 0.08, 0, 1) * 0.35;
+          r = c[0] * (1 - mixK) + r * mixK;
+          g = c[1] * (1 - mixK) + g * mixK;
+          b = c[2] * (1 - mixK) + b * mixK;
         } else {
-          const stepQ = 16;
-          r = Math.round(r / stepQ) * stepQ;
-          g = Math.round(g / stepQ) * stepQ;
-          b = Math.round(b / stepQ) * stepQ;
+          const ci = Math.max(0, Math.min(cols - 1, Math.round(fx)));
+          const cj = Math.max(0, Math.min(rows - 1, Math.round(fy)));
+          const co = cj * cols + ci;
+          const cellX = Math.floor((wx + WORLD_OX) / step);
+          const cellY = Math.floor((wy + WORLD_OY) / step);
+          const blockHash = ((Math.imul(cellX + 1, 374761393)
+            + Math.imul(cellY + 1, 668265263)) >>> 9) % 100 / 100;
+          const blockShade = 0.93 + blockHash * 0.13
+            + ((cellX + cellY) % 2 === 0 ? 0.012 : -0.012);
+          r = sr[co]! * blockShade;
+          g = sg[co]! * blockShade;
+          b = sb[co]! * blockShade;
         }
         const o = (j * pw + i) * 4;
         px[o] = Math.max(0, Math.min(255, r));
@@ -3879,7 +4268,7 @@ export class Renderer {
       if (boundsHit(bounds, capX() - 190, capY() - 180, capX() + 190, capY() + 190)) {
         this.drawPlaza(s, pal);
       }
-      // sem textura de papel: terreno chapado (identidade vetorial)
+      // terreno em células quadradas do original, sem textura por cima
     } finally {
       this.ctx = mainCtx;
     }
@@ -3892,7 +4281,7 @@ export class Renderer {
     if (typeof document === "undefined") return null;
     const key = `${WORLD.seedText}|${WORLD.sizeId}|${WORLD.start.x},${WORLD.start.y}|${s.season}`;
     if (!this.backdropCache || this.backdropCache.key !== key) {
-      // fundo pintado pelas mesmas faixas chapadas dos chunks
+      // fundo pintado pelas mesmas células dos chunks
       // (sem o raster de colunas que listrava a água): ~760px de
       // largura, nasce uma vez por seed/estação
       const c = document.createElement("canvas");
@@ -3917,7 +4306,7 @@ export class Renderer {
     if (layer.backdrop) {
       this.ctx.imageSmoothingEnabled = true;
       this.ctx.drawImage(layer.backdrop, -WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H);
-      // sem véu: o fundo chapado já é a cor final do terreno
+      // o fundo já é a cor final do terreno em células
     }
     for (const chunk of layer.chunks) {
       this.ctx.drawImage(chunk.canvas, chunk.x, chunk.y, chunk.w, chunk.h);
@@ -4061,17 +4450,22 @@ export class Renderer {
     for (const pt of lod === 0 ? [] : bucket.patches) {
       const dry = biomeInfoAt(pt.x, pt.y).terrain === "deserto"
         || biomeInfoAt(pt.x, pt.y).id === "savana";
-      const washCol = dry
-        ? (pt.v > 0.5 ? "#e8c84a" : "#d9a83e")
-        : pt.v > 0.66 ? "#7ed957" : pt.v > 0.33 ? "#35a02c" : "#a06a35";
-      // mancha de solo chapada: uma elipse plana (identidade
-      // vetorial; a grama da referência tem retalhos definidos)
-      watercolorWash(ctx, pt.x, pt.y, pt.rx * 0.85, pt.ry * 0.8,
-        washCol, 0, dry ? 0.4 : 0.34);
+      ctx.fillStyle = dry
+        ? (pt.v > 0.5 ? "rgba(214,178,110,0.20)" : "rgba(190,150,92,0.18)")
+        : pt.v > 0.66 ? "rgba(255,246,200,0.13)"
+        : pt.v > 0.33 ? "rgba(70,110,52,0.16)" : "rgba(120,96,58,0.13)";
+      // mancha de solo em blocos: três quadrados desencontrados
+      ctx.fillRect(pt.x - pt.rx * 0.62, pt.y - pt.ry * 0.55, pt.rx * 1.24, pt.ry * 1.1);
+      ctx.fillRect(pt.x - pt.rx * 0.4, pt.y - pt.ry * 0.85, pt.rx * 0.8, pt.ry * 0.6);
+      ctx.fillRect(pt.x - pt.rx * 0.3, pt.y + pt.ry * 0.3, pt.rx * 0.72, pt.ry * 0.55);
     }
     // terra batida ao redor da Casa Central: lugar pisado, vivo
     if (boundsHit(bounds, capX() - 190, capY() - 180, capX() + 190, capY() + 190)) {
-      ctx.fillStyle = "rgba(242,212,146,0.42)"; // terra batida chapada
+      const worn = ctx.createRadialGradient(capX(), capY() + 18, 30, capX(), capY() + 18, 178);
+      worn.addColorStop(0, "rgba(196,164,110,0.5)");
+      worn.addColorStop(0.62, "rgba(196,164,110,0.26)");
+      worn.addColorStop(1, "rgba(196,164,110,0)");
+      ctx.fillStyle = worn;
       this.ell(capX(), capY() + 18, 182, 158);
       ctx.fill();
       const sr = mulberry(777);
@@ -4084,7 +4478,7 @@ export class Renderer {
         ctx.fill();
       }
     }
-    // DENSIDADE DE CHÃO da referência: grade determinística do
+    // DENSIDADE DE CHÃO (melhoria mantida): grade determinística do
     // mundo (não do chunk) de tufos de capim, flores e pedrinhas —
     // só no bake, some no LOD longe, nunca na água/capital pisada
     if (lod > 0) {
@@ -4100,13 +4494,9 @@ export class Renderer {
         if (isWaterAt(x, y) || inCapital(x, y, -18)) continue;
         const biome = biomeInfoAt(x, y).id;
         if (biome === "montanha" || biome === "picos-gelados") {
-          if (v < 0.3) { // pedrinha facetada
-            ctx.fillStyle = v < 0.15 ? "#9c8a6e" : "#b3a184";
-            this.ell(x, y, 2.6 + v * 6, 1.8 + v * 3.4, v * 3);
-            ctx.fill();
-            ctx.strokeStyle = "rgba(56,42,26,0.55)";
-            ctx.lineWidth = 1;
-            ctx.stroke();
+          if (v < 0.3) { // pedrinha quadrada
+            ctx.fillStyle = v < 0.15 ? "#948b7c" : "#a39a8a";
+            ctx.fillRect(x - 2.4, y - 1.8, 4.8 + v * 5, 3.6 + v * 3);
           }
           continue;
         }
@@ -4122,43 +4512,38 @@ export class Renderer {
           }
           continue;
         }
-        // tufo: 4 lâminas verdes saturadas com luz
+        // tufo de capim nas cores da estação
         const hh = 5 + v * 7;
-        ctx.strokeStyle = s.season === 3 ? "rgba(120,160,130,0.85)"
-          : v < 0.2 ? "rgba(35,122,36,0.95)" : "rgba(63,174,46,0.95)";
+        ctx.strokeStyle = s.season === 3 ? "rgba(120,140,110,0.8)"
+          : v < 0.2 ? "rgba(79,127,62,0.9)" : "rgba(106,140,70,0.85)";
         ctx.lineWidth = 1.7;
         ctx.beginPath();
         ctx.moveTo(x, y); ctx.quadraticCurveTo(x - 2, y - hh * 0.6, x - 3.6, y - hh);
         ctx.moveTo(x + 1.6, y); ctx.quadraticCurveTo(x + 1.8, y - hh * 0.7, x + 1.2, y - hh * 1.12);
         ctx.moveTo(x + 3.2, y); ctx.quadraticCurveTo(x + 4.6, y - hh * 0.6, x + 6, y - hh * 0.9);
         ctx.stroke();
-        if (s.season === 0 && v > 0.46) { // florzinha chapada
-          ctx.fillStyle = ["#f27aa8", "#ffffff", "#f2b01e", "#b88ae8"][Math.floor(v * 23) % 4]!;
-          this.circ(x + 1.6, y - hh - 1, 2.6);
-          ctx.fill();
-          ctx.fillStyle = "#f2b01e";
-          this.circ(x + 1.6, y - hh - 1, 1.1);
-          ctx.fill();
+        if (s.season === 0 && v > 0.46) { // florzinha quadrada
+          ctx.fillStyle = ["#e8a8bf", "#f2ead8", "#e8c85a", "#c9a8e8"][Math.floor(v * 23) % 4]!;
+          ctx.fillRect(x - 0.4, y - hh - 3, 4, 4);
         } else if (v > 0.54) { // pedrinha no capim
-          ctx.fillStyle = "#9aa3a8";
-          this.ell(x + 6, y + 1, 2.4, 1.6, v * 3);
-          ctx.fill();
+          ctx.fillStyle = "#a39a8a";
+          ctx.fillRect(x + 4, y - 1, 4.4, 3);
         }
       }
     }
-    // arbustos: copa redonda chapada com frutinhas
+    // arbustos de blocos: cubo principal, cubo menor e topo claro,
+    // com frutinhas quadradas na estação
     for (const b of bucket.bushes) {
       const col = b.v > 0.5 ? pal.tree2 : pal.tree;
-      roundCanopy(ctx, b.x, b.y - b.r * 0.42, b.r * 0.92, col,
-        mixColor(col, "#f2e8b8", 0.34), mixColor(col, "#2c4a2c", 0.34),
-        Math.floor(b.x * 5 + b.y * 3));
+      this.box(b.x - b.r, b.y - b.r * 0.72, b.r * 2, b.r * 1.5, col, b.r * 0.34);
+      this.box(b.x - b.r * 0.55, b.y - b.r * 1.28, b.r * 1.1, b.r * 0.8,
+        mixColor(col, "#e8f2b0", 0.18), b.r * 0.3);
       if (b.v > 0.45) {
-        ctx.fillStyle = s.season === 0 ? "#f27aa8" : "#e02e3d";
+        ctx.fillStyle = s.season === 0 ? "#e8a8bf" : "#d94f3d";
         for (let i = 0; i < 5; i++) {
           const a = paperHash(b.x, i * 13.7, 43) * Math.PI * 2;
-          this.circ(b.x + Math.cos(a) * b.r * 0.62,
-            b.y - b.r * 0.42 + Math.sin(a) * b.r * 0.45, 2.4);
-          ctx.fill();
+          ctx.fillRect(b.x + Math.cos(a) * b.r * 0.62 - 1.7,
+            b.y - b.r * 0.5 + Math.sin(a) * b.r * 0.45 - 1.7, 3.4, 3.4);
         }
       }
     }
@@ -4175,20 +4560,10 @@ export class Renderer {
       ctx.stroke();
     }
     if (s.season === 0 && lod > 0) {
-      const cols = ["#f27aa8", "#ffffff", "#f2b01e", "#b88ae8"];
+      const cols = ["#e8a8bf", "#f2ead8", "#e8c85a", "#c9a8e8"];
       for (const f of bucket.flowers) {
-        ctx.strokeStyle = "rgba(92,127,76,0.8)";
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        ctx.moveTo(f.x, f.y + 3.4);
-        ctx.lineTo(f.x, f.y);
-        ctx.stroke();
-        ctx.fillStyle = cols[Math.floor(f.v * 4)] ?? "#f27aa8";
-        this.circ(f.x, f.y - 1, 2.7);
-        ctx.fill();
-        ctx.fillStyle = "#f2b01e";
-        this.circ(f.x, f.y - 1, 1.15);
-        ctx.fill();
+        ctx.fillStyle = cols[Math.floor(f.v * 4)] ?? "#e8a8bf";
+        ctx.fillRect(f.x - 1.9, f.y - 1.9, 3.8, 3.8);
       }
     }
     // juncos das margens
@@ -4223,27 +4598,26 @@ export class Renderer {
       ctx.lineTo(c.x + Math.cos(c.a + 0.8) * c.l * 0.55, c.y + Math.sin(c.a + 0.8) * c.l * 0.55);
       ctx.stroke();
     }
-    // pedras da encosta: rocha de duas faces chapadas
+    // pedras da encosta: pedra-bloco com topo claro
     for (const r of bucket.rocks) {
-      inkRock(ctx, r.x, r.y + r.r * 0.55, r.r * 2, r.r * 1.35,
-        r.v > 0.5 ? "#9aa3a8" : "#8a949c", Math.floor(r.x * 3 + r.y * 7));
+      this.box(r.x - r.r, r.y - r.r * 0.62, r.r * 2, r.r * 1.24,
+        r.v > 0.5 ? "#a39a8a" : "#948b7c", r.r * 0.4);
     }
     // vitórias-régias do Lago Espelho
     for (const [lx, ly, lr] of [[-0.45, -0.28, 9], [0.28, 0.18, 11], [0.58, -0.36, 7.4], [-0.12, 0.42, 8], [-0.68, 0.24, 6.4]] as [number, number, number][]) {
       const px = LAKE.x + lx * LAKE.rx, py = LAKE.y + ly * LAKE.ry;
       if (!boundsHit(bounds, px - lr, py - lr, px + lr, py + lr) || !isWaterAt(px, py)) continue;
-      ctx.fillStyle = "#2ea84e";
+      ctx.fillStyle = "#4c9436";
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.arc(px, py, lr, 0.5, Math.PI * 2 - 0.5);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = "rgba(58,84,52,0.55)";
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.fillStyle = "#f27aa8";
-      this.circ(px + lr * 0.3, py - lr * 0.2, 2.2);
+      ctx.fillStyle = "rgba(255,248,214,0.35)";
+      this.ell(px - lr * 0.3, py - lr * 0.34, lr * 0.42, lr * 0.24, -0.5);
       ctx.fill();
+      ctx.fillStyle = "#e8a8bf";
+      ctx.fillRect(px + lr * 0.3 - 1.8, py - lr * 0.2 - 1.8, 3.6, 3.6);
     }
     // oásis: palmeiras ao redor da água teimosa
     for (const [ox, oy, ph] of [[-42, -28, 44], [44, -26, 50], [-26, 30, 38], [36, 32, 42]] as [number, number, number][]) {
@@ -4255,8 +4629,8 @@ export class Renderer {
       ctx.moveTo(px, py);
       ctx.quadraticCurveTo(px + 5, py - ph * 0.6, px + 11, py - ph);
       ctx.stroke();
-      ctx.strokeStyle = "#1fa84e";
-      ctx.lineWidth = 3.4;
+      ctx.strokeStyle = "#4e8f3e";
+      ctx.lineWidth = 3;
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2 + 0.4;
         ctx.beginPath();
@@ -4267,7 +4641,7 @@ export class Renderer {
         );
         ctx.stroke();
       }
-      ctx.fillStyle = "#d18a44";
+      ctx.fillStyle = "#d98a3a";
       this.circ(px + 8, py - ph + 5, 3.2); ctx.fill();
       this.circ(px + 14, py - ph + 6, 3.2); ctx.fill();
     }
@@ -4275,14 +4649,17 @@ export class Renderer {
     const sunX = 1332, sunY = 54;
     if (boundsHit(bounds, sunX - 90, sunY - 90, sunX + 90, sunY + 90)) {
     const heat = 0.5 + s.crisis / 170;
-    // sol chapado: disco + anel, sem gradiente radial
-    ctx.fillStyle = `rgba(255,190,60,${(heat * 0.35).toFixed(3)})`;
-    this.circ(sunX, sunY, 44);
+    const sg = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 86);
+    sg.addColorStop(0, `rgba(255,196,92,${heat.toFixed(3)})`);
+    sg.addColorStop(0.4, `rgba(242,138,56,${(heat * 0.5).toFixed(3)})`);
+    sg.addColorStop(1, "rgba(242,138,56,0)");
+    ctx.fillStyle = sg;
+    this.circ(sunX, sunY, 86);
     ctx.fill();
-    ctx.fillStyle = "#ffb01e";
+    ctx.fillStyle = "#eda83e";
     this.circ(sunX, sunY, 22);
     ctx.fill();
-    ctx.strokeStyle = VECTOR.outline;
+    ctx.strokeStyle = "rgba(170,96,36,0.55)";
     ctx.lineWidth = 2;
     this.circ(sunX, sunY, 22);
     ctx.stroke();
@@ -4299,19 +4676,19 @@ export class Renderer {
       if (!src) continue;
       const [wx, wy] = src;
       if (!boundsHit(bounds, wx - 30, wy - 24, wx + 30, wy + 30)) continue;
-      inkRock(ctx, wx - 13, wy + 8, 26, 15, "#9aa3a8", Math.floor(wx));
-      inkRock(ctx, wx + 13, wy + 8, 24, 14, "#8a949c", Math.floor(wy));
-      ctx.fillStyle = "#5fe3e0"; // queda turquesa chapada
+      ctx.fillStyle = "#8f8674";
+      this.ell(wx - 13, wy + 2, 13, 8, 0.4); ctx.fill();
+      this.ell(wx + 13, wy + 2, 12, 7.4, -0.4); ctx.fill();
+      const fall = ctx.createLinearGradient(0, wy - 12, 0, wy + 16);
+      fall.addColorStop(0, "rgba(220,245,248,0.95)");
+      fall.addColorStop(1, "rgba(140,205,220,0.55)");
+      ctx.fillStyle = fall;
       this.rr(wx - 6, wy - 12, 12, 27, 5);
       ctx.fill();
-      ctx.strokeStyle = "rgba(255,255,255,0.95)";
-      ctx.lineWidth = 1.7;
-      ctx.lineCap = "round";
-      for (let i = 0; i < 5; i++) {
-        ctx.beginPath();
-        ctx.arc(wx - 8 + i * 4.2, wy + 16 + (i % 2) * 2.6, 3.4,
-          Math.PI * 1.05, Math.PI * 1.95);
-        ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.8)";
+      for (let i = 0; i < 6; i++) {
+        this.ell(wx - 9 + i * 3.6, wy + 16 + (i % 2) * 2.4, 3.6, 1.7);
+        ctx.fill();
       }
     }
   }
@@ -4332,7 +4709,7 @@ export class Renderer {
       if (!river.some(([x, y]) => inView(x, y))) continue;
       if (rv.flood > 0.04 && !rv.frozen) {
         this.taperedStroke(river, (36 + rv.flood * 20),
-          `rgba(63,216,221,${(0.16 + rv.flood * 0.18).toFixed(3)})`,
+          `rgba(121,194,207,${(0.16 + rv.flood * 0.18).toFixed(3)})`,
           0, this.viewBounds(90), "margem", false);
       }
       if (rv.frozen) {
@@ -4383,10 +4760,10 @@ export class Renderer {
             const tx = a.ny, ty = -a.nx; // tangente rio abaixo
             const len = (laneIdx === 1 || lanes.length === 1 ? 8.6 : 6.8)
               * (0.85 + rv.foam * 0.4);
-            // correnteza simples da referência: UM traço branco
-            // curvo por marca (antes: argola de tinta + espuma)
-            ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
-            ctx.lineWidth = 2.1;
+            // traço de espuma clara rio abaixo, como as faixas
+            // tracejadas do original — mas em fase contínua
+            ctx.strokeStyle = `rgba(220,242,246,${(alpha * 0.85).toFixed(3)})`;
+            ctx.lineWidth = 2.4;
             ctx.beginPath();
             ctx.moveTo(x - tx * len * 0.7 - a.nx * 1.6, y - ty * len * 0.7 - a.ny * 1.6);
             ctx.quadraticCurveTo(x - a.nx * 0.4, y - a.ny * 0.4,
@@ -4533,13 +4910,24 @@ export class Renderer {
       if (!boundsHit(view, f.x, f.y, f.x + f.w, f.y + f.h)) continue;
       const crop = cropById(f.cropId);
       const active = f.stage !== "vazio" && f.stage !== "pousio";
-      // solo chapado com contorno definido (sem halo em gradiente)
+      // sombra e solo — com halo de terra mexida desvanecendo na grama,
+      // para o campo nascer do terreno em vez de colar por cima dele
       this.shadow(f.x + f.w / 2, f.y + f.h + 3, f.w / 2, 7, 0.16);
+      const halo = ctx.createRadialGradient(
+        f.x + f.w / 2, f.y + f.h / 2, Math.min(f.w, f.h) * 0.32,
+        f.x + f.w / 2, f.y + f.h / 2, Math.max(f.w, f.h) * 0.72,
+      );
+      halo.addColorStop(0, "rgba(150,116,72,0.34)");
+      halo.addColorStop(0.78, "rgba(150,116,72,0.16)");
+      halo.addColorStop(1, "rgba(150,116,72,0)");
+      ctx.fillStyle = halo;
+      this.ell(f.x + f.w / 2, f.y + f.h / 2, f.w * 0.72, f.h * 0.78);
+      ctx.fill();
       const soil = f.stage === "vazio"
-        ? mixColor("#e8cf96", pal.meadow2, 0.2)
+        ? mixColor("#c2a26e", pal.meadow2, 0.24)
         : f.stage === "pousio"
-          ? mixColor("#d9c48a", pal.meadow, 0.45)
-          : mixColor("#96683a", pal.soil, 0.3 + f.soil * 0.4);
+          ? mixColor("#bfae7c", pal.meadow, 0.5)
+          : mixColor("#7d5a36", pal.soil, 0.35 + f.soil * 0.45);
       ctx.fillStyle = soil;
       this.rr(f.x, f.y, f.w, f.h, 9);
       ctx.fill();
@@ -4551,11 +4939,17 @@ export class Renderer {
         const rows = Math.max(3, Math.round(f.h / 17));
         for (let i = 0; i < rows; i++) {
           const y = f.y + 11 + i * ((f.h - 22) / Math.max(1, rows - 1));
-          ctx.strokeStyle = "rgba(74,44,20,0.5)";
-          ctx.lineWidth = 4.6;
+          ctx.strokeStyle = "rgba(70,48,28,0.34)";
+          ctx.lineWidth = 5;
           ctx.beginPath();
-          ctx.moveTo(f.x + 4, y + 2);
-          ctx.lineTo(f.x + f.w - 4, y + 2);
+          ctx.moveTo(f.x + 4, y + 3);
+          ctx.quadraticCurveTo(f.x + f.w / 2, y + 6, f.x + f.w - 4, y + 3);
+          ctx.stroke();
+          ctx.strokeStyle = "rgba(255,240,205,0.16)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(f.x + 4, y - 2);
+          ctx.quadraticCurveTo(f.x + f.w / 2, y + 1, f.x + f.w - 4, y - 2);
           ctx.stroke();
         }
       }
@@ -4633,7 +5027,7 @@ export class Renderer {
       }
       // canais de irrigação correndo entre as fileiras
       if (f.irrigated && f.stage === "crescendo") {
-        ctx.strokeStyle = "rgba(79,143,154,0.85)";
+        ctx.strokeStyle = "rgba(90,170,195,0.8)";
         ctx.lineWidth = 2.6;
         ctx.setLineDash([8, 7]);
         ctx.lineDashOffset = -this.time * 34;
@@ -4648,16 +5042,12 @@ export class Renderer {
         ctx.setLineDash([]);
       }
       ctx.restore();
-      // contorno de tinta do retalho + cerca de madeira ao redor
-      ctx.strokeStyle = PARCHMENT.inkLine;
-      ctx.lineWidth = 1.6;
-      this.rr(f.x, f.y, f.w, f.h, 9);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(110,74,44,0.85)";
+      // cerca de madeira ao redor
+      ctx.strokeStyle = "rgba(94,66,38,0.8)";
       ctx.lineWidth = 2.4;
       this.rr(f.x, f.y, f.w, f.h, 9);
       ctx.stroke();
-      ctx.fillStyle = PARCHMENT.timber;
+      ctx.fillStyle = "#7d5a36";
       const postsX = Math.floor(f.w / 21), postsY = Math.floor(f.h / 21);
       for (let i = 0; i <= postsX; i++) {
         const x = f.x + (f.w / postsX) * i;
@@ -4697,13 +5087,13 @@ export class Renderer {
       ctx.font = `600 ${(11.5 * lk).toFixed(1)}px Alegreya, Georgia, serif`;
       const tw = ctx.measureText(label).width + 16 * lk;
       const pillY = Math.min(f.y + f.h - 9 * lk, 846);
-      ctx.fillStyle = "rgba(250,240,212,0.94)";
+      ctx.fillStyle = "rgba(46,34,22,0.88)";
       this.rr(f.x + f.w / 2 - tw / 2, pillY, tw, 18 * lk, 9 * lk);
       ctx.fill();
-      ctx.strokeStyle = "rgba(154,116,62,0.85)";
+      ctx.strokeStyle = "rgba(217,164,65,0.55)";
       ctx.lineWidth = 1.2;
       ctx.stroke();
-      ctx.fillStyle = PARCHMENT.ink;
+      ctx.fillStyle = "#f2e4bc";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(label, f.x + f.w / 2, pillY + 9.5 * lk);
@@ -4714,7 +5104,7 @@ export class Renderer {
         ctx.fillStyle = "rgba(46,34,22,0.72)";
         this.rr(f.x + 10, f.y + 6, f.w - 20, 7, 3.5);
         ctx.fill();
-        ctx.fillStyle = f.stage === "colhendo" ? "#d9a441" : f.stage === "plantando" ? "#c9a86a" : "#57c93a";
+        ctx.fillStyle = f.stage === "colhendo" ? "#d9a441" : f.stage === "plantando" ? "#c9a86a" : "#7ab84a";
         if (p > 0.02) {
           this.rr(f.x + 10, f.y + 6, (f.w - 20) * p, 7, 3.5);
           ctx.fill();
@@ -4769,9 +5159,10 @@ export class Renderer {
     f: GameState["fields"][number], cropId: string,
     youngRaw: string, ripeRaw: string,
   ) {
-    // cultura chapada saturada (trigo dourado, verde vivo da
-    // referência) sem mudar as cores de data.ts
-    const young = flatColor(youngRaw), ripe = flatColor(ripeRaw);
+    // cores originais da cultura (tabela local vence data.ts)
+    const origCrop = ORIGINAL_CROP[cropId];
+    const young = origCrop?.young ?? youngRaw;
+    const ripe = origCrop?.ripe ?? ripeRaw;
     const ctx = this.ctx;
     // densidade fixa por área: plantar maior mostra mais plantas, do mesmo tamanho
     const cols = clamp(Math.round(f.w / 17), 5, 26);
@@ -4824,24 +5215,18 @@ export class Renderer {
           const y = f.y + 18 + r * ((f.h - 34) / (rows - 1));
           if (f.stage === "colhendo" && frac < f.progress) continue;
           if (shape === "arvore") {
-            // pomar: tronco fino e copa redonda chapada
+            // tronco e copa em cubos, com frutas quadradinhas
             const trunkH = 5 + g * 9;
-            ctx.strokeStyle = PARCHMENT.timber;
-            ctx.lineWidth = 3;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(x + sway * 0.3, y + 4);
-            ctx.lineTo(x + sway * 0.45, y + 4 - trunkH);
-            ctx.stroke();
+            ctx.fillStyle = "#6e4f30";
+            ctx.fillRect(x - 1.8 + sway * 0.3, y + 4 - trunkH, 3.6, trunkH);
             const cr = 5 + g * 7.5;
-            roundCanopy(ctx, x + sway * 0.55, y - trunkH - cr * 0.55, cr, col,
-              mixColor(col, "#f2e8b8", 0.32), mixColor(col, "#2c4a2c", 0.32),
-              Math.floor(x * 3 + y * 5));
+            this.box(x - cr + sway * 0.5, y - trunkH - cr * 1.15, cr * 2, cr * 1.5, col, 3);
+            this.box(x - cr * 0.62 + sway * 0.6, y - trunkH - cr * 1.62, cr * 1.24, cr * 0.9,
+              mixColor(col, "#e8f2b0", 0.2), 3);
             if (g > 0.72) {
               ctx.fillStyle = ripe;
               for (const [ox, oy] of [[-0.6, -0.5], [0.55, -0.7], [0, -1.05], [-0.25, -0.25]] as [number, number][]) {
-                this.circ(x + ox * cr + sway * 0.55, y - trunkH + oy * cr, 2.5);
-                ctx.fill();
+                ctx.fillRect(x + ox * cr + sway * 0.5 - 2.4, y - trunkH + oy * cr - 2.4, 4.8, 4.8);
               }
             }
           } else if (shape === "flor") {
@@ -4864,16 +5249,11 @@ export class Renderer {
               ctx.fillStyle = ripe;
               for (let k = 0; k < 8; k++) {
                 const ang = (k / 8) * Math.PI * 2 + this.time * 0.12;
-                this.ell(hx + Math.cos(ang) * fr * 0.78, hy + Math.sin(ang) * fr * 0.78,
-                  fr * 0.42, fr * 0.26, ang);
-                ctx.fill();
+                ctx.fillRect(hx + Math.cos(ang) * fr * 0.78 - fr * 0.3,
+                  hy + Math.sin(ang) * fr * 0.78 - fr * 0.3, fr * 0.6, fr * 0.6);
               }
-              ctx.fillStyle = cropId === "algodao" ? "#f0e6d0" : "#7a5230";
-              this.circ(hx, hy, fr * 0.52);
-              ctx.fill();
-              ctx.strokeStyle = "rgba(74,52,33,0.45)";
-              ctx.lineWidth = 1;
-              ctx.stroke();
+              ctx.fillStyle = cropId === "algodao" ? "#e8dcc0" : "#7a5230";
+              ctx.fillRect(hx - fr * 0.5, hy - fr * 0.5, fr, fr);
             }
           } else {
             // cana: talos altos segmentados com folhas longas
@@ -4937,7 +5317,7 @@ export class Renderer {
         const tall = cropId === "milho" ? 1.45 : cropId === "legumes" ? 0.62 : cropId === "ervas" ? 0.55 : cropId === "pastagem" ? 0.7 : 1;
         const hgt = (3.4 + g * 12.5) * tall;
         if (cropId === "legumes" || cropId === "ervas") {
-          // moita redonda
+          // moita em cubos
           ctx.fillStyle = col;
           this.ell(x, y - hgt * 0.45, 5 + g * 5.4, 3.6 + g * 4);
           ctx.fill();
@@ -5040,10 +5420,10 @@ export class Renderer {
     const view = this.viewBounds(50);
     for (const r of s.clearings ?? []) {
       if (!boundsHit(view, r.x, r.y, r.x + r.w, r.y + r.h)) continue;
-      ctx.fillStyle = "rgba(201,171,118,0.48)";
+      ctx.fillStyle = "rgba(196,168,116,0.5)";
       this.rr(r.x, r.y, r.w, r.h, 12);
       ctx.fill();
-      ctx.strokeStyle = "rgba(122,92,56,0.6)";
+      ctx.strokeStyle = "rgba(140,110,70,0.45)";
       ctx.lineWidth = 2;
       ctx.setLineDash([8, 7]);
       this.rr(r.x, r.y, r.w, r.h, 12);
@@ -5064,7 +5444,7 @@ export class Renderer {
     }
     for (const r of s.groves ?? []) {
       if (!boundsHit(view, r.x, r.y, r.x + r.w, r.y + r.h)) continue;
-      ctx.fillStyle = "rgba(127,163,92,0.32)";
+      ctx.fillStyle = "rgba(110,150,80,0.35)";
       this.rr(r.x, r.y, r.w, r.h, 12);
       ctx.fill();
       const seedR = mulberry(Math.floor(r.x * 5 + r.y * 11));
@@ -5251,27 +5631,21 @@ export class Renderer {
       ctx.save();
       ctx.translate(x, y);
       ctx.scale(dir, 1);
-      ctx.fillStyle = c.body;
-      this.ell(0, -w * 0.18, w * 0.52, w * 0.34);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(58,40,24,0.4)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      this.circ(w * 0.52, -w * 0.44, w * 0.24);
-      ctx.fillStyle = k === "ovelhas" || k === "cabras" ? c.dark : c.body;
-      ctx.fill();
+      boxRect(ctx, -w * 0.52, -w * 0.52, w * 1.04, w * 0.68, c.body, 2);
+      boxRect(ctx, w * 0.28, -w * 0.68, w * 0.48, w * 0.48,
+        k === "ovelhas" || k === "cabras" ? c.dark : c.body, 2);
       capsule(ctx, -w * 0.32, w * 0.1, -w * 0.34, w * 0.4, 2.4, c.dark, false);
       capsule(ctx, w * 0.28, w * 0.1, w * 0.3, w * 0.4, 2.4, c.dark, false);
       if (k === "galinhas") {
         ctx.fillStyle = c.accent;
-        this.circ(w * 0.52, -w * 0.72, 2.1); ctx.fill();
+        ctx.fillRect(w * 0.52 - 2.1, -w * 0.72 - 2.1, 4.2, 4.2);
         ctx.fillStyle = c.muzzle;
         this.poly([[w * 0.72, -w * 0.48], [w * 0.92, -w * 0.38], [w * 0.7, -w * 0.3]]);
         ctx.fill();
       } else if (k === "vacas" || k === "cabras" || k === "cervos") {
         ctx.strokeStyle = c.accent;
         ctx.lineWidth = 1.8;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         ctx.beginPath();
         ctx.moveTo(w * 0.42, -w * 0.62);
         ctx.quadraticCurveTo(w * 0.3, -w * 0.92, w * 0.46, -w * 1.0);
@@ -5281,15 +5655,15 @@ export class Renderer {
         capsule(ctx, -w * 0.52, -w * 0.4, -w * 0.6, w * 0.24, 3.4, c.dark, false);
       } else if (k === "porcos") {
         ctx.fillStyle = c.muzzle;
-        this.circ(w * 0.74, -w * 0.38, 2.6); ctx.fill();
+        ctx.fillRect(w * 0.74 - 2.6, -w * 0.38 - 2.6, 5.2, 5.2);
       } else if (k === "ovelhas") {
         ctx.fillStyle = c.body;
-        this.circ(-w * 0.3, -w * 0.48, w * 0.3); ctx.fill();
-        this.circ(w * 0.12, -w * 0.54, w * 0.32); ctx.fill();
+        ctx.fillRect(-w * 0.6, -w * 0.78, w * 0.6, w * 0.6);
+        ctx.fillRect(-w * 0.2, -w * 0.86, w * 0.64, w * 0.64);
       } else if (k === "cachorros") {
         ctx.strokeStyle = c.dark;
         ctx.lineWidth = 2.2;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         ctx.beginPath();
         ctx.moveTo(-w * 0.5, -w * 0.34);
         ctx.quadraticCurveTo(-w * 0.78, -w * 0.62, -w * 0.7, -w * 0.86);
@@ -5320,35 +5694,39 @@ export class Renderer {
       this.creatureShadow(0, feet + 1.6, animalShadowRx(k, rel) / sc, 3.6, 0.26);
     }
     const ink = "rgba(58,40,24,0.38)";
+    // gramática original: toda "elipse/círculo" do bicho vira bloco
+    // quadrado com topo claro e lado sombreado (boxRect)
     const ellF = (ex: number, ey: number, rx: number, ry: number,
       color: string, rot = 0, outline = false) => {
-      ctx.fillStyle = color;
-      this.ell(ex, ey, rx, ry, rot);
-      ctx.fill();
-      if (outline) {
-        ctx.strokeStyle = ink;
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
+      if (rot) {
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(rot);
+        boxRect(ctx, -rx, -ry, rx * 2, ry * 2, color, 2);
+        ctx.restore();
+      } else {
+        boxRect(ctx, ex - rx, ey - ry, rx * 2, ry * 2, color, 2);
       }
+      void outline;
     };
     const circF = (ex: number, ey: number, r: number, color: string) => {
-      ctx.fillStyle = color;
-      this.circ(ex, ey, r);
-      ctx.fill();
+      boxRect(ctx, ex - r, ey - r, r * 2, r * 2, color, 2);
     };
     const line = (x1: number, y1: number, x2: number, y2: number,
       w: number, color: string) => {
       ctx.strokeStyle = color;
       ctx.lineWidth = w;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.stroke();
     };
     const eye = (ex: number, ey: number, r = 1.15) => {
-      circF(ex, ey, r, "#2c2118");
-      circF(ex + r * 0.35, ey - r * 0.35, r * 0.38, "#fff8ea");
+      ctx.fillStyle = "#2c2118";
+      ctx.fillRect(ex - r * 0.8, ey - r, r * 1.6, r * 2);
+      ctx.fillStyle = "#fff8ea";
+      ctx.fillRect(ex + r * 0.2, ey - r * 0.8, r * 0.6, r * 0.6);
     };
 
     if (k === "galinhas") {
@@ -5357,9 +5735,9 @@ export class Renderer {
       // pernas finas laranja com dedos
       for (const lx of [-2.6, 2.8]) {
         const step = pose.leg * (lx < 0 ? 1.4 : -1.4) * (1 - peckK * 0.7);
-        line(lx, 2.6 + bobY, lx + step, feet - 0.6, 1.7, "#d88a34");
-        line(lx + step, feet - 0.6, lx + step + 2.6, feet - 0.2, 1.3, "#d88a34");
-        line(lx + step, feet - 0.6, lx + step - 1.8, feet - 0.2, 1.3, "#d88a34");
+        line(lx, 2.6 + bobY, lx + step, feet - 0.6, 1.7, "#c98a3a");
+        line(lx + step, feet - 0.6, lx + step + 2.6, feet - 0.2, 1.3, "#c98a3a");
+        line(lx + step, feet - 0.6, lx + step - 1.8, feet - 0.2, 1.3, "#c98a3a");
       }
       // rabo em leque para cima
       for (const [fx, fy, rot] of [[-8.6, -8.6, -0.9], [-7.2, -10.4, -0.45], [-5.2, -11, -0.1]] as const) {
@@ -5371,7 +5749,7 @@ export class Renderer {
         ctx.lineTo(fx - 3.6, fy + bobY - 1.8);
         ctx.stroke();
       }
-      // corpo em gota, peito para a frente
+      // corpo em bloco, peito para a frente
       ellF(0, -2.4 + bobY, 8.6, 6.4, pal.body, -0.22, true);
       ellF(3.4, -0.6 + bobY, 5.2, 4.4, pal.belly, -0.3);
       if (variant === 3) { // pintada: salpicos determinísticos
@@ -5385,7 +5763,8 @@ export class Renderer {
       ctx.lineWidth = 1;
       for (const off of [-1.6, 0.4, 2.2]) {
         ctx.beginPath();
-        ctx.ellipse(-1.2, -3 + bobY + off * 0.4, 4.4 - Math.abs(off), 2.6, -0.35, 0.3, 2.4);
+        ctx.moveTo(-5.4, -3 + bobY + off);
+        ctx.lineTo(3, -4.4 + bobY + off);
         ctx.stroke();
       }
       // pescoço + cabeça que bica o chão
@@ -5396,11 +5775,7 @@ export class Renderer {
       ctx.translate(hx, hy);
       ctx.rotate(peckK * 0.85);
       circF(0, 0, 3.9, pal.body);
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 1;
-      this.circ(0, 0, 3.9);
-      ctx.stroke();
-      // crista em três lóbulos (sacode com a pose) e barbela
+      // crista em três quadradinhos (sacode com a pose) e barbela
       const combK = 1 + pose.ear * 0.18;
       circF(-1.8, -3.9 * combK, 1.9, pal.accent);
       circF(0.2, -4.7 * combK, 2.2, pal.accent);
@@ -5464,7 +5839,7 @@ export class Renderer {
       for (const off of [-1.6, 0, 1.6]) {
         ctx.strokeStyle = pal.dark;
         ctx.lineWidth = 3.1;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         ctx.beginPath();
         ctx.moveTo(tailX, tailY);
         ctx.quadraticCurveTo(
@@ -5476,7 +5851,7 @@ export class Renderer {
     } else if (k === "porcos") {
       ctx.strokeStyle = pal.dark;
       ctx.lineWidth = 1.9;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.arc(tailX - 2.4, tailY + 0.6, 2.7,
         Math.PI * 0.4 + pose.tail * 0.5, Math.PI * 2.15 + pose.tail * 0.5);
@@ -5485,7 +5860,7 @@ export class Renderer {
       const wag = pose.tail * (k === "cachorros" ? 3.4 : 2);
       ctx.strokeStyle = k === "cachorros" ? pal.patch : pal.body;
       ctx.lineWidth = k === "cachorros" ? 3 : 2.6;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(tailX, tailY);
       ctx.quadraticCurveTo(
@@ -5503,7 +5878,7 @@ export class Renderer {
     } else { // vaca: rabo fino com tufo
       ctx.strokeStyle = mixColor(pal.body, pal.dark, 0.4);
       ctx.lineWidth = 2.1;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(tailX, tailY);
       ctx.quadraticCurveTo(
@@ -5519,7 +5894,7 @@ export class Renderer {
 
     // corpo com pelagem recortada na silhueta (manchas não vazam)
     if (k === "ovelhas") {
-      // lã em novelos: fileiras de círculos sombreados embaixo
+      // lã em cubos empilhados: fileiras de quadrados sombreados
       for (let row = 0; row < 3; row++) {
         const ry = cyB - bh * 0.52 + row * bh * 0.52;
         for (let i = 0; i < 6; i++) {
@@ -5528,25 +5903,10 @@ export class Renderer {
           circF(rx, ry, r, row === 2 ? pal.patch : pal.body);
         }
       }
-      ctx.strokeStyle = mixColor(pal.patch, "#8a7358", 0.4);
-      ctx.lineWidth = 1;
-      for (let i = 0; i < 6; i++) {
-        ctx.beginPath();
-        ctx.arc(-bw + 4 + i * (bw * 2 - 8) / 5, cyB - bh * 0.1, 3.4, 0.4, 2.5);
-        ctx.stroke();
-      }
-      // silhueta da lã riscada em arcos de tinta (lê de longe)
-      ctx.strokeStyle = "rgba(110,88,60,0.5)";
-      ctx.lineWidth = 1.3;
-      for (let i = 0; i < 6; i++) {
-        ctx.beginPath();
-        ctx.arc(-bw + 3.4 + i * (bw * 2 - 6.8) / 5, cyB - bh * 0.52,
-          4.9, Math.PI * 1.05, Math.PI * 1.95);
-        ctx.stroke();
-      }
     } else {
       ctx.save();
-      this.ell(0, cyB, bw, bh, pose.leg * 0.018);
+      ctx.beginPath();
+      ctx.rect(-bw, cyB - bh, bw * 2, bh * 2);
       ctx.clip();
       ctx.fillStyle = pal.body;
       ctx.fillRect(-bw - 2, cyB - bh - 2, bw * 2 + 4, bh * 2 + 4);
@@ -5581,55 +5941,54 @@ export class Renderer {
       ellF(-bw * 0.08, cyB - bh * 0.62, bw * 0.78, bh * 0.4,
         mixColor(pal.body, "#ffffff", 0.24));
       ctx.globalAlpha = 1;
-      // manchas chapadas da pelagem (variante manda, seed não
+      // manchas da pelagem (variante manda, seed não
       // entra: a mesma textura serve para todo indivíduo igual)
       for (let i = 0; i < 4; i++) {
         const wx = -bw * 0.72 + paperHash(variant, i * 3.1, 61) * bw * 1.44;
         const wy = cyB - bh * 0.55 + paperHash(i * 4.7, variant, 67) * bh * 1.05;
         ctx.fillStyle = i % 2
           ? "rgba(255,246,222,0.14)" : "rgba(96,68,40,0.11)";
-        this.ell(wx, wy, bw * 0.3, bh * 0.42, paperHash(variant + i, 2, 71) - 0.5);
-        ctx.fill();
+        ctx.fillRect(wx - bw * 0.3, wy - bh * 0.42, bw * 0.6, bh * 0.84);
       }
-      // fios de pelo/pelagem riscados em tinta fina no flanco
+      // fios de pelo riscados no flanco
       ctx.strokeStyle = "rgba(74,52,33,0.20)";
       ctx.lineWidth = 1;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       for (let i = 0; i < 6; i++) {
         const fx = -bw * 0.66 + i * bw * 0.24;
         const fy = cyB - bh * 0.34 + (i % 3) * bh * 0.3;
         ctx.beginPath();
         ctx.moveTo(fx, fy);
-        ctx.quadraticCurveTo(fx + 2.4, fy + 1.6, fx + 4.6, fy + 0.8);
+        ctx.lineTo(fx + 4.6, fy + 0.8);
         ctx.stroke();
       }
       ctx.restore();
+      // topo claro e lado sombreado do bloco do corpo
+      ctx.fillStyle = "rgba(255,248,225,0.22)";
+      ctx.fillRect(-bw, cyB - bh, bw * 2, 2.6);
+      ctx.fillStyle = "rgba(58,40,24,0.20)";
+      ctx.fillRect(bw - 3, cyB - bh, 3, bh * 2);
       ctx.strokeStyle = "rgba(74,52,33,0.52)";
       ctx.lineWidth = 1.5;
-      this.ell(0, cyB, bw, bh, pose.leg * 0.018);
-      ctx.stroke();
+      ctx.strokeRect(-bw, cyB - bh, bw * 2, bh * 2);
       if (k === "porcos") { // cerdas no dorso
         ctx.strokeStyle = mixColor(pal.body, pal.dark, 0.45);
         ctx.lineWidth = 1.1;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         for (let i = 0; i < 7; i++) {
           const bx = -bw * 0.62 + i * bw * 0.19;
-          const by = cyB - bh * Math.sqrt(Math.max(0, 1 - (bx / bw) ** 2)) + 0.6;
+          const by = cyB - bh + 0.6;
           ctx.beginPath();
           ctx.moveTo(bx, by);
           ctx.lineTo(bx - 1.1, by - 2.1);
           ctx.stroke();
         }
       }
-      if (k === "cavalos") { // ombro e anca marcados
+      if (k === "cavalos") { // ombro e anca marcados em retângulo
         ctx.strokeStyle = mixColor(pal.body, pal.dark, 0.4);
         ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.ellipse(bw * 0.52, cyB + bh * 0.08, bw * 0.3, bh * 0.78, 0.25, -0.6, 1.7);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(-bw * 0.58, cyB, bw * 0.34, bh * 0.84, -0.2, 2.2, 4.4);
-        ctx.stroke();
+        ctx.strokeRect(bw * 0.24, cyB - bh * 0.7, bw * 0.56, bh * 1.56);
+        ctx.strokeRect(-bw * 0.9, cyB - bh * 0.84, bw * 0.64, bh * 1.68);
       }
     }
     if (k === "vacas") { // úbere
@@ -5653,7 +6012,7 @@ export class Renderer {
     line(shoulderX, shoulderY, hx - 3.4, hy + 2.4, cfg.neckW,
       k === "ovelhas" ? pal.body : mixColor(pal.body, pal.dark, 0.08));
     if (k === "cavalos") {
-      // crina em mechas curvas ao longo do pescoço, balançando
+      // crina em blocos ao longo do pescoço, balançando
       for (let i = 0; i < 5; i++) {
         const t = i / 4;
         const mx = lerp(shoulderX - 1.8, hx - 5.6, t) + pose.tail * 0.8;
@@ -5683,7 +6042,7 @@ export class Renderer {
       ellF(3.4, -3.6, 3.6, 1.8, pal.patch, 0.45, true);
       ctx.strokeStyle = pal.accent;
       ctx.lineWidth = 2.5;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(-3.4, -4.6);
       ctx.quadraticCurveTo(-6.4, -8.6, -3.8, -11.4);
@@ -5736,7 +6095,7 @@ export class Renderer {
       // chifres curvados para trás
       ctx.strokeStyle = pal.accent;
       ctx.lineWidth = 2.4;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(-1.6, -4.4);
       ctx.quadraticCurveTo(-6.8, -8.8, -10.4, -5.4);
@@ -5758,7 +6117,7 @@ export class Renderer {
       if (variant < 2) {
         ctx.strokeStyle = pal.accent;
         ctx.lineWidth = 2;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         ctx.beginPath();
         ctx.moveTo(-1.8, -4.6);
         ctx.quadraticCurveTo(-5.4, -10.6, -9.6, -12.6);
@@ -5921,7 +6280,7 @@ export class Renderer {
           ctx.translate(x + ox, y + oy);
           ctx.scale(sc, sc);
           ctx.translate(-x, -y);
-          this.drawHouse({ x, y, w: 40, v: (Math.abs(ox) % 10) / 10 + 0.3, roof: region.id === "oasis" ? "#d8c49c" : PARCHMENT.terracotta });
+          this.drawHouse({ x, y, w: 40, v: (Math.abs(ox) % 10) / 10 + 0.3, roof: region.id === "oasis" ? "#d8c49c" : ORIG.terracotta });
           ctx.restore();
         }
         // mastro com bandeira do reino
@@ -5956,13 +6315,13 @@ export class Renderer {
       const tw = ctx.measureText(label).width + 16;
       const ly = y + 31;
       this.shadow(x, ly + 10, tw / 2, 3.6, 0.2);
-      ctx.fillStyle = "rgba(250,240,212,0.95)";
+      ctx.fillStyle = "rgba(46,34,22,0.9)";
       this.rr(x - tw / 2, ly - 9, tw, 18, 9);
       ctx.fill();
-      ctx.strokeStyle = founded ? "rgba(154,116,62,0.9)" : "rgba(122,92,56,0.65)";
+      ctx.strokeStyle = founded ? "rgba(217,164,65,0.8)" : "rgba(170,140,90,0.65)";
       ctx.lineWidth = 1.2;
       ctx.stroke();
-      ctx.fillStyle = PARCHMENT.ink;
+      ctx.fillStyle = "#f2e4bc";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(label, x, ly + 0.5);
@@ -6093,7 +6452,7 @@ export class Renderer {
         ctx.moveTo(-19.4, 0.4 + run * 1.8);
         ctx.lineTo(-21.2, 3.4 + run * 2);
         ctx.stroke();
-        // pernas em diagonal, pata arredondada
+        // pernas em diagonal, pata quadrada
         for (const [legX, sign, far] of [[-8, 1, 1], [-4, -1, 0], [5, -1, 1], [9, 1, 0]] as const) {
           const step = run * sign * 4.2;
           const col = far ? "#4c4a46" : "#625f59";
@@ -6205,7 +6564,7 @@ export class Renderer {
       ctx.fillStyle = "#2c2c34";
       this.poly([[x, y - 52], [x + 26, y - 46 + wave], [x, y - 38]]);
       ctx.fill();
-      ctx.fillStyle = "#c0392b";
+      ctx.fillStyle = "#b03a2a";
       this.circ(x + 8, y - 45 + wave * 0.4, 3.4);
       ctx.fill();
     }
@@ -6238,14 +6597,7 @@ export class Renderer {
     ctx.fillStyle = pal.plaza;
     this.ell(capX(), capY() + 8, r, r * 0.9);
     ctx.fill();
-    // calçamento chapado: anéis concêntricos definidos
-    for (const k of [0.82, 0.58, 0.34]) {
-      ctx.strokeStyle = "rgba(122,92,56,0.32)";
-      ctx.lineWidth = 1.4;
-      this.ell(capX(), capY() + 8, r * k, r * 0.9 * k);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = "rgba(101,74,44,0.55)";
+    ctx.strokeStyle = "rgba(130,100,62,0.4)";
     ctx.lineWidth = 2;
     this.ell(capX(), capY() + 8, r, r * 0.9);
     ctx.stroke();
@@ -6271,8 +6623,8 @@ export class Renderer {
         ctx.fill();
       }
     }
-    // MURALHA da vila fortificada (referência): paliçada de estacas
-    // de madeira pontudas com travessas, torres de pedra nos cantos
+    // MURALHA da vila fortificada: pano de pedra original com
+    // ameias, torres de pedra nos cantos
     // e PORTÕES desenhados ao sul (principal, caminho da praça) e ao
     // norte — folhas duplas entreabertas, torres com telhadinho e
     // estandarte. Só visual sobre a muralha existente: a simulação
@@ -6292,7 +6644,7 @@ export class Renderer {
           const px2 = gx + ux * half * side, py2 = gy + uy * half * side;
           creamWall(ctx, px2 - 9, py2 - 30, 18, 38, "#e6dcc4", false);
           roofSlope(ctx, px2, py2 - 46, py2 - 28, 2, 13,
-            "#c25428", "terracota");
+            "#a85b3a", "terracota");
           ctx.fillStyle = "#3a2c1c";
           ctx.fillRect(px2 - 2.4, py2 - 20, 4.8, 8);
         }
@@ -6304,14 +6656,14 @@ export class Renderer {
         ctx.moveTo(gx - ux * half, gy - uy * half - 24);
         ctx.quadraticCurveTo(gx, gy - 32, gx + ux * half, gy + uy * half - 24);
         ctx.stroke();
-        ctx.fillStyle = "#237a24";
+        ctx.fillStyle = "#35702c";
         this.poly([[gx - 6, gy - 31], [gx + 6, gy - 31],
           [gx + 6, gy - 17], [gx, gy - 21], [gx - 6, gy - 17]]);
         ctx.fill();
-        ctx.strokeStyle = PARCHMENT.inkLine;
+        ctx.strokeStyle = ORIG.inkLine;
         ctx.lineWidth = 1.2;
         ctx.stroke();
-        ctx.fillStyle = "#f2c53a";
+        ctx.fillStyle = "#e8b84a";
         this.circ(gx, gy - 26, 2.6);
         ctx.fill();
         // folhas duplas de tábuas com X, entreabertas (vão livre)
@@ -6326,7 +6678,7 @@ export class Renderer {
           ctx.fillStyle = "#8a6238";
           this.poly([[hx, hy - 20], [ex, ey - 19], [ex, ey + 7], [hx, hy + 8]]);
           ctx.fill();
-          ctx.strokeStyle = PARCHMENT.inkLine;
+          ctx.strokeStyle = ORIG.inkLine;
           ctx.lineWidth = 1.5;
           ctx.stroke();
           ctx.strokeStyle = "rgba(84,57,31,0.85)";
@@ -6340,41 +6692,44 @@ export class Renderer {
           ctx.fill();
         }
         // caminho de pedras atravessando o portão
-        ctx.fillStyle = "#d3ba8a";
+        ctx.fillStyle = "#c4ad82";
         for (let i = -2; i <= 2; i++) {
           this.ell(gx + Math.cos(ang) * i * 9, gy + Math.sin(ang) * i * 9 + 6,
             6.4, 3, ang);
           ctx.fill();
         }
       };
-      // estacas ao redor (pula os vãos dos portões)
-      const stakes = 150;
-      for (let i = 0; i < stakes; i++) {
-        const ang = (i / stakes) * Math.PI * 2;
-        const dSouth = Math.abs(Math.atan2(Math.sin(ang - Math.PI / 2),
-          Math.cos(ang - Math.PI / 2)));
-        const dNorth = Math.abs(Math.atan2(Math.sin(ang + Math.PI / 2),
-          Math.cos(ang + Math.PI / 2)));
-        if (dSouth < 0.155 || dNorth < 0.1) continue;
-        const x = capX() + Math.cos(ang) * RX;
-        const y = capY() + Math.sin(ang) * RY;
-        const hh = 21 + paperHash(i * 7, 3, 139) * 5;
-        ctx.fillStyle = i % 2 ? "#8a6540" : "#7a5636";
-        this.poly([[x - 3.4, y + 7], [x - 3.4, y - hh + 5],
-          [x, y - hh], [x + 3.4, y - hh + 5], [x + 3.4, y + 7]]);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(56,36,15,0.65)";
-        ctx.lineWidth = 1;
+      // muralha de pedra original em anel, com vãos nos portões
+      // sul/norte e ameias quadradinhas no topo do pano
+      for (const [a0, a1] of [
+        [Math.PI * 0.58, Math.PI * 1.42],
+        [Math.PI * 1.58, Math.PI * 2.42],
+      ] as const) {
+        ctx.strokeStyle = "#8f8678";
+        ctx.lineWidth = 11;
+        ctx.beginPath();
+        ctx.ellipse(capX(), capY(), RX - 2, RY - 2, 0, a0, a1);
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(90,82,70,0.7)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(capX(), capY(), RX + 2.5, RY + 2.5, 0, a0, a1);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(capX(), capY(), RX - 6.5, RY - 6.5, 0, a0, a1);
         ctx.stroke();
       }
-      // travessas horizontais da paliçada (dois anéis de tinta)
-      for (const [rr2, alpha] of [[1, 0.5], [0.995, 0.35]] as const) {
-        ctx.strokeStyle = `rgba(84,57,31,${alpha})`;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.ellipse(capX(), capY() - 9, RX * rr2, RY * rr2, 0,
-          Math.PI * 0.56, Math.PI * 2.44);
-        ctx.stroke();
+      ctx.fillStyle = "#9a9182";
+      for (let i = 0; i < 72; i++) {
+        const ang = (i / 72) * Math.PI * 2;
+        const dS = Math.abs(Math.atan2(Math.sin(ang - Math.PI / 2),
+          Math.cos(ang - Math.PI / 2)));
+        const dN = Math.abs(Math.atan2(Math.sin(ang + Math.PI / 2),
+          Math.cos(ang + Math.PI / 2)));
+        if (dS < 0.17 || dN < 0.11) continue;
+        const x = capX() + Math.cos(ang) * (RX - 2);
+        const y = capY() + Math.sin(ang) * (RY - 2);
+        ctx.fillRect(x - 3.4, y - 9, 6.8, 6.4); // ameia quadrada
       }
       // torres de pedra nos cantos/junções
       for (let i = 0; i < 8; i++) {
@@ -6382,14 +6737,14 @@ export class Renderer {
         const x = capX() + Math.cos(ang) * RX, y = capY() + Math.sin(ang) * RY;
         this.shadow(x, y + 9, 13, 4.4, 0.26);
         creamWall(ctx, x - 10, y - 34, 20, 42, "#e6dcc4", false);
-        roofSlope(ctx, x, y - 52, y - 32, 2.4, 14.5, "#c25428", "terracota");
+        roofSlope(ctx, x, y - 52, y - 32, 2.4, 14.5, "#a85b3a", "terracota");
         ctx.fillStyle = "#3a2c1c";
         ctx.fillRect(x - 2.6, y - 24, 5.2, 9);
         const wave = Math.sin(this.time * 4.6 + i * 1.7) * 2;
         ctx.strokeStyle = "#54391f";
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(x, y - 50); ctx.lineTo(x, y - 62); ctx.stroke();
-        ctx.fillStyle = "#237a24";
+        ctx.fillStyle = "#35702c";
         this.poly([[x, y - 62], [x + 15, y - 58.6 + wave], [x, y - 54.4]]);
         ctx.fill();
       }
@@ -6463,7 +6818,7 @@ export class Renderer {
         }
         ctx.restore();
         ctx.fillStyle = kind === "colheita" ? "#e8b84a" : "#f0e4c8";
-        for (let k = 0; k < 4; k++) { this.circ(x - 11 + k * 7.5, y + 3.5, 2.6); ctx.fill(); }
+        for (let k = 0; k < 4; k++) ctx.fillRect(x - 13.6 + k * 7.5, y + 0.9, 5.2, 5.2);
       }
     }
     {
@@ -6956,82 +7311,41 @@ export class Renderer {
   }
 
   private drawPeak(s: GameState, x: number, y: number, r: number) {
-    // Montanha vetorial da referência: triângulo azul-cinza com
-    // face clara à esquerda, UMA face de sombra à direita, neve
-    // branca no cume e contorno marrom uniforme — sem hachura.
+    // montanha de blocos: pirâmide em degraus quadrados, neve no topo
     const ctx = this.ctx;
     this.shadow(x, y + r * 0.52, r * 0.95, r * 0.2, 0.2);
-    const v = paperHash(x, y, 47);
-    const apexX = x + (v - 0.5) * r * 0.22;
-    const apexY = y - r * 0.98;
-    const baseY = y + r * 0.55;
-    const leftX = x - r * 1.02, rightX = x + r * 1.02;
-    // face clara (esquerda) e sombra única (direita)
-    ctx.fillStyle = s.season === 3 ? "#b8c8d4" : VECTOR.mountain;
-    this.poly([[leftX, baseY], [apexX, apexY], [x + r * 0.08, baseY]]);
-    ctx.fill();
-    ctx.fillStyle = s.season === 3 ? "#8aa2b2" : VECTOR.mountainShade;
-    this.poly([[apexX, apexY], [rightX, baseY], [x + r * 0.08, baseY]]);
-    ctx.fill();
-    // neve branca no cume (mais funda no inverno), borda em zigue
-    const snowK = s.season === 3 ? 0.42 : 0.27;
-    const snowY = apexY + (baseY - apexY) * snowK;
-    const snowL = apexX + (leftX - apexX) * snowK;
-    const snowR = apexX + (rightX - apexX) * snowK;
-    ctx.fillStyle = VECTOR.snow;
-    this.poly([
-      [apexX, apexY], [snowR, snowY],
-      [apexX + r * 0.16, snowY - r * 0.08], [apexX + r * 0.02, snowY + r * 0.02],
-      [apexX - r * 0.15, snowY - r * 0.07], [snowL, snowY],
-    ]);
-    ctx.fill();
-    // contorno uniforme do triângulo inteiro
-    ctx.strokeStyle = VECTOR.outline;
-    ctx.lineWidth = VECTOR.outlineWidth;
-    ctx.lineJoin = "round";
-    this.poly([[leftX, baseY], [apexX, apexY], [rightX, baseY]]);
-    ctx.stroke();
-    // pinheirinhos chapados do sopé
-    for (let i = 0; i < 3; i++) {
-      const px2 = x + (paperHash(x, i * 19, 109) - 0.5) * r * 1.7;
-      const ph2 = r * (0.22 + paperHash(i, y, 113) * 0.14);
-      ctx.fillStyle = VECTOR.pine;
-      this.poly([[px2 - ph2 * 0.42, baseY + 2], [px2, baseY + 2 - ph2],
-        [px2 + ph2 * 0.42, baseY + 2]]);
-      ctx.fill();
-      ctx.strokeStyle = VECTOR.outline;
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
+    const layers = 6;
+    const baseY = y + r * 0.55, topY = y - r * 0.92;
+    for (let i = 0; i < layers; i++) {
+      const t = i / layers;
+      const w = r * 2 * (1 - t * 0.82);
+      const ly = baseY - (baseY - topY) * ((i + 1) / layers);
+      const lh = (baseY - topY) / layers + 1;
+      const snow = s.season === 3 ? i >= layers - 2 : i >= layers - 1;
+      const col = snow ? "#f2f0e4" : i % 2 ? "#9a8f7c" : "#a89c88";
+      this.box(x - w / 2, ly, w, lh, col, 4);
+      // cascalho quadradinho no degrau
+      const sr = mulberry(Math.floor(x * 3 + y * 7 + i * 13));
+      ctx.fillStyle = "rgba(90,80,64,0.35)";
+      for (let k = 0; k < 3; k++) {
+        ctx.fillRect(x - w / 2 + sr() * (w - 8), ly + 2 + sr() * Math.max(2, lh - 6), 4.6, 3.4);
+      }
     }
   }
 
   private drawStump(x: number, y: number) {
     const ctx = this.ctx;
     this.shadow(x + 3, y + 5, 11, 4, 0.22);
-    ctx.fillStyle = "#8a6844";
-    this.poly([[x - 6.4, y + 5], [x - 5.2, y - 3], [x + 5.2, y - 3], [x + 6.4, y + 5]]);
-    ctx.fill();
-    ctx.strokeStyle = PARCHMENT.inkLine;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = "#d9ba8a";
-    this.ell(x, y - 3.4, 5.6, 2.6);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(122,92,56,0.75)";
-    ctx.lineWidth = 1.2;
-    this.ell(x, y - 3.4, 3.2, 1.4);
-    ctx.stroke();
+    ctx.fillStyle = "#7a5a38";
+    ctx.fillRect(x - 6, y - 3, 12, 8);
+    ctx.fillStyle = "#c9a86a";
+    ctx.fillRect(x - 6, y - 5, 12, 3.4);
+    ctx.strokeStyle = "rgba(94,66,38,0.8)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x - 3.6, y - 4.4, 7.2, 2.2);
     // brotinho teimoso no toco velho
-    ctx.strokeStyle = "#2ea84e";
-    ctx.lineWidth = 1.6;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(x + 4, y - 4);
-    ctx.quadraticCurveTo(x + 6, y - 8, x + 8.4, y - 8.6);
-    ctx.stroke();
-    ctx.fillStyle = "#57c93a";
-    this.ell(x + 8.8, y - 8.8, 2.8, 1.7, -0.5);
-    ctx.fill();
+    ctx.fillStyle = "#7ab84a";
+    ctx.fillRect(x + 3.4, y - 9, 3.4, 4.4);
   }
 
   private drawSapling(s: GameState, pal: Palette, sap: { x: number; y: number; ageDays: number; pine: boolean; v: number }) {
@@ -7040,35 +7354,15 @@ export class Renderer {
     const k = clamp(sap.ageDays / SAPLING_MATURE_DAYS, 0.06, 1);
     const h = 7 + k * 26;
     this.shadow(sap.x + 2, sap.y + 3, 5 + k * 8, 2.4 + k * 2.4, 0.2);
-    ctx.strokeStyle = PARCHMENT.timber;
-    ctx.lineWidth = 2.6;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(sap.x, sap.y + 2);
-    ctx.lineTo(sap.x, sap.y - h * 0.42);
-    ctx.stroke();
+    ctx.fillStyle = "#6e4f30";
+    ctx.fillRect(sap.x - 1.6, sap.y - h * 0.42, 3.2, h * 0.46);
     const col = sap.pine ? pal.pine : (sap.v > 0.5 ? pal.tree : pal.tree2);
     const w = 8 + k * 22;
-    if (sap.pine) {
-      for (let i = 0; i < 3; i++) {
-        const tw = w * (1 - i * 0.26);
-        const ty = sap.y - h * 0.3 - i * h * 0.26;
-        ctx.fillStyle = mixColor(col, "#16301f", i * 0.08);
-        this.poly([[sap.x - tw / 2, ty], [sap.x, ty - h * 0.42], [sap.x + tw / 2, ty]]);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(44,66,48,0.5)";
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-      }
-    } else {
-      roundCanopy(ctx, sap.x, sap.y - h * 0.72, w * 0.52, col,
-        mixColor(col, "#f2e8b8", 0.32), mixColor(col, "#2c4a2c", 0.32),
-        Math.floor(sap.x * 3 + sap.y));
-    }
+    this.box(sap.x - w / 2, sap.y - h, w, h * 0.62, mixColor(col, "#e8f2b0", 0.22), 3);
+    if (k > 0.45) this.box(sap.x - w * 0.34, sap.y - h - h * 0.3, w * 0.68, h * 0.4, col, 3);
     if (s.season === 0 && k < 0.3) {
       ctx.fillStyle = "#f2d06b";
-      this.circ(sap.x, sap.y - h - 3, 2.2); // florzinha da primavera
-      ctx.fill();
+      ctx.fillRect(sap.x - 1.6, sap.y - h - 4.6, 3.2, 3.2); // florzinha da primavera
     }
   }
 
@@ -7088,200 +7382,122 @@ export class Renderer {
   }
 
   private drawTree(s: GameState, pal: Palette, t: Tree) {
-    // Árvore vetorial: tronco marrom simples, copa redonda
-    // chapada por estação (pinheiro em 3 tiers triangulares
-    // chapados), balançando de leve com o vento.
+    // árvore de blocos estilo Minecraft: tronco quadrado e copa em cubos
+    // empilhados (pinheiro em degraus), balançando de leve com o vento
     const ctx = this.ctx;
+    // tronco balança a cada machadada de quem está derrubando esta árvore
     const beingChopped = this.agents.some((a) => a.mode === "work" && a.treeJob
       && Math.round(a.treeJob.x) === Math.round(t.x) && Math.round(a.treeJob.y) === Math.round(t.y));
     const sway = Math.sin(this.time * 1.15 + t.x * 0.06 + t.y * 0.04) * 1.3
       + (beingChopped ? Math.sin(this.time * 11) * 2.1 : 0);
     this.shadow(t.x + t.r * 0.18, t.y + t.r * 0.78, t.r * 1.02, t.r * 0.34, 0.26);
-    // tronco com raízes e veio de tinta
-    ctx.fillStyle = "#6e4a2c";
-    this.poly([
-      [t.x - t.r * 0.34, t.y + t.r * 0.82], [t.x - t.r * 0.13, t.y - t.r * 0.16],
-      [t.x + sway * 0.3, t.y - t.r * 0.34], [t.x + t.r * 0.15, t.y - t.r * 0.14],
-      [t.x + t.r * 0.36, t.y + t.r * 0.82], [t.x + t.r * 0.1, t.y + t.r * 0.66],
-      [t.x - t.r * 0.08, t.y + t.r * 0.66],
-    ]);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(48,30,12,0.85)";
-    ctx.lineWidth = 1.7;
-    ctx.stroke();
-    // dois galhos entrando na copa (forma definida, sem veio)
-    ctx.strokeStyle = "#54391f";
-    ctx.lineWidth = 2.6;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(t.x, t.y - t.r * 0.1);
-    ctx.lineTo(t.x - t.r * 0.55 + sway, t.y - t.r * 0.66);
-    ctx.moveTo(t.x, t.y - t.r * 0.12);
-    ctx.lineTo(t.x + t.r * 0.58 + sway, t.y - t.r * 0.64);
-    ctx.stroke();
+    // tronco quadrado com veio
+    ctx.fillStyle = "#6e4f30";
+    ctx.fillRect(t.x - 3, t.y - t.r * 0.1, 6, t.r * 0.92);
+    ctx.fillStyle = "#54391f";
+    ctx.fillRect(t.x + 1.2, t.y - t.r * 0.1, 1.8, t.r * 0.92);
+    ctx.fillStyle = "rgba(255,240,205,0.3)";
+    ctx.fillRect(t.x - 3, t.y - t.r * 0.1, 1.6, t.r * 0.92);
     if (t.pine) {
       const col = pal.pine;
-      // pinheiro da folha: 3 tiers triangulares chapados com
-      // contorno uniforme (antes: 5 camadas recortadas + fios de
-      // agulha por camada)
-      for (let i = 0; i < 3; i++) {
-        const w = t.r * (2.15 - i * 0.58);
-        const yy = t.y + t.r * 0.5 - i * t.r * 0.62;
-        const cxp = t.x + sway * i * 0.45;
-        ctx.fillStyle = i === 2 ? flatTint(col, 0.18) : flatShade(col, i * 0.1);
-        this.poly([[cxp - w / 2, yy], [cxp, yy - t.r * 0.95],
-          [cxp + w / 2, yy]]);
-        ctx.fill();
-        ctx.strokeStyle = VECTOR.outline;
-        ctx.lineWidth = 1.5;
-        ctx.lineJoin = "round";
-        ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        const w = t.r * (2.15 - i * 0.46);
+        const yy = t.y + t.r * 0.34 - i * t.r * 0.52;
+        this.box(t.x - w / 2 + sway * i * 0.4, yy - t.r * 0.42, w, t.r * 0.46,
+          i === 3 ? mixColor(col, "#ffffff", 0.14) : mixColor(col, "#16301f", i * 0.1), 4);
       }
       if (s.season === 3) {
-        ctx.fillStyle = "rgba(255,255,255,0.9)";
-        this.ell(t.x + sway * 1.2, t.y - t.r * 1.78, t.r * 0.34, t.r * 0.14);
-        ctx.fill();
-        this.ell(t.x - t.r * 0.4, t.y - t.r * 0.5, t.r * 0.4, t.r * 0.12, 0.3);
-        ctx.fill();
+        ctx.fillStyle = "rgba(248,250,252,0.75)";
+        ctx.fillRect(t.x - t.r * 0.42 + sway * 1.2, t.y - t.r * 1.72, t.r * 0.84, 4.4);
       }
       return;
     }
     const base = t.v > 0.5 ? pal.tree : pal.tree2;
+    const dark = mixColor(base, "#1e4020", 0.38);
+    const light = mixColor(base, "#e8f2b0", 0.26);
     const cx = t.x + sway;
-    if (s.season === 3 && t.v > 0.45) {
-      // árvore de inverno sem folha: galhos de tinta com neve
-      ctx.strokeStyle = "#5d4630";
-      ctx.lineCap = "round";
-      const branch = (x0: number, y0: number, ang: number, len: number, wdt: number, depth: number) => {
-        const x1 = x0 + Math.cos(ang) * len, y1 = y0 + Math.sin(ang) * len;
-        ctx.lineWidth = wdt;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.stroke();
-        if (depth <= 0) return;
-        branch(x1, y1, ang - 0.42, len * 0.68, wdt * 0.66, depth - 1);
-        branch(x1, y1, ang + 0.36, len * 0.72, wdt * 0.66, depth - 1);
-      };
-      branch(cx, t.y - t.r * 0.3, -Math.PI / 2 - 0.3, t.r * 0.85, 3.4, 3);
-      branch(cx, t.y - t.r * 0.3, -Math.PI / 2 + 0.34, t.r * 0.8, 3.2, 3);
-      ctx.fillStyle = "rgba(250,246,234,0.75)";
-      this.ell(cx - t.r * 0.4, t.y - t.r * 1.3, t.r * 0.42, t.r * 0.13, -0.4);
-      ctx.fill();
-      this.ell(cx + t.r * 0.42, t.y - t.r * 1.18, t.r * 0.38, t.r * 0.12, 0.4);
-      ctx.fill();
-      return;
+    // copa: cubo grande embaixo, cubo médio, cubo de luz no topo
+    this.box(cx - t.r * 1.02, t.y - t.r * 1.06, t.r * 2.04, t.r * 1.3, dark, 5);
+    this.box(cx - t.r * 0.86, t.y - t.r * 1.52, t.r * 1.72, t.r * 1.1, base, 5);
+    this.box(cx - t.r * 0.56, t.y - t.r * 1.94, t.r * 1.12, t.r * 0.78, light, 5);
+    // pontinhos de folha quadrados
+    const seedR = mulberry(Math.floor(t.x * 13 + t.y * 7));
+    for (let i = 0; i < 10; i++) {
+      ctx.fillStyle = seedR() > 0.5 ? "rgba(240,248,200,0.4)" : "rgba(24,52,26,0.35)";
+      const px = cx - t.r * 0.85 + seedR() * t.r * 1.7;
+      const py = t.y - t.r * 1.8 + seedR() * t.r * 1.5;
+      ctx.fillRect(px, py, 3.6, 3.6);
     }
-    roundCanopy(ctx, cx, t.y - t.r * 0.92, t.r * 1.06, base,
-      mixColor(base, "#f2e8b8", 0.3), mixColor(base, "#2c4a2c", 0.36),
-      Math.floor(t.x * 13 + t.y * 7));
-    const fruit = s.season === 0 && t.v > 0.7 ? "#f27aa8"
-      : s.season === 1 && t.v > 0.62 ? "#e02e3d"
-      : s.season === 2 && t.v > 0.55 ? "#f07f26" : null;
+    const fruit = s.season === 0 && t.v > 0.7 ? "#f0b8cc"
+      : s.season === 1 && t.v > 0.62 ? "#d94f3d"
+      : s.season === 2 && t.v > 0.55 ? "#d97a36" : null;
     if (fruit) {
       ctx.fillStyle = fruit;
       for (let i = 0; i < 7; i++) {
-        const ang = i * 0.9 + t.v * 7;
-        this.circ(cx + Math.cos(ang) * t.r * 0.8,
-          t.y - t.r * 0.92 + Math.sin(ang) * t.r * 0.66, 3);
-        ctx.fill();
+        const ang = i * 0.92 + t.v * 7;
+        ctx.fillRect(cx + Math.cos(ang) * t.r * 0.8 - 2.4, t.y - t.r * 1.05 + Math.sin(ang) * t.r * 0.62 - 2.4, 4.8, 4.8);
       }
     }
     if (s.season === 3) {
-      ctx.fillStyle = "rgba(255,255,255,0.85)";
-      this.ell(cx - t.r * 0.2, t.y - t.r * 1.86, t.r * 0.62, t.r * 0.17, -0.12);
-      ctx.fill();
+      ctx.fillStyle = "rgba(248,250,252,0.65)";
+      ctx.fillRect(cx - t.r * 0.56, t.y - t.r * 2.02, t.r * 1.12, 5);
     }
   }
 
   private drawHouse(h: House) {
-    // Casinha vetorial da folha: parede creme chapada, telhado
-    // terracota (ou palha no oásis), porta em arco, janela acesa
-    // à noite e fumaça branca.
+    // casinha de blocos: parede quadrada, telhado em degraus, porta e
+    // janela quadradas (janela acesa à noite), chaminé com fumaça
     const ctx = this.ctx;
     const w = h.w, d = w * 0.78;
     this.shadow(h.x + 3, h.y + d * 0.52, w * 0.56, 6.5, 0.28);
-    const wallY = h.y + d * 0.1, wallH = d * 0.46;
-    creamWall(ctx, h.x - w / 2 + 2, wallY, w - 4, wallH,
-      h.v > 0.5 ? PARCHMENT.wallCream : "#e9d6ae");
-    // fundação de pedra
-    ctx.fillStyle = PARCHMENT.stone;
-    this.rr(h.x - w / 2, wallY + wallH - 4.4, w, 5.4, 2);
-    ctx.fill();
-    ctx.strokeStyle = PARCHMENT.inkLine;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    const ridgeY = h.y - d * 0.62, eaveY = wallY + 3;
-    const style = h.roof === "#d8c49c" ? "palha" : "terracota";
-    roofSlope(ctx, h.x, ridgeY, eaveY, w * 0.27, w / 2 + 4.5, h.roof, style);
-    // porta em arco + janela de tinta
-    ctx.fillStyle = PARCHMENT.timber;
-    ctx.beginPath();
-    ctx.moveTo(h.x - 5, wallY + wallH);
-    ctx.lineTo(h.x - 5, wallY + wallH * 0.42);
-    ctx.quadraticCurveTo(h.x, wallY + wallH * 0.2, h.x + 5, wallY + wallH * 0.42);
-    ctx.lineTo(h.x + 5, wallY + wallH);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = PARCHMENT.inkLine;
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-    ctx.fillStyle = "#d9a441";
-    this.circ(h.x + 2.8, wallY + wallH * 0.68, 1.3);
-    ctx.fill();
+    this.box(h.x - w / 2 + 2, h.y + d * 0.16, w - 4, d * 0.4, h.v > 0.5 ? "#f0e2c2" : "#e6d2a8", 3);
+    // telhado em três degraus de bloco
+    const top = h.y - d * 0.66;
+    this.box(h.x - w / 2 - 4, top + d * 0.52, w + 8, d * 0.3, mixColor(h.roof, "#5d3420", 0.16), 4);
+    this.box(h.x - w * 0.42, top + d * 0.28, w * 0.84, d * 0.3, h.roof, 4);
+    this.box(h.x - w * 0.3, top + d * 0.04, w * 0.6, d * 0.3, mixColor(h.roof, "#ffffff", 0.1), 4);
+    // telhas quadradinhas
+    ctx.fillStyle = "rgba(90,48,28,0.3)";
+    for (let i = 0; i < 5; i++) ctx.fillRect(h.x - w / 2 + 4 + i * (w / 5), top + d * 0.6, 5, 4);
+    // porta e janela quadradas
+    ctx.fillStyle = "#6e4a2c";
+    ctx.fillRect(h.x - 4.6, h.y + d * 0.28, 9.2, d * 0.28);
+    ctx.fillStyle = "#e8b84a";
+    ctx.fillRect(h.x + 2.4, h.y + d * 0.4, 2.2, 2.2);
     const nightGlow = this.isNight() ? 1 : 0.55;
     ctx.fillStyle = `rgba(255,214,120,${nightGlow})`;
-    this.rr(h.x + w * 0.22, wallY + wallH * 0.3, 8.6, 9.4, 2.4);
-    ctx.fill();
-    ctx.strokeStyle = PARCHMENT.inkLine;
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
+    ctx.fillRect(h.x + w * 0.24, h.y + d * 0.3, 8.4, 8.4);
+    ctx.strokeStyle = "rgba(110,74,44,0.8)";
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(h.x + w * 0.24, h.y + d * 0.3, 8.4, 8.4);
     ctx.beginPath();
-    ctx.moveTo(h.x + w * 0.22 + 4.3, wallY + wallH * 0.3);
-    ctx.lineTo(h.x + w * 0.22 + 4.3, wallY + wallH * 0.3 + 9.4);
-    ctx.moveTo(h.x + w * 0.22, wallY + wallH * 0.3 + 4.7);
-    ctx.lineTo(h.x + w * 0.22 + 8.6, wallY + wallH * 0.3 + 4.7);
+    ctx.moveTo(h.x + w * 0.24 + 4.2, h.y + d * 0.3); ctx.lineTo(h.x + w * 0.24 + 4.2, h.y + d * 0.3 + 8.4);
     ctx.stroke();
-    // quintal: canteiro florido + pedras do caminho + lenha
-    ctx.fillStyle = "#2e8a34";
-    this.ell(h.x - w * 0.34, wallY + wallH + 2.6, 10, 4.2);
-    ctx.fill();
+    // quintal em quadradinhos: canteiro, pedras do caminho e lenha
+    ctx.fillStyle = "#4f7f3e";
+    ctx.fillRect(h.x - w * 0.44, h.y + d * 0.58, 20, 7);
     for (let i = 0; i < 6; i++) {
-      ctx.fillStyle = ["#f27aa8", "#f2b01e", "#ffffff"][i % 3]!;
-      this.circ(h.x - w * 0.34 - 7 + i * 2.9, wallY + wallH - 0.6 - (i % 2) * 2, 2);
-      ctx.fill();
+      ctx.fillStyle = ["#e08aa0", "#e8b84a", "#f2ead8"][i % 3]!;
+      ctx.fillRect(h.x - w * 0.42 + i * 3.4, h.y + d * 0.54 - (i % 2) * 2.4, 3, 3);
     }
-    ctx.fillStyle = "#d3ba8a";
+    ctx.fillStyle = "#c4ad82";
     for (let i = 0; i < 3; i++) {
-      this.ell(h.x + (i % 2 ? 2.4 : -2.4), wallY + wallH + 4.4 + i * 4.6,
-        5.6 - i * 0.7, 2.4);
-      ctx.fill();
+      ctx.fillRect(h.x - 5 + (i % 2 ? 3 : -3), h.y + d * 0.6 + i * 5, 10 - i * 1.4, 3.6);
     }
     if (h.v <= 0.42) {
       for (let i = 0; i < 3; i++) {
-        ctx.fillStyle = "#7a5230";
-        this.circ(h.x + w / 2 + 4 + (i % 2) * 6.4,
-          wallY + wallH - 2.6 - Math.floor(i / 2) * 6, 3.8);
-        ctx.fill();
-        ctx.fillStyle = "#dcbc84";
-        this.circ(h.x + w / 2 + 4 + (i % 2) * 6.4,
-          wallY + wallH - 2.6 - Math.floor(i / 2) * 6, 1.9);
-        ctx.fill();
+        this.box(h.x + w / 2 + 1 + (i % 2) * 7, h.y + d * 0.42 - Math.floor(i / 2) * 7,
+          6.4, 6.4, "#7a5230", 2);
+        ctx.fillStyle = "#c9a86a";
+        ctx.fillRect(h.x + w / 2 + 2.6 + (i % 2) * 7, h.y + d * 0.42 - Math.floor(i / 2) * 7 + 1.6, 3.2, 3.2);
       }
     }
     if (h.v > 0.42) {
-      // chaminé de pedra + fumaça em espiral de tinta
-      const chX = h.x + w * 0.27, chY = ridgeY + d * 0.16;
-      ctx.fillStyle = PARCHMENT.stone;
-      this.rr(chX - 3.8, chY - 11, 7.6, 13, 1.6);
-      ctx.fill();
-      ctx.strokeStyle = PARCHMENT.inkLine;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.fillStyle = PARCHMENT.stoneDark;
-      this.rr(chX - 4.8, chY - 13.4, 9.6, 3.4, 1.4);
-      ctx.fill();
-      this.inkSmoke(chX, chY - 15, h.v, 3, 0.82);
+      ctx.fillStyle = "#9a8a76";
+      ctx.fillRect(h.x + w * 0.26, top + d * 0.1, 7.4, 12);
+      ctx.fillStyle = "#7d7260";
+      ctx.fillRect(h.x + w * 0.26 + 4.6, top + d * 0.1, 2.8, 12);
+      this.inkSmoke(h.x + w * 0.26 + 3.5, top + d * 0.06, h.v, 3, 1);
     }
   }
 
@@ -7294,7 +7510,7 @@ export class Renderer {
     ctx.scale(0.94, 0.94);
     ctx.translate(-b.x, -b.y);
     const def = buildingById(b.type);
-    const roof = def?.roof ?? "#a85b3a";
+    const roof = originalRoofOf(b.type, def?.roof ?? "#a85b3a");
     const forgeChain = b.type === "forja" || b.type === "ferraria" || b.type === "fundicao";
     const levelScale = b.type === "casa" ? [0, 0.88, 1.04, 1.22][b.level ?? 1] ?? 1
       : forgeChain ? [0, 1, 1.07, 1.14][b.level ?? 1] ?? 1 : 1;
@@ -7328,12 +7544,16 @@ export class Renderer {
       const p = clamp(b.built, 0, 1);
       const baseY = b.y + h / 2;
       const wallTop = b.y - h / 2 + 12;
-      // terra mexida chapada ao redor do canteiro
-      ctx.fillStyle = "rgba(196,154,92,0.4)";
+      // terra mexida ao redor do canteiro, com borda suave
+      const dirt = ctx.createRadialGradient(b.x, b.y + 6, 8, b.x, b.y + 6, w * 0.95);
+      dirt.addColorStop(0, "rgba(166,128,82,0.55)");
+      dirt.addColorStop(0.72, "rgba(166,128,82,0.28)");
+      dirt.addColorStop(1, "rgba(166,128,82,0)");
+      ctx.fillStyle = dirt;
       this.ell(b.x, b.y + 8, w * 0.95, h * 0.78);
       ctx.fill();
       // fundação de pedra
-      ctx.fillStyle = PARCHMENT.stoneLight;
+      ctx.fillStyle = "#b8a888";
       this.rr(b.x - w / 2 - 2, baseY - 9, w + 4, 11, 3);
       ctx.fill();
       ctx.strokeStyle = "rgba(96,84,64,0.6)";
@@ -7391,7 +7611,7 @@ export class Renderer {
       const wallK = clamp((p - 0.42) / 0.32, 0, 1);
       if (wallK > 0) {
         const wh = (baseY - 6 - wallTop) * wallK;
-        ctx.fillStyle = PARCHMENT.wallCream;
+        ctx.fillStyle = ORIG.wallCream;
         this.rr(b.x - w / 2, baseY - 6 - wh, w, wh, 4);
         ctx.fill();
         ctx.strokeStyle = INK_SOFT;
@@ -7562,10 +7782,10 @@ export class Renderer {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.lineWidth = 4 * k;
-        ctx.strokeStyle = "rgba(250,240,212,0.9)";
+        ctx.strokeStyle = "rgba(36,26,16,0.85)";
         const label = `${def?.name ?? "Obra"} · ${stage} ${Math.round(p * 100)}%`;
         ctx.strokeText(label, b.x, baseY + 26 * k);
-        ctx.fillStyle = PARCHMENT.ink;
+        ctx.fillStyle = "#ffe9b8";
         ctx.fillText(label, b.x, baseY + 26 * k);
       }
     } else if (b.type === "espantalho" || b.type === "colmeia" || b.type === "composteira" || b.type === "caixa-entregas"
@@ -7574,108 +7794,97 @@ export class Renderer {
       // obras miúdas do vale têm corpo próprio, sem cara de casinha
       this.drawBuildingDetail(s, b, w, h);
     } else {
-      // Casco vetorial (vale para todo o catálogo; o detalhe de
-      // cada tipo desenha por cima): parede creme chapada,
-      // fundação de pedra, telhado pelo estilo do tipo
-      // (terracota/palha/ardósia azul/pedra/cobre), porta em arco
-      // e janelas acesas à noite.
-      const wallY = b.y - h / 2 + 12, wallH = h - 12;
+      // Casco original de blocos (vale para todo o catálogo, incl.
+      // galpão/joalheria/estábulo/fundição/treinamento/escola; o
+      // detalhe de cada tipo desenha por cima): parede quadrada,
+      // fundação de pedra, enxaimel, telhado em degraus, porta e
+      // janelas quadradas acesas à noite.
       const stoneWall = b.type === "torre" || b.type === "muralha"
         || b.type === "quartel" || b.type === "templo"
-        || b.type === "biblioteca" || b.type === "hospital";
-      creamWall(ctx, b.x - w / 2, wallY, w, wallH,
-        stoneWall ? "#f0e2c2" : PARCHMENT.wallCream, !stoneWall);
-      ctx.fillStyle = PARCHMENT.stone;
+        || b.type === "biblioteca" || b.type === "hospital"
+        || b.type === "fundicao" || b.type === "joalheria";
+      if (stoneWall) {
+        creamWall(ctx, b.x - w / 2, b.y - h / 2 + 12, w, h - 12,
+          "#f0e2c2", false);
+      } else {
+        this.box(b.x - w / 2, b.y - h / 2 + 12, w, h - 12, "#f2e4c0", 4);
+      }
+      ctx.fillStyle = "#9a8f7c";
       this.rr(b.x - w / 2 - 1.5, b.y + h / 2 - 7, w + 3, 7.5, 2.4);
       ctx.fill();
-      ctx.strokeStyle = PARCHMENT.inkLine;
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      const ridgeY = b.y - h / 2 - 15, eaveY = wallY + 4;
-      roofSlope(ctx, b.x, ridgeY, eaveY, w * 0.26, w / 2 + 5.5,
-        roof, roofStyleOf(b.type));
-      // porta em arco e janelas (acesas à noite)
-      ctx.fillStyle = PARCHMENT.timber;
-      ctx.beginPath();
-      ctx.moveTo(b.x - 6, b.y + h / 2 - 1);
-      ctx.lineTo(b.x - 6, b.y + h / 2 - 14);
-      ctx.quadraticCurveTo(b.x, b.y + h / 2 - 20, b.x + 6, b.y + h / 2 - 14);
-      ctx.lineTo(b.x + 6, b.y + h / 2 - 1);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = PARCHMENT.inkLine;
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      ctx.fillStyle = "#d9a441";
-      this.circ(b.x + 3.2, b.y + h / 2 - 9, 1.4);
-      ctx.fill();
-      ctx.fillStyle = this.isNight() ? "#ffd98a" : "#b8ccd2";
-      for (const wx of [b.x - w / 2 + 8, b.x + w / 2 - 17.4]) {
-        this.rr(wx, b.y + 2, 9.4, 10.4, 2.6);
-        ctx.fill();
-        ctx.strokeStyle = PARCHMENT.inkLine;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
+      if (!stoneWall) {
+        ctx.strokeStyle = "rgba(110,74,44,0.55)";
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.moveTo(wx + 4.7, b.y + 2);
-        ctx.lineTo(wx + 4.7, b.y + 12.4);
+        ctx.moveTo(b.x - w / 2 + 3, b.y - h / 2 + 15); ctx.lineTo(b.x - w / 2 + 3, b.y + h / 2 - 6);
+        ctx.moveTo(b.x + w / 2 - 3, b.y - h / 2 + 15); ctx.lineTo(b.x + w / 2 - 3, b.y + h / 2 - 6);
+        ctx.moveTo(b.x - w / 2 + 3, b.y + 1); ctx.lineTo(b.x + w / 2 - 3, b.y + 1);
         ctx.stroke();
       }
+      // telhado em degraus de bloco, como construção do Minecraft
+      const roofTop = b.y - h / 2 - 16;
+      this.box(b.x - w / 2 - 5, roofTop + 20, w + 10, 10, mixColor(roof, "#4a2c18", 0.2), 4);
+      this.box(b.x - w * 0.42, roofTop + 11, w * 0.84, 10, roof, 4);
+      this.box(b.x - w * 0.3, roofTop + 2, w * 0.6, 10, mixColor(roof, "#ffffff", 0.1), 4);
+      ctx.fillStyle = "rgba(80,44,24,0.32)";
+      for (let i = 0; i < 6; i++) {
+        ctx.fillRect(b.x - w / 2 + 3 + i * (w / 6), roofTop + 24, 6, 4.4);
+      }
+      // porta e janelas quadradas (acesas à noite)
+      ctx.fillStyle = "#6e4a2c";
+      ctx.fillRect(b.x - 6, b.y + h / 2 - 18, 12, 18);
+      ctx.fillStyle = "#e8b84a";
+      ctx.fillRect(b.x + 3.4, b.y + h / 2 - 10, 2.6, 2.6);
+      ctx.fillStyle = this.isNight() ? "#ffd98a" : "#b8ccd2";
+      ctx.fillRect(b.x - w / 2 + 8, b.y + 2, 9.4, 9.4);
+      ctx.fillRect(b.x + w / 2 - 17.4, b.y + 2, 9.4, 9.4);
+      ctx.strokeStyle = "rgba(110,74,44,0.7)";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(b.x - w / 2 + 8, b.y + 2, 9.4, 9.4);
+      ctx.strokeRect(b.x + w / 2 - 17.4, b.y + 2, 9.4, 9.4);
       this.drawBuildingDetail(s, b, w, h);
-      // quintal da folha de construções: caminho de pedras, canteiro
-      // florido, barril/caixa e lenha — varia por posição (seed),
-      // igual no Canvas e no bake, sem textura nova por indivíduo
+      // quintal em quadradinhos: caminho de pedras, canteiro
+      // florido, barril e lenha — varia por posição (seed), igual
+      // no Canvas e no bake, sem textura nova por indivíduo
       {
         const v = paperHash(Math.round(b.x), Math.round(b.y), 127);
-        ctx.fillStyle = "#e3c184";
+        ctx.fillStyle = "#c4ad82";
         for (let i = 0; i < 3; i++) {
-          this.ell(b.x + (v - 0.5) * 6, b.y + h / 2 + 4 + i * 5.4,
-            6.4 - i * 0.8, 2.7, (v - 0.5) * 0.5);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(96,74,44,0.55)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
+          ctx.fillRect(b.x - 6 + (v - 0.5) * 6 + (i % 2 ? 2 : -2),
+            b.y + h / 2 + 3 + i * 5.4, 12 - i * 1.6, 3.8);
         }
         for (const side of [-1, 1]) {
           const fx = b.x + side * (w / 2 - 7);
-          ctx.fillStyle = "#2e8a34";
-          this.ell(fx, b.y + h / 2 - 1, 9, 4.6);
-          ctx.fill();
-          const cols = ["#f27aa8", "#f2b01e", "#ffffff", "#e02e3d"];
+          ctx.fillStyle = "#4f7f3e";
+          ctx.fillRect(fx - 9, b.y + h / 2 - 4, 18, 6);
+          const cols = ["#e8a8bf", "#e8c85a", "#f2ead8", "#d94f3d"];
           for (let i = 0; i < 5; i++) {
             ctx.fillStyle = cols[Math.floor(paperHash(b.x + side, i * 7, 131) * 4)]!;
-            this.circ(fx - 6 + i * 3.1, b.y + h / 2 - 3.4
-              - paperHash(i, b.y, 137) * 2.6, 1.9);
-            ctx.fill();
+            ctx.fillRect(fx - 7.4 + i * 3.1,
+              b.y + h / 2 - 6 - paperHash(i, b.y, 137) * 2.6, 3, 3);
           }
         }
         if (v > 0.38) { // barril de tábuas com aros
           const bx = b.x + w / 2 + 7, by = b.y + h / 2 - 6;
-          ctx.fillStyle = "#8a6540";
-          this.rr(bx - 5, by - 7, 10, 13, 3);
-          ctx.fill();
-          ctx.strokeStyle = PARCHMENT.inkLine;
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
+          this.box(bx - 5, by - 7, 10, 13, "#8a6540", 2);
           ctx.strokeStyle = "#4a3826";
+          ctx.lineWidth = 1.6;
           ctx.beginPath();
           ctx.moveTo(bx - 5, by - 3); ctx.lineTo(bx + 5, by - 3);
           ctx.moveTo(bx - 5, by + 3); ctx.lineTo(bx + 5, by + 3);
           ctx.stroke();
-        } else { // pilha de lenha
-          const bx = b.x - w / 2 - 8, by = b.y + h / 2 - 3;
+        } else { // pilha de lenha em blocos
+          const bx = b.x - w / 2 - 12, by = b.y + h / 2 - 8;
           for (let i = 0; i < 4; i++) {
-            ctx.fillStyle = "#7a5230";
-            this.circ(bx + (i % 2) * 7, by - Math.floor(i / 2) * 6.4, 4);
-            ctx.fill();
-            ctx.fillStyle = "#dcbc84";
-            this.circ(bx + (i % 2) * 7, by - Math.floor(i / 2) * 6.4, 2);
-            ctx.fill();
+            this.box(bx + (i % 2) * 7, by - Math.floor(i / 2) * 7,
+              6.4, 6.4, "#7a5230", 2);
+            ctx.fillStyle = "#c9a86a";
+            ctx.fillRect(bx + 1.6 + (i % 2) * 7,
+              by + 1.6 - Math.floor(i / 2) * 7, 3.2, 3.2);
           }
         }
       }
     }
-    // sem véu no pé da obra: a sombra chapada já assenta a casa
     if (isSelected) {
       ctx.strokeStyle = "#e8b84a";
       ctx.lineWidth = 4.6;
@@ -7695,7 +7904,7 @@ export class Renderer {
       case "templo": {
         // igreja da vila fortificada: torre de pedra, pináculo
         // azul-ardósia alto, sino, vitral em arco e cruz dourada
-        creamWall(ctx, b.x - 11, top - 26, 22, 40, PARCHMENT.wallCream, false);
+        creamWall(ctx, b.x - 11, top - 26, 22, 40, ORIG.wallCream, false);
         ctx.fillStyle = "#3a2c1c";
         ctx.beginPath();
         ctx.moveTo(b.x - 5.4, top + 2);
@@ -7707,7 +7916,7 @@ export class Renderer {
         ctx.fillStyle = "#d9a441";
         this.circ(b.x, top - 9, 3.2);
         ctx.fill();
-        roofSlope(ctx, b.x, top - 58, top - 24, 2.2, 15.5, PARCHMENT.slate, "ardosia");
+        roofSlope(ctx, b.x, top - 58, top - 24, 2.2, 15.5, ORIG.slate, "ardosia");
         ctx.strokeStyle = "#c9973f";
         ctx.lineWidth = 2.6;
         ctx.lineCap = "round";
@@ -7726,7 +7935,7 @@ export class Renderer {
           ctx.lineTo(vx + 4.4, b.y + 14);
           ctx.closePath();
           ctx.fill();
-          ctx.strokeStyle = PARCHMENT.inkLine;
+          ctx.strokeStyle = ORIG.inkLine;
           ctx.lineWidth = 1.3;
           ctx.stroke();
         }
@@ -7734,7 +7943,7 @@ export class Renderer {
       }
       case "mercado": {
         for (let i = 0; i < 6; i++) {
-          ctx.fillStyle = i % 2 ? "#f2e4c0" : "#d63a2a";
+          ctx.fillStyle = i % 2 ? "#f2e4c0" : "#b83a32";
           ctx.fillRect(b.x - w / 2 + 3 + i * 10.4, b.y + h / 2 - 26, 10.4, 11);
         }
         ctx.strokeStyle = "rgba(120,60,40,0.5)";
@@ -7758,7 +7967,7 @@ export class Renderer {
         ctx.lineTo(b.x, top - 26);
         ctx.stroke();
         const wave = Math.sin(this.time * 5 + b.x) * 3;
-        ctx.fillStyle = "#d63a2a";
+        ctx.fillStyle = "#b83a32";
         this.poly([[b.x, top - 26], [b.x + 19, top - 21 + wave], [b.x, top - 15]]);
         ctx.fill();
         break;
@@ -7778,8 +7987,8 @@ export class Renderer {
         break;
       }
       case "moinho": {
-        // moinho da referência: RODA D'ÁGUA lateral girando sobre o
-        // canal turquesa, com respingo de espuma e sacos de farinha
+        // moinho: RODA D'ÁGUA lateral girando sobre o
+        // canal, com respingo de espuma e sacos de farinha
         const wx = b.x + w / 2 + 4, wy = b.y + 8;
         ctx.fillStyle = WATER_PAINT.mid;
         this.ell(wx, wy + 15, 19, 6.4);
@@ -7829,7 +8038,7 @@ export class Renderer {
         break;
       }
       case "hospital": {
-        ctx.fillStyle = "#d63a2a";
+        ctx.fillStyle = "#b83a32";
         this.rr(b.x - 3.2, b.y - 12, 6.4, 19, 2);
         ctx.fill();
         this.rr(b.x - 9.5, b.y - 5.8, 19, 6.4, 2);
@@ -7901,8 +8110,7 @@ export class Renderer {
         for (let i = 0; i < 3; i++) {
           const ph = (this.time * 0.22 + i / 3) % 1;
           ctx.fillStyle = `rgba(220,214,204,${(0.55 * cycleEnvelope(ph)).toFixed(3)})`;
-          this.circ(b.x + w * 0.22 + 4.5 + ph * 10, top - ph * 30, 3.4 + ph * 6);
-          ctx.fill();
+          ctx.fillRect(b.x + w * 0.22 + 4.5 + ph * 10 - (3.4 + ph * 6), top - ph * 30 - (3.4 + ph * 6), (3.4 + ph * 6) * 2, (3.4 + ph * 6) * 2);
         }
         break;
       }
@@ -7917,13 +8125,13 @@ export class Renderer {
           ctx.fillStyle = "#7fa653";
           this.rr(b.x - w / 2 - 9, b.y + h / 2, 20, 13, 3);
           ctx.fill();
-          ctx.fillStyle = "#e07a2c";
+          ctx.fillStyle = "#c97a3a";
           for (let i = 0; i < 4; i++) { this.circ(b.x - w / 2 - 4 + i * 5.4, b.y + h / 2 + 6.4, 1.9); ctx.fill(); }
           if (lvl >= 3) {
             ctx.fillStyle = "#c9b48c";
             this.rr(b.x - 5, b.y + h / 2 - 2, 10, 20, 3);
             ctx.fill();
-            ctx.fillStyle = "#9aa3a8";
+            ctx.fillStyle = "#9a8f7c";
             this.rr(b.x - w / 2, b.y + h / 2 - 12, w, 12, 3);
             ctx.fill();
           }
@@ -7931,7 +8139,7 @@ export class Renderer {
         ctx.fillStyle = "#9c8a6e";
         this.rr(b.x + w * 0.24, top + 2, 9.4, 18, 2);
         ctx.fill();
-        ctx.strokeStyle = PARCHMENT.inkLine;
+        ctx.strokeStyle = ORIG.inkLine;
         ctx.lineWidth = 1.3;
         ctx.stroke();
         ctx.strokeStyle = "rgba(84,68,48,0.7)";
@@ -7945,8 +8153,7 @@ export class Renderer {
         for (let i = 0; i < 3; i++) {
           const ph = (this.time * 0.18 + i / 2 + b.x * 0.01) % 1;
           ctx.fillStyle = `rgba(246,242,234,${(0.5 * cycleEnvelope(ph)).toFixed(3)})`;
-          this.circ(b.x + w * 0.24 + 4 + ph * 11, top + 2 - ph * 24, 3 + ph * 5.6);
-          ctx.fill();
+          ctx.fillRect(b.x + w * 0.24 + 4 + ph * 11 - (3 + ph * 5.6), top + 2 - ph * 24 - (3 + ph * 5.6), (3 + ph * 5.6) * 2, (3 + ph * 5.6) * 2);
         }
         break;
       }
@@ -7982,7 +8189,7 @@ export class Renderer {
       }
       case "queijaria": {
         // roda de queijo na fachada
-        ctx.fillStyle = "#f2c53a";
+        ctx.fillStyle = "#e8b84a";
         this.circ(b.x + 16, b.y - 6, 8.4);
         ctx.fill();
         ctx.strokeStyle = "#c98f2e";
@@ -8018,7 +8225,7 @@ export class Renderer {
         ctx.moveTo(b.x, top - 62);
         ctx.lineTo(b.x, top - 78);
         ctx.stroke();
-        ctx.fillStyle = "#d63a2a";
+        ctx.fillStyle = "#b83a32";
         this.poly([[b.x, top - 78], [b.x + 16, top - 73 + wave], [b.x, top - 67]]);
         ctx.fill();
         break;
@@ -8050,8 +8257,7 @@ export class Renderer {
         for (let i = 0; i < 3; i++) {
           const ph = (this.time * 0.3 + i / 3) % 1;
           ctx.fillStyle = `rgba(200,192,182,${(0.55 * cycleEnvelope(ph)).toFixed(3)})`;
-          this.circ(b.x + w * 0.22 + 4.5 + ph * 11, top - 2 - ph * 30, 3.4 + ph * 6.4);
-          ctx.fill();
+          ctx.fillRect(b.x + w * 0.22 + 4.5 + ph * 11 - (3.4 + ph * 6.4), top - 2 - ph * 30 - (3.4 + ph * 6.4), (3.4 + ph * 6.4) * 2, (3.4 + ph * 6.4) * 2);
         }
         break;
       }
@@ -8100,8 +8306,7 @@ export class Renderer {
         for (let i = 0; i < 3; i++) {
           const ph = (this.time * 0.26 + i / 3) % 1;
           ctx.fillStyle = `rgba(210,204,196,${(0.55 * cycleEnvelope(ph)).toFixed(3)})`;
-          this.circ(b.x + w * 0.22 + 4.5 + ph * 11, top - 2 - ph * 30, 3.4 + ph * 6.4);
-          ctx.fill();
+          ctx.fillRect(b.x + w * 0.22 + 4.5 + ph * 11 - (3.4 + ph * 6.4), top - 2 - ph * 30 - (3.4 + ph * 6.4), (3.4 + ph * 6.4) * 2, (3.4 + ph * 6.4) * 2);
         }
         break;
       }
@@ -8121,8 +8326,7 @@ export class Renderer {
         for (let i = 0; i < 2; i++) {
           const ph = (this.time * 0.2 + i / 2 + b.x * 0.01) % 1;
           ctx.fillStyle = `rgba(250,244,230,${(0.5 * cycleEnvelope(ph)).toFixed(3)})`;
-          this.circ(b.x - 14 + ph * 10, top + 4 - ph * 24, 3 + ph * 5.4);
-          ctx.fill();
+          ctx.fillRect(b.x - 14 + ph * 10 - (3 + ph * 5.4), top + 4 - ph * 24 - (3 + ph * 5.4), (3 + ph * 5.4) * 2, (3 + ph * 5.4) * 2);
         }
         break;
       }
@@ -8147,10 +8351,10 @@ export class Renderer {
       }
       case "tecelagem": {
         // tecidos coloridos secando na fachada
-        const cols = ["#d63a2a", "#5f8a8c", "#e8b84a", "#7a4a72"];
+        const cols = ["#b83a32", "#5f8a8c", "#e8b84a", "#7a4a72"];
         for (let i = 0; i < 4; i++) {
           const sway = Math.sin(this.time * 2.4 + i * 1.6 + b.x) * 2.2;
-          ctx.fillStyle = cols[i] ?? "#d63a2a";
+          ctx.fillStyle = cols[i] ?? "#b83a32";
           this.poly([
             [b.x - 24 + i * 13, b.y - 12],
             [b.x - 13 + i * 13, b.y - 12],
@@ -8166,7 +8370,7 @@ export class Renderer {
         ctx.fillStyle = "#f2ead8";
         this.rr(b.x - 11, top - 52, 22, 60, 4);
         ctx.fill();
-        ctx.fillStyle = "#d63a2a";
+        ctx.fillStyle = "#b83a32";
         ctx.fillRect(b.x - 11, top - 40, 22, 10);
         ctx.fillRect(b.x - 11, top - 20, 22, 10);
         ctx.strokeStyle = INK_SOFT;
@@ -8235,7 +8439,7 @@ export class Renderer {
         ctx.fillStyle = "#8a6a45";
         this.rr(b.x - 5.4, bucketY, 10.8, 9.6, 2);
         ctx.fill();
-        ctx.fillStyle = frozen ? "#d8e6e4" : PARCHMENT.turquoise;
+        ctx.fillStyle = frozen ? "#d8e6e4" : ORIG.turquoise;
         ctx.fillRect(b.x - 4.4, bucketY + 1.2, 8.8, 2.6);
         ctx.strokeStyle = "#54391f";
         ctx.lineWidth = 2.4;
@@ -8440,7 +8644,7 @@ export class Renderer {
         ctx.fillStyle = "#7a4a2c";
         this.rr(b.x + w / 2 + 3 + sway, b.y - 12, 15, 17, 2.4);
         ctx.fill();
-        ctx.fillStyle = "#f2c53a";
+        ctx.fillStyle = "#e8b84a";
         this.circ(b.x + w / 2 + 10.5 + sway, b.y - 4, 4.2);
         ctx.fill();
         ctx.fillStyle = "#8a6a45";
@@ -8507,7 +8711,7 @@ export class Renderer {
         for (let i = 0; i < 6; i++) {
           const a = this.time * (1.6 + i * 0.14) + i * 1.13 + b.x;
           const bx = b.x + Math.cos(a) * (24 + i * 2.4), by = b.y - 16 + Math.sin(a * 1.7) * 11;
-          ctx.fillStyle = "#f2c53a";
+          ctx.fillStyle = "#e8b84a";
           this.ell(bx, by, 3.4, 2.6, Math.cos(a) * 0.5); ctx.fill();
           ctx.strokeStyle = "#5d4028"; ctx.lineWidth = 1.3;
           ctx.beginPath(); ctx.moveTo(bx - 0.8, by - 2.4); ctx.lineTo(bx - 0.8, by + 2.4); ctx.stroke();
@@ -8592,8 +8796,7 @@ export class Renderer {
         for (let i = 0; i < 5; i++) {
           const ph = (this.time * 0.34 + i / 5) % 1;
           ctx.fillStyle = `rgba(120,112,104,${(0.6 * cycleEnvelope(ph)).toFixed(3)})`;
-          this.circ(b.x + w * 0.26 + 6.5 + ph * 16, top + 8 - chimH - ph * 38, 4 + ph * 8);
-          ctx.fill();
+          ctx.fillRect(b.x + w * 0.26 + 6.5 + ph * 16 - (4 + ph * 8), top + 8 - chimH - ph * 38 - (4 + ph * 8), (4 + ph * 8) * 2, (4 + ph * 8) * 2);
         }
         // forno de fundir com boca larga e halo quente
         ctx.fillStyle = `rgba(255,150,60,${(0.22 * flick).toFixed(3)})`;
@@ -8694,7 +8897,7 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(b.x + w / 2 + 12, b.y - 30, 10.4, Math.PI, Math.PI * 2);
         ctx.fill();
-        // fardos de feno redondos na frente
+        // fardos de feno na frente
         for (const [ox, oy, r] of [[-w / 2 - 8, 16, 9], [-w / 2 + 8, 20, 7.4]] as [number, number, number][]) {
           ctx.fillStyle = "#e0c06a";
           this.circ(b.x + ox, b.y + oy, r);
@@ -8723,7 +8926,7 @@ export class Renderer {
         ctx.strokeStyle = "#6e4a2c";
         ctx.lineWidth = 2;
         ctx.stroke();
-        const gemCols = ["#9a5ac8", "#e8a83a", "#c8323c", "#2e9a5a", "#eef2f6"];
+        const gemCols = ["#7a4a9d", "#e8a83a", "#b83a32", "#5f9680", "#eef2f6"];
         gemCols.forEach((col, i) => {
           const gx = b.x - 16 + i * 8, gy = b.y + 11.5;
           ctx.fillStyle = col;
@@ -8742,11 +8945,11 @@ export class Renderer {
         ctx.lineTo(b.x + w / 2 + 8, top + 20);
         ctx.stroke();
         const sway = Math.sin(this.time * 1.8 + b.x) * 1.6;
-        ctx.fillStyle = "#8a5aa8";
+        ctx.fillStyle = "#7a4a9d";
         this.poly([[b.x + w / 2 + 8 + sway, top + 20], [b.x + w / 2 + 16 + sway, top + 28],
           [b.x + w / 2 + 8 + sway, top + 40], [b.x + w / 2 + sway, top + 28]]);
         ctx.fill();
-        ctx.fillStyle = "#c9a0e8";
+        ctx.fillStyle = "#c9a8e8";
         this.poly([[b.x + w / 2 + 8 + sway, top + 20], [b.x + w / 2 + 8 + sway, top + 40],
           [b.x + w / 2 + sway, top + 28]]);
         ctx.fill();
@@ -8859,7 +9062,7 @@ export class Renderer {
             [dx - 4.4, dy - 10.8 - bobT], [dx + 4.4, dy - 10.8 - bobT],
             [dx + 4.9, dy - 2.4], [dx, dy - 1.4], [dx - 4.9, dy - 2.4],
           ], "#a83232", i + 3, 1.3);
-          // escudo redondo de treino no outro braço
+          // escudo de treino no outro braço
           washEllipse(ctx, dx - 6.4, dy - 6.6 - bobT, 3.1, 4.6, "#8a6540", 0.06, i, 1.3);
           washEllipse(ctx, dx - 6.4, dy - 6.6 - bobT, 1.4, 1.4, "#d9a441", 0, i + 2, 1);
           washEllipse(ctx, dx + 0.4, dy - 14.6 - bobT, 3.7, 3.9, "#e8b88a", 0, i + 4, 1.2);
@@ -8888,7 +9091,7 @@ export class Renderer {
         break;
       }
       case "praca-fonte": {
-        // calçamento redondo, bancos e lamparinas ao redor da fonte
+        // calçamento, bancos e lamparinas ao redor da fonte
         ctx.fillStyle = "#c9b48c";
         this.ell(b.x, b.y + 14, w * 0.66, 34);
         ctx.fill();
@@ -8908,7 +9111,7 @@ export class Renderer {
         this.ell(b.x, b.y + 8, 36, 15);
         ctx.fill();
         const frozenF = this.riverVis.frozen;
-        ctx.fillStyle = frozenF ? "#d8e6e4" : PARCHMENT.turquoise;
+        ctx.fillStyle = frozenF ? "#d8e6e4" : ORIG.turquoise;
         this.ell(b.x, b.y + 8, 30, 11.6);
         ctx.fill();
         ctx.fillStyle = "rgba(220,245,240,0.65)";
@@ -8951,7 +9154,7 @@ export class Renderer {
         ctx.fillStyle = "#b8ae9a";
         this.ell(b.x, b.y - 17, 13, 5);
         ctx.fill();
-        ctx.fillStyle = frozenF ? "#d8e6e4" : PARCHMENT.turquoiseLight;
+        ctx.fillStyle = frozenF ? "#d8e6e4" : ORIG.turquoiseLight;
         this.ell(b.x, b.y - 18.4, 10.4, 3.8);
         ctx.fill();
         ctx.fillStyle = "#d9a441";
@@ -9053,7 +9256,7 @@ export class Renderer {
           ctx.fillStyle = "#a87e52";
           this.rr(dx - 8, dy, 16, 4, 1.8);
           ctx.fill();
-          ctx.fillStyle = ["#d63a2a", "#5f8a8c", "#e8b84a"][i]!;
+          ctx.fillStyle = ["#b83a32", "#5f8a8c", "#e8b84a"][i]!;
           this.rr(dx + 5, dy - 6, 7, 8, 2.4);
           ctx.fill();
         }
@@ -9098,7 +9301,7 @@ export class Renderer {
           ctx.lineWidth = 2.6;
           ctx.beginPath(); ctx.moveTo(torchX, torchY + 12); ctx.lineTo(torchX, torchY); ctx.stroke();
           const flick = 0.88 + Math.sin(this.time * 11 + side * 3) * 0.12;
-          ctx.fillStyle = "#ff9a3c";
+          ctx.fillStyle = "#e8913a";
           ctx.fillRect(torchX - 3, torchY - 8 * flick, 6, 8.6 * flick);
           ctx.fillStyle = "#ffe9a8";
           ctx.fillRect(torchX - 1.5, torchY - 5.4 * flick, 3, 5 * flick);
@@ -9180,10 +9383,9 @@ export class Renderer {
     void s;
   }
 
-  // A Casa Central vetorial: primeira casa do povoado
-  // e prefeitura dele — base de pedra com juntas de tinta, parede
-  // creme enxaimel, telhado de telha terracota em camadas com
-  // cumeeira (ardósia nas torres altas, cúpula dourada no fim),
+  // A Casa Central original de blocos: primeira casa do povoado
+  // e prefeitura dele — base de pedra, parede enxaimel, telhado
+  // de telha em camadas com cumeeira (cúpula dourada no fim),
   // chaminé com fumaça em espiral, janelas que acendem à noite,
   // porta com alpendre, lamparinas e estandarte da coroa. Cada era
   // ganha detalhe: cabana de troncos -> casa enxaimel -> prefeitura
@@ -9208,24 +9410,27 @@ export class Renderer {
     const rx = cx + 86 + tier * 7, ry = capY() + 30;
     const rr2 = 17 + tier * 2.6;
     this.shadow(rx, ry + rr2 * 0.7, rr2 + 5, 6, 0.24);
-    ctx.fillStyle = PARCHMENT.stone;
+    ctx.fillStyle = "#8f8271";
     this.circ(rx, ry, rr2 + 6);
     ctx.fill();
-    ctx.strokeStyle = PARCHMENT.inkLine;
+    ctx.strokeStyle = INK_SOFT;
     ctx.lineWidth = 1.6;
     ctx.stroke();
     // blocos de pedra do aro
     for (let i = 0; i < 10; i++) {
       const ang = (i / 10) * Math.PI * 2 + 0.31;
-      ctx.fillStyle = i % 2 ? PARCHMENT.stoneLight : PARCHMENT.stone;
+      ctx.fillStyle = i % 2 ? "#a89a82" : "#978a74";
       this.ell(rx + Math.cos(ang) * (rr2 + 2), ry + Math.sin(ang) * (rr2 + 2), 4.6, 3.2, ang);
       ctx.fill();
     }
     const waterPct = clamp(s.water / 160, 0.12, 1);
-    ctx.fillStyle = PARCHMENT.turquoise; // água chapada da fonte
+    const wg = ctx.createRadialGradient(rx - 4, ry - 4, 2, rx, ry, rr2);
+    wg.addColorStop(0, "#6fb4c4");
+    wg.addColorStop(1, "#357d94");
+    ctx.fillStyle = wg;
     this.circ(rx, ry, rr2 * (0.45 + waterPct * 0.55));
     ctx.fill();
-    ctx.strokeStyle = "rgba(244,251,246,0.7)";
+    ctx.strokeStyle = "rgba(255,255,255,0.65)";
     ctx.lineWidth = 1.8;
     const rippleK = (this.time * 0.32) % 1;
     const ripple = rippleK * Math.max(10, rr2 * 0.8);
@@ -9237,8 +9442,8 @@ export class Renderer {
     this.shadow(cx, baseY + 7, w * 0.6, 11, 0.3);
 
     // ---- ajudantes de bloco
-    const beam = "#5d4028";
-    const gold = PARCHMENT.gold;
+    const beam = "#4e3418";
+    const gold = "#d9a441";
     const rect = (x: number, y: number, rw: number, rh: number, color: string) => {
       ctx.fillStyle = color;
       ctx.fillRect(x, y, rw, rh);
@@ -9262,7 +9467,7 @@ export class Renderer {
       rect(x - ww / 2 - 2.5, y + hh / 2 + 2, ww + 5, 2.6, "#6e4a26");
       if (tier >= 1) {
         for (let i = -1; i <= 1; i++) {
-          ctx.fillStyle = ["#c85a6a", "#e8c85a", "#57c93a"][i + 1] ?? "#c85a6a";
+          ctx.fillStyle = ["#c85a6a", "#e8b84a", "#8fbf5a"][i + 1] ?? "#c85a6a";
           this.circ(x + i * (ww / 3), y + hh / 2 + 1.6, 1.9);
           ctx.fill();
         }
@@ -9304,7 +9509,7 @@ export class Renderer {
       this.circ(rcx + ridgeHalf + 4, eaveY - rise - 1.2, 2.4); ctx.fill();
       // beiral com sombra e contorno de tinta das águas
       rect(rcx - rw / 2, eaveY - 1, rw, 3.4, "rgba(74,44,26,0.5)");
-      ctx.strokeStyle = PARCHMENT.inkLine;
+      ctx.strokeStyle = ORIG.inkLine;
       ctx.lineWidth = 1.6;
       ctx.lineJoin = "round";
       ctx.beginPath();
@@ -9337,7 +9542,7 @@ export class Renderer {
     };
     // base de pedra em degraus com juntas
     const stoneBase = (x: number, ww: number, hh: number) => {
-      rect(x - 3, baseY - hh, ww + 6, hh, "#8a949c");
+      rect(x - 3, baseY - hh, ww + 6, hh, "#8a8274");
       rect(x - 3, baseY - hh, ww + 6, 2.6, "#b8ab94");
       ctx.strokeStyle = "rgba(70,60,46,0.55)";
       ctx.lineWidth = 1.2;
@@ -9375,12 +9580,12 @@ export class Renderer {
       ctx.fillStyle = gold;
       this.circ(x, y - len - 2, 2.4); ctx.fill();
       const wave = Math.sin(this.time * 4.6 + x * 0.05) * 2.4;
-      ctx.fillStyle = "#237a24";
+      ctx.fillStyle = "#35702c";
       this.poly([[x, y - len], [x + 24, y - len + 5.4 + wave], [x, y - len + 12.4]]);
       ctx.fill();
-      ctx.fillStyle = "#f2c53a";
+      ctx.fillStyle = "#e8b84a";
       this.circ(x + 7, y - len + 5.4 + wave * 0.4, 3.4); ctx.fill();
-      ctx.strokeStyle = "#f2c53a";
+      ctx.strokeStyle = "#e8b84a";
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(x + 7, y - len + 8 + wave * 0.4);
@@ -9391,13 +9596,13 @@ export class Renderer {
     const banner = (x: number, y: number, bh: number) => {
       const wave = Math.sin(this.time * 3.2 + x * 0.08) * 1.6;
       rect(x - 7, y - 2, 14, 2.6, beam);
-      ctx.fillStyle = "#237a24";
+      ctx.fillStyle = "#35702c";
       this.poly([
         [x - 6, y], [x + 6, y],
         [x + 6 + wave, y + bh], [x + wave, y + bh - 5], [x - 6 + wave, y + bh],
       ]);
       ctx.fill();
-      ctx.fillStyle = "#f2c53a";
+      ctx.fillStyle = "#e8b84a";
       const cy2 = y + bh * 0.34;
       ctx.fillRect(x - 4 + wave * 0.4, cy2, 8, 3);
       ctx.fillRect(x - 4 + wave * 0.4, cy2 - 3.4, 2, 3.4);
@@ -9430,7 +9635,7 @@ export class Renderer {
         }
       }
       chimney(cx + mainW / 2 - 13, topY - 16);
-      blockRoof(cx, mainW + 22, topY + 8, 36, "#c25428", "#9a3f1c", "rgba(255,220,170,0.5)");
+      blockRoof(cx, mainW + 18, topY + 8, 30, "#a87e3e", "#8f6a30", "#c9a354");
       flag(cx - mainW / 2 + 8, topY - 14, 26);
       windowBlock(cx - mainW / 4 - 4, topY + wallH * 0.52, 9, 10);
       windowBlock(cx + mainW / 4 + 4, topY + wallH * 0.52, 9, 10);
@@ -9455,10 +9660,10 @@ export class Renderer {
         ctx.fill();
       }
       const flick = 1 + Math.sin(this.time * 9) * 0.16;
-      ctx.fillStyle = "#e07a2c";
+      ctx.fillStyle = "#c97a3a";
       this.ell(fx, fy - 4, 6 * flick, 9 * flick);
       ctx.fill();
-      ctx.fillStyle = "#f2c53a";
+      ctx.fillStyle = "#e8b84a";
       this.ell(fx, fy - 2, 3.4 * flick, 5.2 * flick);
       ctx.fill();
       if (night) {
@@ -9489,8 +9694,8 @@ export class Renderer {
       timberWall(mainX, topY, mainW, wallH - baseH + 2,
         tier >= 4 ? "#f2e4c0" : tier >= 2 ? "#ecd9ae" : "#e8d2a8");
       chimney(cx + mainW / 2 - 14, topY - 15);
-      const roofBase = tier >= 4 ? "#9a4a38" : tier >= 2 ? "#a85638" : PARCHMENT.terracotta;
-      const roofDark = tier >= 4 ? "#7d3a2e" : tier >= 2 ? "#8f4529" : "#9a4f30";
+      const roofBase = tier >= 4 ? "#8a3a32" : tier >= 2 ? "#a8502f" : "#b85c38";
+      const roofDark = tier >= 4 ? "#6e2e28" : tier >= 2 ? "#8a4023" : "#9a4a2c";
       blockRoof(cx, mainW + 16, topY + 7, 25 + tier * 2.4, roofBase, roofDark, "rgba(255,238,205,0.42)");
 
       // ---- torre central: sino (vila), relógio (cidade+), cúpula (reino)
@@ -9512,7 +9717,7 @@ export class Renderer {
           this.circ(cx, ty - th - 46, 3.6); ctx.fill();
           flag(cx, ty - th - 44, 22);
         } else {
-          blockRoof(cx, tw + 14, ty - th + 5, 24, PARCHMENT.slate, PARCHMENT.slateDark, "rgba(255,238,205,0.4)");
+          blockRoof(cx, tw + 14, ty - th + 5, 24, "#7a4a34", "#63392c", "rgba(255,238,205,0.4)");
           flag(cx, ty - th - 17, 24);
         }
         if (tier >= 3) {
@@ -9558,7 +9763,7 @@ export class Renderer {
           const tx = cx + side * (w / 2 - 9), th = wallH + 32;
           timberWall(tx - 13, baseY - th, 26, th - 8, "#e8dcc0");
           stoneBase(tx - 13, 26, 10);
-          blockRoof(tx, 36, baseY - th + 5, 23, "#a85638", "#8f4529", "rgba(255,238,205,0.4)");
+          blockRoof(tx, 36, baseY - th + 5, 23, "#6e4a3a", "#57392c", "rgba(255,238,205,0.4)");
           windowBlock(tx, baseY - th + 24, 8, 11);
           windowBlock(tx, baseY - th * 0.42, 8, 10);
           flag(tx, baseY - th - 16, 20);
@@ -9583,13 +9788,13 @@ export class Renderer {
     const porchW = tier >= 3 ? 52 : 42;
     // caminho de pedras até a porta
     for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = i % 2 ? "#9aa3a8" : "#8a949c";
+      ctx.fillStyle = i % 2 ? "#9a8f7c" : "#8a8274";
       this.ell(cx + (i % 2 ? 3 : -3), baseY + 9 + i * 8, 11 - i, 3.6);
       ctx.fill();
     }
     // degraus de pedra
     rect(cx - 17, baseY - 2, 34, 4.4, "#8f8271");
-    rect(cx - 13.5, baseY - 6, 27, 4.4, "#9aa3a8");
+    rect(cx - 13.5, baseY - 6, 27, 4.4, "#9a8f7c");
     // porta
     rect(cx - 10.5, baseY - 27, 21, 27, beam);
     for (let i = 0; i < 3; i++) {
@@ -9614,7 +9819,7 @@ export class Renderer {
     rect(signX - 1.4, baseY - 17, 2.8, 17, beam);
     rect(signX - 8, baseY - 27, 16, 11, "#7a5230");
     rect(signX - 8, baseY - 27, 16, 2, "#96683c");
-    ctx.fillStyle = "#f2c53a";
+    ctx.fillStyle = "#e8b84a";
     ctx.fillRect(signX - 4, baseY - 21.6, 8, 2.6);
     ctx.fillRect(signX - 4, baseY - 24.4, 1.8, 2.8);
     ctx.fillRect(signX - 0.9, baseY - 25.2, 1.8, 3.6);
@@ -9633,7 +9838,7 @@ export class Renderer {
         ctx.fill();
       }
     }
-    // estandarte alto verde-musgo com árvore dourada (referência)
+    // estandarte alto da coroa com árvore dourada
     {
       const bx = cx + mainW / 2 + 26, by = baseY + 4;
       ctx.strokeStyle = beam;
@@ -9643,47 +9848,43 @@ export class Renderer {
       ctx.fillStyle = gold;
       this.circ(bx, by - 95, 3.4); ctx.fill();
       const wave = Math.sin(this.time * 3.4) * 2.6;
-      ctx.fillStyle = "#237a24";
+      ctx.fillStyle = "#a83232";
       this.poly([[bx, by - 92], [bx + 25, by - 88 + wave],
         [bx + 25, by - 58 + wave * 0.6], [bx + 12.5, by - 66],
         [bx, by - 58]]);
       ctx.fill();
-      ctx.strokeStyle = PARCHMENT.inkLine;
+      ctx.strokeStyle = ORIG.inkLine;
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      ctx.fillStyle = "#f2c53a";
-      this.circ(bx + 12.5, by - 80 + wave * 0.5, 6.4); ctx.fill();
-      ctx.strokeStyle = "#f2c53a";
+      ctx.fillStyle = gold;
+      ctx.fillRect(bx + 6.5, by - 86 + wave * 0.5, 12, 10);
+      ctx.strokeStyle = gold;
       ctx.lineWidth = 2.6;
       ctx.beginPath();
       ctx.moveTo(bx + 12.5, by - 74 + wave * 0.5);
       ctx.lineTo(bx + 12.5, by - 66 + wave * 0.5);
       ctx.stroke();
     }
-    // quintal da referência: canteiros floridos, caminho de pedras,
+    // quintal: canteiros floridos, caminho de pedras,
     // lenha e barril na frente — a Casa Central mora num lugar
     for (const side of [-1, 1]) {
       const fx = cx + side * (mainW / 2 - 12);
-      ctx.fillStyle = "#3d7031";
+      ctx.fillStyle = "#4f7f3e";
       this.ell(fx, baseY + 5, 17, 6.4);
       ctx.fill();
       ctx.strokeStyle = "rgba(40,66,32,0.7)";
       ctx.lineWidth = 1.3;
       ctx.stroke();
-      const cols = ["#e88ab0", "#e8c85a", "#f6efdc", "#c94f5a", "#e07a2c"];
+      const cols = ["#e8a8bf", "#e8c85a", "#f2ead8", "#c85a6a", "#d98a3a"];
       for (let i = 0; i < 9; i++) {
         ctx.fillStyle = cols[i % cols.length]!;
-        this.circ(fx - 13 + i * 3.3, baseY + 2.6 - (i % 3) * 2.2, 2.3);
-        ctx.fill();
+        ctx.fillRect(fx - 15 + i * 3.3, baseY + 0.6 - (i % 3) * 2.2, 4.2, 4.2);
       }
     }
-    ctx.fillStyle = "#d3ba8a";
+    ctx.fillStyle = "#c4ad82";
     for (let i = 0; i < 4; i++) {
-      this.ell(cx + (i % 2 ? 3 : -3), baseY + 7 + i * 6.4, 9 - i, 3.4, 0.2);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(96,74,44,0.6)";
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
+      ctx.fillRect(cx - 9 + (i % 2 ? 3 : -3), baseY + 4 + i * 6.4,
+        18 - i * 2, 4.4);
     }
     // aviso pulsante: dá para ampliar
     if (s.centralReadyNotified) {
@@ -9829,9 +10030,8 @@ export class Renderer {
   // Boneco de blocos estilo Minecraft: cabeça, tronco, braços e pernas
   // quadrados, chapéu do ofício e ferramenta na mão. ~34 unidades.
 
-  // Aldeão vetorial da folha de sprites: silhueta simples e
-  // definida, cor chapada com uma sombra (cabeça redonda, tronco
-  // em cápsula), ofício/idade/patente legíveis de longe e pose
+  // Aldeão original de blocos: cabeça, tronco, braços e pernas
+  // quadrados, ofício/idade/patente legíveis de longe e pose
   // contínua na fase — andar, trabalhar, dançar na festa, treinar,
   // fugir do tempo com guarda-chuva. Mesma régua de sempre
   // (WORLD_SCALE, desenho interno ×0,46) e mesmos baldes de fase
@@ -9843,35 +10043,26 @@ export class Renderer {
       : a.role === "soldado" ? "#b8bcc2"
       : a.role === "mineiro" ? "#e0a83a" : a.skin;
     if (this.entityLod === 0) {
-      // LOD longe: marcador redondo (corpo em gota + cabeça + sinal
-      // do ofício), sem sombra nem animação — chave só papel/cor/
-      // patente, poucas texturas no zoom afastado.
+      // LOD longe: marcador em blocos (tronco + cabeça quadrados +
+      // sinal do ofício), sem sombra nem animação — chave só
+      // papel/cor/patente, poucas texturas no zoom afastado.
       const r = a.role === "crianca" ? 3.2 : 4.4;
       if (a.rank === "guarda-real") {
-        washBlob(ctx, [
-          [a.x - r * 0.7, a.y - r * 1.5], [a.x - r * 1.25, a.y + r * 0.75],
-          [a.x, a.y + r * 0.95], [a.x + r * 0.55, a.y - r * 1.2],
-        ], "#8a2432", 3, 1);
+        boxRect(ctx, a.x - r * 1.05, a.y - r * 1.3, r * 0.7, r * 2.2, "#8a3434", 2);
       }
-      washBlob(ctx, [
-        [a.x - r * 0.82, a.y - r * 0.72], [a.x + r * 0.82, a.y - r * 0.72],
-        [a.x + r, a.y + r * 0.72], [a.x, a.y + r * 0.92],
-        [a.x - r, a.y + r * 0.72],
-      ], a.rank === "guarda-real" ? "#a83232" : a.color, 1, 1);
-      washEllipse(ctx, a.x, a.y - r * 1.32, r * 0.56, r * 0.6, a.skin, 0, 2, 1);
+      boxRect(ctx, a.x - r * 0.85, a.y - r * 0.72, r * 1.7, r * 1.6,
+        a.rank === "guarda-real" ? "#a83232" : a.color, 2);
+      boxRect(ctx, a.x - r * 0.56, a.y - r * 1.92, r * 1.12, r * 1.2, a.skin, 2);
       ctx.fillStyle = hatCol;
-      ctx.beginPath();
-      ctx.ellipse(a.x, a.y - r * 1.62, r * 0.72, r * 0.34, 0, Math.PI, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(a.x - r * 0.72, a.y - r * 2.02, r * 1.44, r * 0.34);
       if (a.rank === "guarda-real") {
         ctx.fillStyle = "#e8b84a";
-        this.circ(a.x, a.y - r * 2.05, r * 0.3);
-        ctx.fill();
+        ctx.fillRect(a.x - r * 0.24, a.y - r * 2.42, r * 0.48, r * 0.44);
       }
       return;
     }
     if (this.entityLod === 1) {
-      // LOD médio: bonequinho redondo com chapéu do ofício, pernas
+      // LOD médio: bonequinho de blocos com chapéu do ofício, pernas
       // em passo e ferramenta/carga — sem sombra (só no perto).
       const walking = a.mode === "walk";
       const bob = walking ? Math.abs(Math.sin(a.phase)) * 0.8 : 0;
@@ -9882,11 +10073,8 @@ export class Renderer {
       capsule(ctx, a.x + r * 0.34, a.y + r * 0.42 - bob,
         a.x + r * 0.34 - step, a.y + r * 1.05, 2.2,
         mixColor(a.pants, "#2e2115", 0.25), false);
-      washBlob(ctx, [
-        [a.x - r * 0.86, a.y - r * 0.66 - bob], [a.x + r * 0.86, a.y - r * 0.66 - bob],
-        [a.x + r * 0.98, a.y + r * 0.58 - bob], [a.x, a.y + r * 0.78 - bob],
-        [a.x - r * 0.98, a.y + r * 0.58 - bob],
-      ], a.color, 1, 1.1);
+      boxRect(ctx, a.x - r * 0.86, a.y - r * 0.66 - bob, r * 1.72, r * 1.4,
+        a.color, 2);
       // cinto + avental/colete: silhueta de ofício mesmo no médio
       ctx.fillStyle = "#4a3421";
       this.rr(a.x - r * 0.8, a.y + r * 0.18 - bob, r * 1.6, r * 0.2, r * 0.1); ctx.fill();
@@ -9895,27 +10083,19 @@ export class Renderer {
         this.rr(a.x - r * 0.42, a.y - r * 0.3 - bob, r * 0.84, r * 0.86, 2);
         ctx.fill();
       }
-      if (a.role === "soldado") { // escudo redondo da folha
-        ctx.fillStyle = "#7d94ae";
-        this.circ(a.x - a.dir * r * 0.95, a.y - bob, r * 0.62);
-        ctx.fill();
-        ctx.strokeStyle = "#4a3421";
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
+      if (a.role === "soldado") { // escudo quadrado
+        boxRect(ctx, a.x - a.dir * r * 0.95 - r * 0.5, a.y - r * 0.72 - bob,
+          r, r * 1.44, "#7d94ae", 2);
         ctx.fillStyle = "#c9ced6";
-        this.circ(a.x - a.dir * r * 0.95, a.y - bob, r * 0.24);
-        ctx.fill();
+        ctx.fillRect(a.x - a.dir * r * 0.95 - r * 0.2, a.y - r * 0.2 - bob,
+          r * 0.4, r * 0.4);
       }
-      washEllipse(ctx, a.x + a.dir * r * 0.12, a.y - r * 1.24 - bob,
-        r * 0.58, r * 0.62, a.skin, 0, 2, 1.3);
+      boxRect(ctx, a.x + a.dir * r * 0.12 - r * 0.58, a.y - r * 1.86 - bob,
+        r * 1.16, r * 1.24, a.skin, 2);
       ctx.fillStyle = "#2c2118";
-      this.circ(a.x + a.dir * r * 0.34, a.y - r * 1.28 - bob, 0.85);
-      ctx.fill();
+      ctx.fillRect(a.x + a.dir * r * 0.34 - 0.8, a.y - r * 1.36 - bob, 1.6, 1.8);
       ctx.fillStyle = hatCol;
-      ctx.beginPath();
-      ctx.ellipse(a.x, a.y - r * 1.52 - bob, r * 0.8, r * 0.4, 0, Math.PI, Math.PI * 2);
-      ctx.fill();
-      inkOutline(ctx, 1, 0.4);
+      ctx.fillRect(a.x - r * 0.8, a.y - r * 2.0 - bob, r * 1.6, r * 0.42);
       {
         const ang = a.mode === "work" ? Math.sin(a.phase) * 0.9 : -0.5;
         const hx = a.x + a.dir * r * 0.7, hy = a.y - bob;
@@ -9950,10 +10130,10 @@ export class Renderer {
         }
       }
       if (a.carry) {
-        washEllipse(ctx, a.x + a.dir * r * 0.95, a.y + r * 0.1 - bob,
-          r * 0.46, r * 0.5,
+        boxRect(ctx, a.x + a.dir * r * 0.95 - r * 0.46, a.y - r * 0.4 - bob,
+          r * 0.92, r,
           a.carryKind === "pedra" ? "#9a9184"
-            : a.carryKind === "tabua" ? "#b08a5a" : "#c9a86a", 0, 4, 1);
+            : a.carryKind === "tabua" ? "#b08a5a" : "#c9a86a", 2);
       }
       return;
     }
@@ -9998,7 +10178,7 @@ export class Renderer {
         [-4.6, -19.6 - bob], [-11.8 - sway, -8 - bob * 0.5],
         [-10.6 - sway * 0.7, 3.6 + hem], [-5.8 - sway * 0.4, 6.2 - hem],
         [-1.6, -3 - bob * 0.4], [-1.2, -15 - bob],
-      ], "#8a2432", 7, 1.5);
+      ], "#8a3434", 7, 1.5);
       ctx.strokeStyle = "rgba(217,164,65,0.85)";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -10032,13 +10212,9 @@ export class Renderer {
       for (let i = 0; i < loadN; i++) {
         const lx = cartX + 6 + i * (cartW - 10) / Math.max(1, loadN - 1);
         if (a.carryKind === "tora") {
-          washEllipse(ctx, lx, -21.4 - bounce, 4.8, 4.4, "#a87e52", 0, i, 1.3);
-          ctx.strokeStyle = "rgba(122,90,54,0.8)";
-          ctx.lineWidth = 1.1;
-          this.circ(lx, -21.4 - bounce, 2.3);
-          ctx.stroke();
-          this.circ(lx, -21.4 - bounce, 0.9);
-          ctx.stroke();
+          boxRect(ctx, lx - 4.8, -25.8 - bounce, 9.6, 8.8, "#a87e52", 2);
+          ctx.fillStyle = "#d9bd8a";
+          ctx.fillRect(lx - 2.6, -24.2 - bounce, 5.2, 5.2);
         } else if (a.carryKind === "tabua") {
           ctx.save();
           ctx.translate(lx, -22 - bounce);
@@ -10085,22 +10261,21 @@ export class Renderer {
       }
     }
 
-    // pernas em cápsula articulada, vestido/manto de bainha ondulada
+    // pernas de bloco articuladas, vestido/manto em degraus
     const legSwing = walking ? Math.sin(a.phase) : dancing ? Math.sin(a.phase * 2.3) : 0;
     if (robe || a.dress || a.ageKind === "velho") {
       const col = robe ? mixColor(a.color, "#8a7a5a", 0.18)
         : a.ageKind === "velho" && !a.dress ? mixColor(a.color, "#6e6258", 0.3)
         : mixColor(a.color, "#ffffff", 0.06);
       const hemWave = Math.sin(a.phase * (walking ? 1 : 2.3)) * (walking || dancing ? 1.7 : 0.5);
-      washBlob(ctx, [
-        [-6.2, -12 - bob], [6.2, -12 - bob], [8.8, 3.4 - bob * 0.3],
-        [4.4, 6.8 + hemWave], [0, 5.6 - hemWave], [-4.6, 6.8 + hemWave],
-        [-8.8, 3.2 - bob * 0.3],
-      ], col, seedK, 1.5);
+      boxRect(ctx, -6.2, -12 - bob, 12.4, 9, col, 3);
+      boxRect(ctx, -8.4, -3.4 - bob * 0.3, 16.8, 9.4 + hemWave * 0.4, col, 3);
       if (walking || dancing) {
         const step = legSwing * 4.6;
-        washEllipse(ctx, step + 1.2, 7.4, 3.8, 1.7, "#4a3826", 0, 1, 1.1);
-        washEllipse(ctx, -step + 0.8, 7.8, 3.6, 1.6, "#3e2f20", 0, 2, 1.1);
+        ctx.fillStyle = "#4a3826";
+        ctx.fillRect(step - 2.2, 6.2, 7.6, 3);
+        ctx.fillStyle = "#3e2f20";
+        ctx.fillRect(-step - 2.6, 6.8, 7.2, 3);
       }
     } else {
       for (const side of [-1, 1]) {
@@ -10112,12 +10287,13 @@ export class Renderer {
         const pants = side < 0 ? mixColor(a.pants, "#2e2115", 0.28) : a.pants;
         capsule(ctx, hipX, hipY, kneeX, kneeY, 5, pants);
         capsule(ctx, kneeX, kneeY, footX, footY - 1.2, 4.2, pants);
-        // bota de bico arredondado
-        washEllipse(ctx, footX + 1.7, footY, 3.9, 1.9, "#4a3826", 0, side, 1.1);
+        // bota quadrada
+        ctx.fillStyle = "#4a3826";
+        ctx.fillRect(footX - 2, footY - 1.6, 7.6, 3.4);
       }
     }
 
-    // tronco inclinado ao trabalhar (velho curvado, dança balança)
+    // tronco de bloco inclinado ao trabalhar (velho curvado)
     ctx.save();
     ctx.translate(bend * 0.55, 0);
     ctx.rotate(bend * 0.028 + (dancing ? Math.sin(a.phase * 2.3 + 0.6) * 0.06 : 0));
@@ -10131,13 +10307,12 @@ export class Renderer {
       const haX = elX + Math.sin(armSwing * 0.7) * 5.6, haY = elY + Math.cos(armSwing * 0.7) * 5.6;
       capsule(ctx, shX, shY, elX, elY, 5, mixColor(a.color, "#4a3826", 0.3));
       capsule(ctx, elX, elY, haX, haY, 4.2, a.skin);
-      washEllipse(ctx, haX, haY, 2.5, 2.7, a.skin, 0, 3, 1);
+      boxRect(ctx, haX - 2.5, haY - 2.6, 5, 5.2, a.skin, 2);
     }
-    // túnica afunilada chapada
+    // túnica em bloco quadrado
     const torsoPts: [number, number][] = [
-      [-6.4, -19 - bob], [0, -20.2 - bob], [6.4, -19 - bob],
-      [7.3, -10 - bob], [7.9, -3 - bob], [0, -1.7 - bob],
-      [-7.9, -3 - bob], [-7.3, -10 - bob],
+      [-6.8, -19.6 - bob], [6.8, -19.6 - bob],
+      [7.6, -2.4 - bob], [-7.6, -2.4 - bob],
     ];
     washBlob(ctx, torsoPts, a.color, seedK + 1, 1.6);
     // padrão do ofício recortado no tronco
@@ -10156,32 +10331,27 @@ export class Renderer {
     } else if (a.role === "agricultor" || a.role === "morador") {
       // camisa de linho sob o colete/vestido
       ctx.fillStyle = "rgba(246,238,218,0.75)";
-      this.ell(0, -16.6 - bob, 4.6, 3.8);
-      ctx.fill();
+      ctx.fillRect(-4.4, -19.4 - bob, 8.8, 6.4);
     } else if (a.role === "comerciante") { // colete aberto + faixa
       ctx.fillStyle = "rgba(246,238,218,0.8)";
-      this.ell(0, -14.6 - bob, 3.8, 5.6);
-      ctx.fill();
+      ctx.fillRect(-3.6, -19.4 - bob, 7.2, 10.4);
       ctx.strokeStyle = "rgba(217,164,65,0.8)";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(-7.6, -6.4 - bob);
       ctx.quadraticCurveTo(0, -4.6 - bob, 7.6, -6.4 - bob);
       ctx.stroke();
-    } else if (a.role === "crianca") { // lenço vermelho da referência
-      ctx.fillStyle = "#d63a2a";
-      this.ell(0.6, -18.2 - bob, 4.2, 2.2, 0.15);
-      ctx.fill();
+    } else if (a.role === "crianca") { // lenço vermelho
+      ctx.fillStyle = "#b83a32";
+      ctx.fillRect(-3.6, -19.6 - bob, 8.4, 3.6);
       this.poly([[1.6, -17 - bob], [4.6, -16.6 - bob], [2.8, -12.8 - bob]]);
       ctx.fill();
     }
     ctx.restore();
     if (a.apron || a.role === "ferreiro") {
-      // avental de couro/linho com bolso, bainha arredondada
-      washBlob(ctx, [
-        [-4.9, -15.8 - bob], [4.9, -15.8 - bob], [5.6, -4.4 - bob],
-        [0, -3.2 - bob], [-5.6, -4.4 - bob],
-      ], a.role === "ferreiro" ? "#7a5a42" : "rgba(238,224,196,0.96)", 6, 1.3);
+      // avental de couro/linho com bolso, em bloco
+      boxRect(ctx, -5.2, -15.8 - bob, 10.4, 12,
+        a.role === "ferreiro" ? "#7a5a42" : "rgba(238,224,196,0.96)", 2);
       ctx.strokeStyle = "rgba(110,82,50,0.6)";
       ctx.lineWidth = 1.1;
       this.rr(-3.2, -9.6 - bob, 6.4, 4.4, 1.6);
@@ -10195,8 +10365,8 @@ export class Renderer {
         : armorTier >= 3 ? "#e8ecf2" : armorTier === 2 ? "#c2c6cc"
         : armorTier === 1 ? "#a87e52" : "#8a6242";
       const armorPts: [number, number][] = [
-        [-6.6, -18.8 - bob], [0, -19.8 - bob], [6.6, -18.8 - bob],
-        [7, -11 - bob], [5.8, -7.6 - bob], [-5.8, -7.6 - bob], [-7, -11 - bob],
+        [-6.8, -19.2 - bob], [6.8, -19.2 - bob],
+        [6.8, -7.6 - bob], [-6.8, -7.6 - bob],
       ];
       washBlob(ctx, armorPts, armorCol, 8, 1.6);
       ctx.save();
@@ -10210,18 +10380,11 @@ export class Renderer {
         ctx.moveTo(7, -18 - bob); ctx.lineTo(-7, -9 - bob);
         ctx.stroke();
       } else if (a.rank === "guarda-real") {
-        // tabardo branco com emblema dourado (referência)
+        // tabardo branco com emblema dourado quadrado
         ctx.fillStyle = "#f4ecd8";
-        ctx.beginPath();
-        ctx.moveTo(-3.6, -19.4 - bob);
-        ctx.lineTo(3.6, -19.4 - bob);
-        ctx.lineTo(4.4, -4 - bob);
-        ctx.quadraticCurveTo(0, -2.2 - bob, -4.4, -4 - bob);
-        ctx.closePath();
-        ctx.fill();
+        ctx.fillRect(-3.8, -19.4 - bob, 7.6, 16);
         ctx.fillStyle = "#c39a3a";
-        this.circ(0, -13.4 - bob, 2.7);
-        ctx.fill();
+        ctx.fillRect(-2.6, -15.8 - bob, 5.2, 5.2);
         ctx.strokeStyle = "#c39a3a";
         ctx.lineWidth = 1.5;
         for (let k = 0; k < 6; k++) {
@@ -10232,33 +10395,29 @@ export class Renderer {
           ctx.stroke();
         }
       } else { // malha de anéis do soldado
-        ctx.strokeStyle = "rgba(74,70,66,0.45)";
-        ctx.lineWidth = 1;
+        ctx.fillStyle = "rgba(74,70,66,0.45)";
         for (let row = 0; row < 4; row++) {
           for (let col = 0; col < 5; col++) {
-            ctx.beginPath();
-            ctx.arc(-5.2 + col * 2.7 + (row % 2) * 1.3,
-              -17.4 + row * 2.7 - bob, 1.45, 0.2, Math.PI - 0.2);
-            ctx.stroke();
+            ctx.fillRect(-5.8 + col * 2.7 + (row % 2) * 1.3,
+              -17.8 + row * 2.7 - bob, 1.7, 1.7);
           }
         }
       }
       ctx.restore();
       if (armorTier >= 1 || a.rank === "guarda-real") {
-        washEllipse(ctx, -7.2, -18 - bob, 3.6, 2.8, armorCol, -0.3, 9, 1.3);
-        washEllipse(ctx, 7.2, -18 - bob, 3.6, 2.8, armorCol, 0.3, 10, 1.3);
+        boxRect(ctx, -10.4, -20.4 - bob, 6.6, 5.2, armorCol, 2);
+        boxRect(ctx, 3.8, -20.4 - bob, 6.6, 5.2, armorCol, 2);
       }
     }
     if (a.role === "soldado" && a.rank && a.rank !== "recruta") {
-      // escudo redondo no braço de trás, aro e umbigo de tinta
+      // escudo quadrado no braço de trás, aro e umbigo
       const shieldCol = a.rank === "guarda-real" ? "#d9a441" : "#8a6540";
-      washEllipse(ctx, -10.6, -10.6 - bob, 4.6, 7.2, shieldCol, 0.08, 11, 1.6);
-      ctx.strokeStyle = a.rank === "guarda-real" ? "#8a2432" : "#a83232";
+      boxRect(ctx, -15, -17.6 - bob, 8.8, 14, shieldCol, 2);
+      ctx.strokeStyle = a.rank === "guarda-real" ? "#8a3434" : "#a83232";
       ctx.lineWidth = 2;
-      this.ell(-10.6, -10.6 - bob, 3.1, 5.4, 0.08);
-      ctx.stroke();
-      washEllipse(ctx, -10.6, -10.6 - bob, 1.9, 1.9,
-        a.rank === "guarda-real" ? "#8a2432" : "#c9ccd2", 0, 12, 1.1);
+      ctx.strokeRect(-13.4, -16 - bob, 5.6, 10.8);
+      ctx.fillStyle = a.rank === "guarda-real" ? "#8a3434" : "#c9ccd2";
+      ctx.fillRect(-12.4, -12.4 - bob, 3.6, 3.6);
     }
     if (a.role === "sacerdote") {
       ctx.strokeStyle = "#c39a3a";
@@ -10272,20 +10431,13 @@ export class Renderer {
     ctx.fillStyle = "rgba(250,242,220,0.92)";
     this.poly([[-3.6, -19.6 - bob], [3.6, -19.6 - bob], [0, -15.8 - bob]]);
     ctx.fill();
-    ctx.strokeStyle = "#5d4630";
-    ctx.lineWidth = 3;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(-7.5, -7.2 - bob);
-    ctx.quadraticCurveTo(0, -5.7 - bob, 7.5, -7.2 - bob);
-    ctx.stroke();
-    washEllipse(ctx, 0, -6.6 - bob, 2.2, 1.9, "#e8b84a", 0, 4, 1.1);
-    washBlob(ctx, [
-      [-7.8, -6.6 - bob], [-3.6, -6.2 - bob], [-4.2, -1.8 - bob],
-      [-6, -1 - bob], [-7.6, -2.2 - bob],
-    ], "#7a5636", 5, 1.2);
+    ctx.fillStyle = "#5d4630";
+    ctx.fillRect(-7.5, -7.8 - bob, 15, 3);
+    ctx.fillStyle = "#e8b84a";
+    ctx.fillRect(-2, -8.2 - bob, 4, 3.8);
+    boxRect(ctx, -7.8, -6.4 - bob, 4.2, 5.4, "#7a5636", 2);
 
-    // cabeça redonda: criança maior, velho adiantada e curvada
+    // cabeça em cubo: criança maior, velho adiantada e curvada
     const child = a.role === "crianca";
     const headRx = child ? 7.3 : 6.5;
     const headRy = child ? 7.4 : 6.9;
@@ -10293,33 +10445,21 @@ export class Renderer {
     const hy = -25.9 - bob + (child ? 1.1 : 0) + (a.ageKind === "velho" ? 0.9 : 0);
     capsule(ctx, hx - 1, hy + headRy - 1.4, hx - 0.6, -18.6 - bob, 4.6,
       mixColor(a.skin, "#8a5a3a", 0.22), false);
-    if (a.hairStyle === 2) { // cabelo longo pelas costas, em mecha
-      washBlob(ctx, [
-        [hx - headRx + 0.6, hy - 3.4], [hx - headRx - 1.8, hy + 4],
-        [hx - headRx - 0.6, hy + 13.4], [hx - headRx + 3.4, hy + 12],
-        [hx - headRx + 3.2, hy - 1],
-      ], a.hair, seedK, 1.3);
+    if (a.hairStyle === 2) { // cabelo longo pelas costas, em bloco
+      boxRect(ctx, hx - headRx - 1.8, hy - 3.4, 5.2, 16.4, a.hair, 2);
     }
-    washEllipse(ctx, hx, hy, headRx, headRy, a.skin, 0, seedK + 2, 1.6);
-    // orelha, bochecha rosada e rosto simples
-    washEllipse(ctx, hx - headRx + 0.7, hy + 0.8, 1.7, 2.3, a.skin, 0, 3, 1);
+    boxRect(ctx, hx - headRx, hy - headRy, headRx * 2, headRy * 2, a.skin, 3);
+    // orelha, bochecha rosada e rosto simples (olho-pixel)
+    ctx.fillStyle = a.skin;
+    ctx.fillRect(hx - headRx - 1.2, hy - 1.2, 2.4, 4.2);
     ctx.fillStyle = "rgba(232,140,110,0.4)";
-    this.ell(hx + 1.2, hy + 2.6, 2.5, 1.8);
-    ctx.fill();
-    // cabelo: calota arredondada + coque quando houver
+    ctx.fillRect(hx - 0.8, hy + 1.4, 4.6, 3.2);
+    // cabelo: tampa quadrada + lateral + coque quando houver
     ctx.fillStyle = a.hair;
-    ctx.beginPath();
-    ctx.ellipse(hx - 0.4, hy - headRy + 2.2, headRx * 0.96, headRy * 0.62,
-      -0.12, Math.PI * 0.95, Math.PI * 2.08);
-    ctx.quadraticCurveTo(hx + headRx * 0.4, hy - headRy + 4.6,
-      hx - headRx * 0.2, hy - headRy + 3.4);
-    ctx.quadraticCurveTo(hx - headRx * 0.8, hy - headRy + 5.2,
-      hx - headRx * 0.96, hy - 1.4);
-    ctx.closePath();
-    ctx.fill();
-    inkOutline(ctx, 1.1, 0.35);
+    ctx.fillRect(hx - headRx - 0.4, hy - headRy - 0.4, headRx * 2 + 0.8, 4.6);
+    ctx.fillRect(hx - headRx - 0.4, hy - headRy - 0.4, 3.4, headRy + 1);
     if (a.hairStyle === 1) {
-      washEllipse(ctx, hx - headRx - 0.6, hy - headRy + 2.6, 2.9, 2.9, a.hair, 0, 4, 1.2);
+      boxRect(ctx, hx - headRx - 3.4, hy - headRy + 0.2, 5.4, 5.4, a.hair, 2);
     }
     ctx.strokeStyle = "#2c2118";
     ctx.lineCap = "round";
@@ -10330,32 +10470,22 @@ export class Renderer {
       ctx.stroke();
     } else {
       ctx.fillStyle = "#2c2118";
-      this.ell(hx + 3.5, hy - 0.7, 1.15, 1.55);
-      ctx.fill();
+      ctx.fillRect(hx + 2.6, hy - 2.1, 2.1, 2.9);
       ctx.fillStyle = "#fff8ea";
-      this.circ(hx + 3.9, hy - 1.3, 0.42);
-      ctx.fill();
+      ctx.fillRect(hx + 3.6, hy - 1.9, 0.9, 0.9);
     }
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(hx + 1.9, hy - 3);
-    ctx.quadraticCurveTo(hx + 3.7, hy - 3.7, hx + 5.2, hy - 2.9);
-    ctx.stroke();
-    ctx.strokeStyle = "rgba(122,82,50,0.75)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(hx + headRx - 0.9, hy + 0.6);
-    ctx.quadraticCurveTo(hx + headRx + 0.7, hy + 1.8, hx + headRx - 1.1, hy + 2.7);
-    ctx.stroke();
+    ctx.fillStyle = "#2c2118";
+    ctx.fillRect(hx + 1.9, hy - 3.6, 3.4, 1.3);
+    ctx.fillStyle = "rgba(122,82,50,0.75)";
+    ctx.fillRect(hx + headRx - 1.4, hy + 0.4, 1.8, 2.6);
     if (a.beard && a.role !== "soldado" || a.ageKind === "velho") {
-      // barba em mecha (velho: branca e longa, da referência)
+      // barba em bloco (velho: branca e longa)
       const beardCol = a.ageKind === "velho" ? "#e8e4da" : a.hair;
       const beardLen = a.ageKind === "velho" ? 11.5 : 6.4;
-      washBlob(ctx, [
-        [hx - 1.4, hy + 2.2], [hx + headRx - 1.2, hy + 1.4],
-        [hx + headRx - 0.4, hy + beardLen * 0.62],
-        [hx + 2.4, hy + beardLen], [hx - 1.8, hy + beardLen * 0.72],
-      ], beardCol, seedK + 4, 1.2);
+      boxRect(ctx, hx - 1.6, hy + 1.8, headRx + 1.8, beardLen - 1.4,
+        beardCol, 2);
+      boxRect(ctx, hx + 0.4, hy + beardLen - 1.4, headRx - 1.6, 2.6,
+        beardCol, 2);
       ctx.strokeStyle = "rgba(110,92,70,0.45)";
       ctx.lineWidth = 1;
       for (const fx of [0.6, 2.6, 4.4]) {
@@ -10381,12 +10511,9 @@ export class Renderer {
     // neve pousada no chapéu/ombros (token de clima na chave)
     if (agentWeatherToken(a.role, this.weatherVis, this.entityLod) === "neve") {
       ctx.fillStyle = "rgba(250,252,252,0.92)";
-      this.ell(hx - 0.6, hy - headRy - 0.4, headRx * 0.82, 2.1, -0.08);
-      ctx.fill();
-      this.ell(-5.6, -18.8 - bob, 3.4, 1.7, -0.2);
-      ctx.fill();
-      this.ell(5.8, -18.8 - bob, 3.2, 1.6, 0.2);
-      ctx.fill();
+      ctx.fillRect(hx - headRx * 0.82, hy - headRy - 2.2, headRx * 1.64, 3.4);
+      ctx.fillRect(-8.8, -20.2 - bob, 6.4, 3);
+      ctx.fillRect(2.8, -20.2 - bob, 6.2, 3);
     }
     ctx.restore();
 
@@ -10409,53 +10536,45 @@ export class Renderer {
       capsule(ctx, elX, elY, handX, handY, 4.4,
         a.role === "agricultor" || a.role === "ferreiro" ? a.skin
           : mixColor(a.color, "#4a3826", 0.08));
-      washEllipse(ctx, handX, handY, 2.7, 2.9, a.skin, 0, 3, 1.1);
+      boxRect(ctx, handX - 2.7, handY - 2.8, 5.4, 5.6, a.skin, 2);
     }
     if (a.carry) this.drawCarry(a, bob);
     else if (a.ageKind === "velho") {
-      // bengala curva apoiando o passo curto, tocando o chão no ritmo
+      // bengala apoiando o passo curto, tocando o chão no ritmo
       const tap = walking ? Math.sin(a.phase) * 2.2 : 0;
       ctx.strokeStyle = "#7d5a36";
       ctx.lineWidth = 2.8;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(handX, handY);
-      ctx.quadraticCurveTo(handX + 3.4, (handY + 7) / 2, handX + 5 + tap, 7.2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(handX + 1.5, handY - 1.6, 3.1, Math.PI * 0.85, Math.PI * 2.15);
+      ctx.lineTo(handX + 5 + tap, 7.2);
+      ctx.moveTo(handX - 2.4, handY - 2.6);
+      ctx.lineTo(handX + 2.2, handY - 2.6);
+      ctx.lineTo(handX + 2.2, handY + 0.6);
       ctx.stroke();
     }
     else if (a.role === "soldado" && this.isNight() && !training) {
-      // tocha do guarda: chama em gota tremulando na fase (sem
+      // tocha do guarda: chama quadrada tremulando na fase (sem
       // relógio cru — a textura assada não congela um instante)
       capsule(ctx, handX, handY + 3.4, handX + 3.2, handY - 7.6, 3, "#6e4f30");
       const flick = 0.88 + Math.sin(a.phase * 3.1) * 0.14;
       const swayF = Math.sin(a.phase * 2.3 + 1) * 1.3;
-      washBlob(ctx, [
-        [handX + 3.2, handY - 7.4],
-        [handX + 0.4, handY - 12.4 * flick],
-        [handX + 3.4 + swayF, handY - 17.6 * flick],
-        [handX + 6.4, handY - 12 * flick],
-      ], "#f09a44", 6, 1.1);
-      washBlob(ctx, [
-        [handX + 3.2, handY - 8.6],
-        [handX + 1.8, handY - 11.6 * flick],
-        [handX + 3.6 + swayF * 0.6, handY - 14.6 * flick],
-        [handX + 5, handY - 11.4 * flick],
-      ], "#ffe9a8", 7, 0);
+      ctx.fillStyle = "#e0a83a";
+      ctx.fillRect(handX + 0.2, handY - 12.6 * flick, 6.2, 5.6);
+      ctx.fillRect(handX + 1.2 + swayF * 0.5, handY - 17.4 * flick, 4.2, 5.4);
+      ctx.fillStyle = "#ffe9a8";
+      ctx.fillRect(handX + 1.8, handY - 12 * flick, 3.2, 4.2);
+      ctx.fillRect(handX + 2.4 + swayF * 0.5, handY - 15.4 * flick, 2.2, 3.8);
     } else this.drawTool(a, handX, handY, working, bob);
     if (child && !walking && !a.carry) {
       // bola da criança quicando ao lado, envelope suave no pouso
       const bounceK = Math.abs(Math.sin(a.phase * 1.9));
       const ballY = 5.6 - bounceK * 6.4;
-      washEllipse(ctx, 12.6, ballY, 3.5, 3.5 - (1 - bounceK) * 0.5,
-        "#e8e0cc", 0, 8, 1.2);
-      ctx.fillStyle = "#d63a2a";
-      this.ell(11.4, ballY - 0.8, 1.7, 2.1, 0.5);
-      ctx.fill();
-      this.ell(14, ballY + 1, 1.4, 1.8, -0.4);
-      ctx.fill();
+      boxRect(ctx, 9.2, ballY - 3.4, 6.8, 6.8 - (1 - bounceK) * 0.8,
+        "#e8e0cc", 2);
+      ctx.fillStyle = "#b83a32";
+      ctx.fillRect(10, ballY - 2.4, 3, 3.6);
+      ctx.fillRect(13.2, ballY + 0.4, 2.6, 3.2);
     }
     if (agentWeatherToken(a.role, this.weatherVis, this.entityLod) === "chuva") {
       // guarda-chuva de pano com varetas e bainha ondulada
@@ -10468,12 +10587,10 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(5.6, -10.2, 2.6, Math.PI * 0.1, Math.PI * 1.15);
       ctx.stroke();
-      const canopy = a.role === "crianca" ? "#d99aab" : "#57c93a";
-      washBlob(ctx, [
-        [-12.4, -35.4], [-6, -42.6], [2, -45.6], [10, -43.4],
-        [18.4, -36.6], [12.6, -34.2], [6.4, -36.4], [0, -34.2],
-        [-6.4, -36.2],
-      ], canopy, 9, 1.5);
+      const canopy = a.role === "crianca" ? "#d99aab" : "#6a994e";
+      boxRect(ctx, -12.4, -37.4, 30.8, 3.6, canopy, 2);
+      boxRect(ctx, -7.4, -42.2, 20.8, 5, canopy, 2);
+      boxRect(ctx, -1.4, -45.8, 8.8, 3.8, canopy, 2);
       ctx.strokeStyle = "rgba(74,52,33,0.45)";
       ctx.lineWidth = 1.2;
       for (const fx of [-6, 0.4, 7, 13]) {
@@ -10487,13 +10604,12 @@ export class Renderer {
         const ph = (a.phase * 0.22 + i / 3) % 1;
         const env = cycleEnvelope(ph);
         ctx.fillStyle = `rgba(140,190,210,${(0.75 * env).toFixed(3)})`;
-        this.ell(-9 + i * 11, -33.4 + ph * 7, 1, 1.9);
-        ctx.fill();
+        ctx.fillRect(-10 + i * 11, -35 + ph * 7, 2, 3.4);
       }
       ctx.restore();
     }
     ctx.restore();
-    // balãozinho de humor em papel sobre a cabeça (fase, não relógio)
+    // balãozinho de humor sobre a cabeça (fase, não relógio)
     const emote = a.emoteT > 0 ? a.emote : sleeping ? "z" : "";
     if (emote) {
       const bx = a.x + 11.5;
@@ -10508,27 +10624,20 @@ export class Renderer {
     }
   }
 
-  // Chapéu/capuz do ofício, arredondado e com tinta. hy = topo da
+  // Chapéu/capuz do ofício, em blocos. hy = topo da
   // cabeça; hx = centro dela (criança/velho deslocam).
   private drawHat(a: Agent, hy: number, hx = 0.4) {
     const ctx = this.ctx;
     const dome = (color: string, rx: number, ry: number, seed = 1) => {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.ellipse(hx, hy + 1.2, rx, ry, 0, Math.PI, Math.PI * 2);
-      ctx.quadraticCurveTo(hx, hy + 3, hx - rx, hy + 1.2);
-      ctx.closePath();
-      ctx.fill();
-      inkOutline(ctx, 1.4, 0.5);
+      // copa em degraus de bloco
+      boxRect(ctx, hx - rx, hy + 1.2 - ry * 0.62, rx * 2, ry * 0.72, color, 2);
+      boxRect(ctx, hx - rx * 0.72, hy + 1.2 - ry, rx * 1.44, ry * 0.5, color, 2);
       ctx.fillStyle = "rgba(255,244,214,0.3)";
-      ctx.beginPath();
-      ctx.ellipse(hx - rx * 0.34, hy - ry * 0.42, rx * 0.42, ry * 0.4,
-        -0.3, Math.PI, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(hx - rx * 0.72, hy + 1.2 - ry, rx * 0.6, ry * 0.34);
       void seed;
     };
     const brim = (color: string, rx: number, droop = 0) => {
-      washEllipse(ctx, hx + 0.6, hy + 1.6 + droop, rx, 2.6 + droop, color, 0.03, 2, 1.3);
+      boxRect(ctx, hx + 0.6 - rx, hy + 0.4 + droop, rx * 2, 3.4 + droop, color, 2);
     };
     switch (a.role) {
       case "agricultor":
@@ -10543,9 +10652,8 @@ export class Renderer {
           ctx.ellipse(hx + 0.6, hy + 1.6, 12.4 * k, 2.6 * k, 0.03, 0.15, Math.PI - 0.15);
           ctx.stroke();
         }
-        ctx.fillStyle = a.role === "vaqueiro" ? "#7d4f2c" : "#8a9c5c";
-        this.ell(hx, hy + 0.6, 6.9, 1.7);
-        ctx.fill();
+        ctx.fillStyle = a.role === "vaqueiro" ? "#7d4f2c" : "#7a9a4a";
+        ctx.fillRect(hx - 6.9, hy - 0.8, 13.8, 3);
         break;
       }
       case "soldado": {
@@ -10554,15 +10662,14 @@ export class Renderer {
           : a.rank === "recruta" ? "#9a6a42" : "#b8bcc2";
         dome(helm, 7.6, 7);
         ctx.fillStyle = mixColor(helm, "#4a3826", 0.3);
-        this.ell(hx, hy + 1.8, 7.7, 1.8);
-        ctx.fill();
+        ctx.fillRect(hx - 7.7, hy + 0.6, 15.4, 3.2);
         // nasal do elmo
         washBlob(ctx, [
           [hx + 4.6, hy + 0.6], [hx + 6.6, hy + 0.9],
           [hx + 6.4, hy + 5.6], [hx + 4.9, hy + 5.2],
         ], helm, 3, 1.1);
         if (a.rank !== "recruta") {
-          const plume = a.rank === "guarda-real" ? "#e8b84a" : "#d63a2a";
+          const plume = a.rank === "guarda-real" ? "#e8b84a" : "#b83a32";
           const swayP = Math.sin(a.phase) * 1.1;
           washBlob(ctx, [
             [hx - 1.4, hy - 5.4], [hx - 3.4 + swayP, hy - 12.6],
@@ -10573,39 +10680,32 @@ export class Renderer {
         break;
       }
       case "mineiro": {
-        // capacete com lamparina acesa (referência)
+        // capacete com lamparina acesa quadrada
         dome("#d9a441", 7.6, 6.8);
         brim("#c98f2e", 10.2, 0.4);
         const glow = 0.75 + Math.sin(a.phase * 2.7) * 0.25;
         ctx.fillStyle = `rgba(255,220,140,${(0.4 * glow).toFixed(3)})`;
         this.circ(hx + 6.4, hy - 2.6, 5.2);
         ctx.fill();
-        washEllipse(ctx, hx + 6.4, hy - 2.6, 2.5, 2.9, "#6e5233", 0, 5, 1.1);
+        boxRect(ctx, hx + 4, hy - 5.4, 5, 5.6, "#6e5233", 2);
         ctx.fillStyle = "#fff2c0";
-        this.circ(hx + 6.9, hy - 2.9, 1.5);
-        ctx.fill();
+        ctx.fillRect(hx + 5.4, hy - 4.2, 2.8, 3.2);
         break;
       }
       case "ferreiro": {
         // bandana com nó e fagulha no rosto
-        ctx.fillStyle = "#d63a2a";
-        ctx.beginPath();
-        ctx.ellipse(hx, hy + 1.4, 7, 4.6, 0, Math.PI, Math.PI * 2);
-        ctx.quadraticCurveTo(hx, hy + 3.4, hx - 7, hy + 1.4);
-        ctx.closePath();
-        ctx.fill();
-        inkOutline(ctx, 1.2, 0.45);
+        boxRect(ctx, hx - 7, hy - 3.4, 14, 6.4, "#b83a32", 2);
+        boxRect(ctx, hx - 5.2, hy - 5.6, 10.4, 2.6, "#b83a32", 2);
         washBlob(ctx, [
           [hx - 6.6, hy - 0.6], [hx - 10.6, hy + 1.6],
           [hx - 9.4, hy + 6.4], [hx - 6.2, hy + 3.4],
         ], "#a04434", 6, 1.1);
         ctx.fillStyle = "rgba(58,50,42,0.55)";
-        this.ell(hx + 3.4, hy + 6.4, 2.6, 1.7, 0.2);
-        ctx.fill();
+        ctx.fillRect(hx + 1.2, hy + 5, 4.6, 3);
         break;
       }
       case "construtor": {
-        dome("#d63a2a", 7.4, 6.4);
+        dome("#b83a32", 7.4, 6.4);
         brim("#9c4438", 9.6, 0.3);
         break;
       }
@@ -10619,23 +10719,18 @@ export class Renderer {
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(hx, hy - 10.6);
-        ctx.quadraticCurveTo(hx + 0.8, hy - 4, hx, hy + 2.4);
+        ctx.lineTo(hx, hy + 2.4);
         ctx.stroke();
         ctx.strokeStyle = "rgba(217,164,65,0.65)";
         ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.ellipse(hx, hy - 13.2, 6.4, 2, -0.08, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.strokeRect(hx - 6.4, hy - 15, 12.8, 3.6);
         break;
       }
       case "escriba": {
         // capuz de escriba abraçando a cabeça
-        ctx.strokeStyle = mixColor(a.color, "#2e3a52", 0.25);
-        ctx.lineWidth = 4.6;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.arc(hx - 0.4, hy + 5.4, 7.6, Math.PI * 0.72, Math.PI * 1.95);
-        ctx.stroke();
+        ctx.fillStyle = mixColor(a.color, "#2e3a52", 0.25);
+        ctx.fillRect(hx - 8.6, hy - 2.6, 4, 12.4);
+        ctx.fillRect(hx - 8.6, hy - 4.6, 13.4, 3.4);
         washBlob(ctx, [
           [hx - 7.6, hy + 1.4], [hx - 4.4, hy - 5.8], [hx + 1.4, hy - 7],
           [hx + 4.6, hy - 3.4], [hx + 1.4, hy - 1.6], [hx - 4.8, hy + 0.4],
@@ -10652,35 +10747,27 @@ export class Renderer {
         brim(mixColor(a.color, "#4a3826", 0.32), 11.8, 0.5);
         dome(mixColor(a.color, "#4a3826", 0.18), 6.6, 6.4);
         ctx.fillStyle = "#d9a441";
-        this.ell(hx, hy + 0.7, 6.7, 1.6);
-        ctx.fill();
+        ctx.fillRect(hx - 6.7, hy - 0.6, 13.4, 2.8);
         break;
       }
       case "crianca": {
         // topete espetado
         ctx.strokeStyle = a.hair;
         ctx.lineWidth = 2.6;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         for (const [ox, lean] of [[-2.4, -2.6], [0.6, 0.4], [3.4, 3]] as const) {
           ctx.beginPath();
           ctx.moveTo(hx + ox, hy - 1.2);
-          ctx.quadraticCurveTo(hx + ox + lean * 0.5, hy - 5.4,
-            hx + ox + lean, hy - 7.2);
+          ctx.lineTo(hx + ox + lean, hy - 7.2);
           ctx.stroke();
         }
         break;
       }
       default: {
         if (a.dress) {
-          // lenço de cabeça da aldeã (referência) com nó atrás
-          ctx.fillStyle = "#f0e6d2";
-          ctx.beginPath();
-          ctx.ellipse(hx - 0.4, hy + 2, 7.4, 5.6, -0.1, Math.PI * 0.9, Math.PI * 2.05);
-          ctx.quadraticCurveTo(hx + 3, hy + 4.6, hx - 2, hy + 3.8);
-          ctx.quadraticCurveTo(hx - 6.4, hy + 4.8, hx - 7.6, hy + 2.4);
-          ctx.closePath();
-          ctx.fill();
-          inkOutline(ctx, 1.2, 0.45);
+          // lenço de cabeça da aldeã com nó atrás, em bloco
+          boxRect(ctx, hx - 7.6, hy - 3.6, 15.2, 7.4, "#f0e6d2", 2);
+          boxRect(ctx, hx - 5.6, hy - 5.8, 11.2, 2.6, "#f0e6d2", 2);
           washBlob(ctx, [
             [hx - 7, hy + 2.6], [hx - 10.2, hy + 5.4],
             [hx - 8.6, hy + 10.4], [hx - 5.8, hy + 6.4],
@@ -10718,7 +10805,7 @@ export class Renderer {
     ctx.save();
     ctx.translate(hx, hy);
     ctx.rotate(swing);
-    ctx.lineCap = "round";
+    ctx.lineCap = "butt";
     switch (a.role) {
       case "agricultor": { // enxada abrindo sulco
         if (working) {
@@ -10729,10 +10816,8 @@ export class Renderer {
           ctx.quadraticCurveTo(0, 17.5, 13, 14.5);
           ctx.stroke();
           ctx.fillStyle = "rgba(110,80,48,0.8)";
-          this.circ(11 + s * 2.4, 13.4, 2.4);
-          ctx.fill();
-          this.circ(7 + s * 2, 15, 1.8);
-          ctx.fill();
+          ctx.fillRect(8.8 + s * 2.4, 11.2, 4.6, 4.4);
+          ctx.fillRect(5.4 + s * 2, 13.4, 3.6, 3.4);
         }
         ctx.strokeStyle = "#7d5a36";
         ctx.lineWidth = 3;
@@ -10812,7 +10897,7 @@ export class Renderer {
         const lean = working ? Math.sin(a.phase) * 1.6 : 0;
         capsule(ctx, 10.6, 6, 10.6 + lean, -29 - bob, 2.8, "#7d5a36", false);
         if (a.rank === "guarda-real") {
-          // alabarda: lâmina de machado + ponta (referência)
+          // alabarda: lâmina de machado + ponta
           washBlob(ctx, [
             [10.6 + lean, -38.6 - bob], [16.4 + lean, -33.4 - bob],
             [15.2 + lean, -28.6 - bob], [10.8 + lean, -29.6 - bob],
@@ -10829,7 +10914,7 @@ export class Renderer {
         }
         // flâmula curta tremulando na fase
         const wave = Math.sin(a.phase * 2.2) * 1.8;
-        ctx.fillStyle = a.rank === "guarda-real" ? "#8a2432" : "#a83232";
+        ctx.fillStyle = a.rank === "guarda-real" ? "#8a3434" : "#a83232";
         this.poly([[10.6 + lean, -28.6 - bob],
           [17.6 + lean, -26.4 - bob + wave], [10.6 + lean, -24.2 - bob]]);
         ctx.fill();
@@ -10840,8 +10925,7 @@ export class Renderer {
         ctx.lineWidth = 2.8;
         ctx.beginPath(); ctx.moveTo(3, 10); ctx.lineTo(3, -20); ctx.stroke();
         ctx.fillStyle = "#e8b84a";
-        this.circ(3, -24, 4.6);
-        ctx.fill();
+        ctx.fillRect(-1.4, -28.4, 8.8, 8.8);
         break;
       }
       case "escriba": { // livro
@@ -10892,8 +10976,7 @@ export class Renderer {
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(0.4, 0.6); ctx.lineTo(7.6, 0.6); ctx.stroke();
         ctx.fillStyle = "#e8b84a";
-        this.circ(4, 5.4, 2.2);
-        ctx.fill();
+        ctx.fillRect(1.8, 3.2, 4.4, 4.4);
         break;
       }
       default:
@@ -10927,15 +11010,9 @@ export class Renderer {
     }
     if (a.carryKind === "pedra") {
       // pedra abraçada na frente do peito
-      ctx.fillStyle = "#9a9184";
-      this.ell(9, -11 - bob, 7.4, 6);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(96,88,76,0.7)";
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
+      boxRect(ctx, 1.8, -17 - bob, 14.4, 12, "#9a9184", 3);
       ctx.fillStyle = "rgba(255,250,238,0.4)";
-      this.ell(6.6, -13.6 - bob, 3.2, 2);
-      ctx.fill();
+      ctx.fillRect(4, -15.4 - bob, 6, 3.6);
       return;
     }
     if (a.role === "lenhador" || a.carryKind === "tora") {
@@ -10943,16 +11020,11 @@ export class Renderer {
       ctx.save();
       ctx.translate(1, -19 - bob);
       ctx.rotate(-0.24);
-      ctx.fillStyle = "#8a6540";
-      this.rr(-13, -4.4, 26, 8.8, 4.4);
-      ctx.fill();
+      boxRect(ctx, -13, -4.4, 26, 8.8, "#8a6540", 2);
       ctx.fillStyle = "#d9bd8a";
-      this.circ(13, 0, 4.4);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(150,116,72,0.8)";
-      ctx.lineWidth = 1.4;
-      this.circ(13, 0, 2.2);
-      ctx.stroke();
+      ctx.fillRect(9.4, -3.6, 7.2, 7.2);
+      ctx.fillStyle = "#a87e52";
+      ctx.fillRect(11.4, -1.6, 3.2, 3.2);
       ctx.restore();
       return;
     }
@@ -10962,8 +11034,7 @@ export class Renderer {
       this.poly([[5.4, -8.4 - bob], [14.6, -8.4 - bob], [13.2, 1.6 - bob], [6.8, 1.6 - bob]]);
       ctx.fill();
       ctx.fillStyle = "#79b2ba";
-      this.ell(10, -8.4 - bob, 4.6, 1.9);
-      ctx.fill();
+      ctx.fillRect(5.6, -10 - bob, 8.8, 3);
       ctx.strokeStyle = "#5d686e";
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -10992,9 +11063,9 @@ export class Renderer {
     }
     const fill = a.role === "mineiro" ? "#9a9184" : a.role === "comerciante" ? "#c98a5a" : "#e8b84a";
     ctx.fillStyle = fill;
-    this.circ(-11, -18.4 - bob, 3.6); ctx.fill();
-    this.circ(-6, -18.8 - bob, 3.8); ctx.fill();
-    this.circ(-8.4, -20.6 - bob, 3.4); ctx.fill();
+    ctx.fillRect(-14.4, -21.8 - bob, 6.8, 6.4);
+    ctx.fillRect(-9.6, -22.4 - bob, 7.2, 6.8);
+    ctx.fillRect(-11.6, -24 - bob, 6.4, 6);
   }
 
 
@@ -11019,9 +11090,9 @@ export class Renderer {
     ctx.save();
     // miúdas + mestras + eixos: um path por classe
     for (const [cls, style, width] of [
-      [0, "rgba(101,74,44,0.20)", 1],
-      [1, "rgba(101,74,44,0.45)", 1.7],
-      [2, "rgba(168,124,44,0.85)", 1.9],
+      [0, "rgba(250,244,220,0.28)", 1],
+      [1, "rgba(250,244,220,0.55)", 1.7],
+      [2, "rgba(232,184,74,0.9)", 1.9],
     ] as [number, string, number][]) {
       ctx.strokeStyle = style;
       ctx.lineWidth = width * inv;
@@ -11042,20 +11113,17 @@ export class Renderer {
       }
       ctx.stroke();
     }
-    // pontinhos de tinta nos cruzamentos mestres, para mirar o encaixe
-    ctx.fillStyle = "rgba(101,74,44,0.65)";
+    // quadradinhos nos cruzamentos mestres, para mirar o encaixe
+    ctx.fillStyle = "rgba(250,244,220,0.8)";
     const dotR = 2.4 * inv;
     const mx = gridLinesInRange(ox, vx0, vx1, MAJOR);
     const my = gridLinesInRange(oy, vy0, vy1, MAJOR);
-    ctx.beginPath();
     for (let i = 0; i < mx.count; i++) {
       for (let j = 0; j < my.count; j++) {
         const x = mx.first + i * MAJOR, y = my.first + j * MAJOR;
-        ctx.moveTo(x + dotR / 2, y);
-        ctx.arc(x, y, dotR / 2, 0, Math.PI * 2);
+        ctx.fillRect(x - dotR / 2, y - dotR / 2, dotR, dotR);
       }
     }
-    ctx.fill();
     ctx.restore();
   }
 
@@ -11080,11 +11148,11 @@ export class Renderer {
       this.shadow(x, y + 16, 30, 6, 0.3);
       // muralha de pedra com ameias e tinta
       creamWall(ctx, x - 30, y - 2, 60, 18, "#ddd2ba", false);
-      ctx.fillStyle = "#9aa3a8";
+      ctx.fillStyle = "#9a8f7c";
       for (let i = 0; i < 6; i++) {
         this.rr(x - 30 + i * 10.6, y - 10, 6.4, 8, 1.6);
         ctx.fill();
-        ctx.strokeStyle = PARCHMENT.inkLine;
+        ctx.strokeStyle = ORIG.inkLine;
         ctx.lineWidth = 1.1;
         ctx.stroke();
       }
@@ -11112,7 +11180,7 @@ export class Renderer {
       ctx.fillStyle = n.conquered ? "#d9a441" : def.color;
       this.poly([[x, y - 78], [x + 17, y - 74 + wave], [x, y - 69]]);
       ctx.fill();
-      ctx.strokeStyle = PARCHMENT.inkLine;
+      ctx.strokeStyle = ORIG.inkLine;
       ctx.lineWidth = 1.1;
       ctx.stroke();
       ctx.fillStyle = "rgba(250,240,212,0.9)";
@@ -11236,7 +11304,7 @@ export class Renderer {
       ctx.strokeStyle = "#4a3826";
       ctx.lineWidth = 2.4;
       ctx.beginPath(); ctx.moveTo(pt.x, pt.y + 12); ctx.lineTo(pt.x, pt.y + 1); ctx.stroke();
-      ctx.fillStyle = "#ff9a3c";
+      ctx.fillStyle = "#e8913a";
       const fw = 5.4 * flick;
       ctx.fillRect(pt.x - fw / 2, pt.y - 8 * flick, fw, 8.6 * flick);
       ctx.fillStyle = "#ffe9a8";
@@ -11267,10 +11335,10 @@ export class Renderer {
     const vy0 = view.y - WORLD_OY - 90, vy1 = view.y - WORLD_OY + view.h + 90;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
     let labelsDrawn = 0;
-    const label = (x: number, y: number, text: string, size = 13, color: string = PARCHMENT.ink) => {
+    const label = (x: number, y: number, text: string, size = 13, color: string = ORIG.ink) => {
       if (!inView(x, y)) return;
       labelsDrawn += 1;
-      ctx.font = `italic 700 ${(size * k).toFixed(1)}px Alegreya, Georgia, serif`;
+      ctx.font = `700 ${(size * k).toFixed(1)}px Cinzel, Georgia, serif`;
       ctx.lineWidth = 4 * k;
       ctx.strokeStyle = "rgba(250,240,212,0.9)";
       ctx.strokeText(text, x, y);
@@ -11282,18 +11350,16 @@ export class Renderer {
     const name = s.kingdomName.toUpperCase();
     ctx.font = `900 ${(19 * k).toFixed(1)}px Cinzel, Georgia, serif`;
     const tw = ctx.measureText(name).width + 52 * k;
-    ctx.fillStyle = "rgba(250,240,212,0.96)";
+    ctx.fillStyle = "rgba(58,40,24,0.9)";
     this.rr(capX() - tw / 2, capY() - 158 - (s.tier ?? 0) * 8, tw, 34 * k, 8 * k);
     ctx.fill();
-    ctx.strokeStyle = "rgba(154,116,62,0.95)";
+    ctx.strokeStyle = "rgba(217,164,65,0.9)";
     ctx.lineWidth = 1.8;
     ctx.stroke();
-    ctx.fillStyle = PARCHMENT.gold;
-    this.circ(capX() - tw / 2 + 17 * k, capY() - 158 - (s.tier ?? 0) * 8 + 17 * k, 5.4 * k);
-    ctx.fill();
-    this.circ(capX() + tw / 2 - 17 * k, capY() - 158 - (s.tier ?? 0) * 8 + 17 * k, 5.4 * k);
-    ctx.fill();
-    ctx.fillStyle = PARCHMENT.ink;
+    ctx.fillStyle = "#d9a441";
+    ctx.fillRect(capX() - tw / 2 + 12 * k, capY() - 158 - (s.tier ?? 0) * 8 + 12 * k, 10 * k, 10 * k);
+    ctx.fillRect(capX() + tw / 2 - 22 * k, capY() - 158 - (s.tier ?? 0) * 8 + 12 * k, 10 * k, 10 * k);
+    ctx.fillStyle = "#f6e8c4";
     ctx.fillText(name, capX(), capY() - 158 - (s.tier ?? 0) * 8 + 17 * k);
     }
     // LOD longe: só o estandarte do reino (rótulo miúdo some)
@@ -11301,12 +11367,12 @@ export class Renderer {
     label(capX(), capY() + 70 + (s.tier ?? 0) * 3, ["Cabana da coroa", "Casa da aldeia", "Prefeitura da vila", "Prefeitura da cidade", "Palácio da capital", "Prefeitura real"][s.tier ?? 0] ?? "Casa Central", 12.5, "#6e4a1e");
     for (const l of WORLD.labels) {
       if (!exploredAt(s, l.x, l.y)) continue; // nome só onde o mapa conhece
-      label(l.x, l.y, l.name, 12.5, l.kind === "agua" ? "#2e5f6b" : PARCHMENT.ink);
+      label(l.x, l.y, l.name, 12.5, l.kind === "agua" ? "#2e5a66" : "#4a3826");
     }
     // caverna só ganha nome depois de descoberta
     for (const cave of this.cavesCached()) {
       if (!(s.cavesFound ?? []).includes(cave.id)) continue;
-      label(cave.x, cave.y - 62, cave.name, 12.5, PARCHMENT.ink);
+      label(cave.x, cave.y - 62, cave.name, 12.5, ORIG.ink);
     }
     // vizinhos: plaquinha sob o castelo, no lugar exato do reino
     const islandLockedLabel = !islandAccess(s).ok;
@@ -11323,23 +11389,22 @@ export class Renderer {
       ctx.font = `700 ${(12 * k).toFixed(1)}px Alegreya, Georgia, serif`;
       const w = ctx.measureText(text).width + 34 * k;
       this.shadow(x, y + 13, w / 2, 4, 0.22);
-      ctx.fillStyle = "rgba(250,240,212,0.95)";
+      ctx.fillStyle = "rgba(46,34,22,0.9)";
       this.rr(x - w / 2, y - 13, w, 26, 7);
       ctx.fill();
-      ctx.strokeStyle = "rgba(154,116,62,0.85)";
+      ctx.strokeStyle = "rgba(217,164,65,0.7)";
       ctx.lineWidth = 1.2;
       ctx.stroke();
       ctx.fillStyle = def.color;
       this.rr(x - w / 2, y - 13, 9, 26, 4);
       ctx.fill();
-      ctx.fillStyle = PARCHMENT.ink;
+      ctx.fillStyle = "#f2e4bc";
       ctx.fillText(text, x + 4, y + 0.5);
       ctx.fillStyle = n.conquered ? "#e8b84a" : n.relation > 30 ? "#8ac86a" : n.relation < -30 ? "#e06a4a" : "#e0c06a";
-      this.circ(x + w / 2 - 2, y - 13, 5.2);
-      ctx.fill();
+      ctx.fillRect(x + w / 2 - 7.2, y - 18.2, 10.4, 10.4);
       ctx.strokeStyle = "rgba(46,34,22,0.8)";
       ctx.lineWidth = 1.6;
-      ctx.stroke();
+      ctx.strokeRect(x + w / 2 - 7.2, y - 18.2, 10.4, 10.4);
       labelsDrawn += 1;
     }
     this.drawStats.labelsDrawn = labelsDrawn + 1; // + estandarte
@@ -11357,24 +11422,13 @@ export class Renderer {
       // terra batida só na terra: sobre a água quem aparece é a ponte
       for (const run of pathRuns(pts).runs) {
         if (run.water || run.points.length < 2) continue;
-        // caminho de terra vetorial da referência: leito de areia
-        // chapado, bordas marrons definidas e pontilhado central
-        // simples (antes: véu de poeira + 2 leitos + bordas
-        // tracejadas + sulcos + pedrinhas por amostra)
-        this.smoothPath(run.points, 13.5, PARCHMENT.road);
-        const samples = this.samplePath(run.points, 13);
-        ctx.strokeStyle = "rgba(140,100,54,0.9)";
-        ctx.lineWidth = 2;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        for (const side of [-6.8, 6.8]) {
-          samples.forEach((pt, i) => {
-            const x = pt.x + pt.nx * side, y = pt.y + pt.ny * side;
-            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-          });
-        }
-        ctx.stroke();
-        this.smoothPath(run.points, 2.4, "rgba(140,100,54,0.65)", [0.1, 10.5]);
+        // caminho de terra original em camadas: véus de poeira,
+        // leito de areia clara e centro tracejado
+        this.smoothPath(run.points, 19, "rgba(166,128,82,0.35)");
+        this.smoothPath(run.points, 15.5, "rgba(196,158,104,0.55)");
+        this.smoothPath(run.points, 13.5, "#dec493");
+        this.smoothPath(run.points, 9.5, "#e9d4a2");
+        this.smoothPath(run.points, 2.2, "rgba(140,100,54,0.55)", [0.1, 10.5]);
       }
       ctx.restore();
     };
@@ -11383,7 +11437,7 @@ export class Renderer {
       ctx.save();
       if (ghost) ctx.globalAlpha = 0.8;
       this.shadow(pts[0]![0], pts[0]![1] + 3, 6, 2.4, 0.2);
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       for (const run of pathRuns(pts).runs) {
         // cerca sobre a água aparece vermelha: ali não pode (é lugar de ponte)
         ctx.strokeStyle = run.water ? "rgba(200,84,58,0.95)" : "rgba(110,74,44,0.95)";
@@ -11396,7 +11450,7 @@ export class Renderer {
         }
         ctx.setLineDash([]);
       }
-      ctx.fillStyle = PARCHMENT.timber;
+      ctx.fillStyle = ORIG.timber;
       let acc = 0;
       for (let i = 0; i + 1 < pts.length; i++) {
         const [x1, y1] = pts[i]!, [x2, y2] = pts[i + 1]!;
@@ -11404,13 +11458,12 @@ export class Renderer {
         for (let d = acc; d < seg; d += 17) {
           const t = seg === 0 ? 0 : d / seg;
           const px = x1 + (x2 - x1) * t, py = y1 + (y2 - y1) * t;
-          this.rr(px - 2.2, py - 6.5, 4.4, 11, 1.8);
+          ctx.fillRect(px - 2.2, py - 6.5, 4.4, 11);
+          ctx.fillStyle = ORIG.timberDark;
+          ctx.fillRect(px - 2.9, py - 8, 5.8, 2.8);
           ctx.fill();
-          ctx.fillStyle = PARCHMENT.timberDark;
-          this.rr(px - 2.9, py - 8, 5.8, 2.8, 1.4);
-          ctx.fill();
-          ctx.fillStyle = PARCHMENT.timber;
-          ctx.strokeStyle = PARCHMENT.inkLine;
+          ctx.fillStyle = ORIG.timber;
+          ctx.strokeStyle = ORIG.inkLine;
           ctx.lineWidth = 1;
           ctx.stroke();
         }
@@ -11422,7 +11475,7 @@ export class Renderer {
         ctx.fillStyle = "#6e4a2c";
         this.rr(px - 3.4, py - 11, 6.8, 16, 2.4);
         ctx.fill();
-        ctx.strokeStyle = PARCHMENT.inkLine;
+        ctx.strokeStyle = ORIG.inkLine;
         ctx.lineWidth = 1.3;
         ctx.stroke();
         ctx.fillStyle = "#54391f";
@@ -11436,7 +11489,7 @@ export class Renderer {
         ctx.lineTo(px + 9, py + 5);
         ctx.stroke();
       }
-      // PORTÕES da cerca (referência: pastagem/pomar com portão de
+      // PORTÕES da cerca (pastagem/pomar com portão de
       // madeira): a cada ~190 un. e nas pontas abertas, sprite de
       // portão duplo entreaberto sobre a cerca existente — visual,
       // sem mudar regra/pathfinding (o vão já é onde o povo passa)
@@ -11464,14 +11517,13 @@ export class Renderer {
           this.shadow(0, 6, 17, 4, 0.26);
           // caminho de terra sob o vão
           ctx.fillStyle = "rgba(211,186,138,0.85)";
-          this.ell(0, 4, 15, 5);
-          ctx.fill();
+          ctx.fillRect(-15, 0, 30, 8);
           for (const side of [-1, 1]) {
             // poste alto com chapéu e dobradiça de ferro
             ctx.fillStyle = "#6e4a2c";
             this.rr(side * 13 - 3, -17, 6, 23, 2.4);
             ctx.fill();
-            ctx.strokeStyle = PARCHMENT.inkLine;
+            ctx.strokeStyle = ORIG.inkLine;
             ctx.lineWidth = 1.4;
             ctx.stroke();
             ctx.fillStyle = "#54391f";
@@ -11485,7 +11537,7 @@ export class Renderer {
             this.poly([[hingeX, -14], [hingeX - side * leafW, -14 + skew],
               [hingeX - side * leafW, 3 + skew], [hingeX, 3]]);
             ctx.fill();
-            ctx.strokeStyle = PARCHMENT.inkLine;
+            ctx.strokeStyle = ORIG.inkLine;
             ctx.lineWidth = 1.4;
             ctx.stroke();
             ctx.strokeStyle = "rgba(84,57,31,0.9)";
@@ -11497,8 +11549,7 @@ export class Renderer {
             ctx.lineTo(hingeX - side * leafW, -12.6 + skew);
             ctx.stroke();
             ctx.fillStyle = "#3a2c1c";
-            this.circ(hingeX - side * 1.6, -5, 1.7);
-            ctx.fill();
+            ctx.fillRect(hingeX - side * 1.6 - 1.7, -6.7, 3.4, 3.4);
           }
           // argola de ferro no encontro das folhas
           ctx.strokeStyle = "#3a2c1c";
@@ -11535,19 +11586,27 @@ export class Renderer {
       const w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
       ctx.save();
       if (ghost) ctx.globalAlpha = 0.75;
-      ctx.fillStyle = "#e3c184"; // calçamento chapado da praça
+      const halo = ctx.createRadialGradient(x + w / 2, y + h / 2,
+        Math.min(w, h) * 0.3, x + w / 2, y + h / 2, Math.max(w, h) * 0.72);
+      halo.addColorStop(0, "rgba(196,173,130,0.4)");
+      halo.addColorStop(1, "rgba(196,173,130,0)");
+      ctx.fillStyle = halo;
+      this.ell(x + w / 2, y + h / 2, w * 0.72, h * 0.78);
+      ctx.fill();
+      ctx.fillStyle = "#c4ad82"; // calçamento da praça
       this.rr(x, y, w, h, 10);
       ctx.fill();
-      ctx.strokeStyle = "rgba(101,74,44,0.7)";
+      ctx.strokeStyle = "rgba(130,100,62,0.55)";
       ctx.lineWidth = 2.2;
       ctx.stroke();
-      // pedras do calçamento em grade desencontrada
+      // pedras quadradas do calçamento (teto de performance mantido)
       ctx.fillStyle = "rgba(122,98,66,0.32)";
       const seedR = mulberry(Math.floor(x * 3 + y * 7));
       const stones = Math.min(110, Math.round((w * h) / 1600));
       for (let i = 0; i < stones; i++) {
-        this.ell(x + 8 + seedR() * (w - 16), y + 8 + seedR() * (h - 16), 4.6 + seedR() * 3, 3 + seedR() * 2, seedR() * 3);
-        ctx.fill();
+        const sw = 7 + seedR() * 6;
+        ctx.fillRect(x + 8 + seedR() * Math.max(1, w - 16 - sw),
+          y + 8 + seedR() * Math.max(1, h - 16 - sw * 0.7), sw, sw * 0.7);
       }
       ctx.restore();
     };
@@ -11582,7 +11641,7 @@ export class Renderer {
       this.rr(x, y, w, h, 9);
       ctx.fill();
       ctx.strokeStyle = zoneKind ? ZONE_LABELS[zoneKind].color
-        : pv.kind === "desmatar" ? "#e07a2c" : pv.kind === "reflorestar" ? "#8fbf5a" : "#e8b84a";
+        : pv.kind === "desmatar" ? "#c97a3a" : pv.kind === "reflorestar" ? "#8fbf5a" : "#e8b84a";
       ctx.lineWidth = 3;
       ctx.setLineDash([10, 7]);
       ctx.lineDashOffset = -this.time * 36;
@@ -11598,9 +11657,8 @@ export class Renderer {
       ctx.lineWidth = 1.6;
       for (const [px, py] of pv.points) {
         const snapped = snapToBuildGrid(px, py, capX(), capY());
-        this.circ(snapped.x, snapped.y, 4);
-        ctx.fill();
-        ctx.stroke();
+        ctx.fillRect(snapped.x - 4, snapped.y - 4, 8, 8);
+        ctx.strokeRect(snapped.x - 4, snapped.y - 4, 8, 8);
       }
     }
   }
@@ -11657,14 +11715,14 @@ export class Renderer {
       ctx.setLineDash([]);
       if (!this.hideLabels && this.scale >= 0.5) {
         const k = this.labelScale();
-        ctx.font = `italic 800 ${(11.5 * k).toFixed(1)}px Alegreya, Georgia, serif`;
+        ctx.font = `800 ${(11.5 * k).toFixed(1)}px Cinzel, Georgia, serif`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.lineWidth = 4 * k;
         ctx.strokeStyle = "rgba(250,240,212,0.9)";
         const label = ZONE_LABELS[z.kind].name;
         ctx.strokeText(label, z.x + 8, z.y + 6);
-        ctx.fillStyle = PARCHMENT.ink;
+        ctx.fillStyle = ORIG.ink;
         ctx.fillText(label, z.x + 8, z.y + 6);
       }
     }
@@ -11695,11 +11753,10 @@ export class Renderer {
       ctx.setLineDash([]);
     }
     if (gone) {
-      // entulho: pedrinhas ovais e toco apagado até regenerar
-      ctx.fillStyle = node.kind === "mata" || node.kind === "arbusto" ? "#8a7a5a" : "#8a949c";
+      // entulho: pedrinhas quadradas e toco apagado até regenerar
+      ctx.fillStyle = node.kind === "mata" || node.kind === "arbusto" ? "#8a7a5a" : "#8a8274";
       for (const [ox, oy, w] of [[-11, 2, 9], [-2, 5, 11], [8, 1, 8], [1, -2, 7]] as [number, number, number][]) {
-        this.ell(node.x + ox + w / 2, node.y + oy + 2.5, w / 2, 2.8);
-        ctx.fill();
+        ctx.fillRect(node.x + ox, node.y + oy, w, 5);
       }
       ctx.strokeStyle = "rgba(90,80,66,0.7)";
       ctx.lineWidth = 1.1;
@@ -11711,7 +11768,7 @@ export class Renderer {
       const w = 26 + v * 10, h = 17 + v * 8;
       const ore = oreIdOf(node);
       const def = ore ? oreDef(ore) : undefined;
-      const col = flatColor(safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9aa3a8"));
+      const col = flatColor(safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9a8f7c"));
       const accent = safeHex(def?.accent, mixColor(col, "#ffffff", 0.45));
       const rarity = ore ? oreRarityTier(ore) : 0;
       // brilho sutil de raro/lendário atrás da rocha (nunca farol)
@@ -11722,12 +11779,12 @@ export class Renderer {
         ctx.fill();
         ctx.globalAlpha = 1;
       }
-      // rocha vetorial de duas faces; a cor real do minério,
-      // saturada e chapada, entra por cima, reconhecível
-      inkRock(ctx, node.x, node.y + 6, w + 6, h + 12, "#9aa3a8",
+      // rocha em degraus de bloco; a cor real do minério entra
+      // por cima, reconhecível
+      inkRock(ctx, node.x, node.y + 6, w + 6, h + 12, "#9a8f7c",
         Math.floor(node.x * 3 + node.y * 7));
       inkRock(ctx, node.x - w * 0.16, node.y - h * 0.62, w * 0.58, h * 0.62,
-        "#aeb8be", Math.floor(node.y * 5 + node.x));
+        "#b8a888", Math.floor(node.y * 5 + node.x));
       if (!ore && node.kind === "rocha") {
         ctx.strokeStyle = "rgba(80,74,64,0.7)";
         ctx.lineWidth = 1.6;
@@ -11752,7 +11809,7 @@ export class Renderer {
           this.poly([[px - sz / 2, py + sz * 0.34], [px - sz * 0.28, py - sz * 0.4],
             [px + sz * 0.3, py - sz * 0.5], [px + sz / 2, py + sz * 0.2], [px + sz * 0.14, py + sz * 0.46]]);
           ctx.fill();
-          ctx.strokeStyle = PARCHMENT.inkLine;
+          ctx.strokeStyle = ORIG.inkLine;
           ctx.lineWidth = 1.1;
           ctx.stroke();
           ctx.strokeStyle = accent;
@@ -11792,7 +11849,7 @@ export class Renderer {
         // metais (e veio legado): faixas diagonais do minério cortando a
         // face da rocha, fio de accent por cima e pepitas nos cruzamentos
         const bands = detail >= 2 ? 3 : 2;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         for (let i = 0; i < bands; i++) {
           const t = i / (bands - 1);
           const y0 = node.y - h * (0.82 - t * 0.52);
@@ -11819,25 +11876,18 @@ export class Renderer {
           ctx.lineTo(node.x + w * 0.38 + shift, y0 - slope - 1.8);
           ctx.stroke();
         }
-        // pepitas redondas com ponto de luz metálico e tinta
+        // pepitas quadradas com ponto de luz metálico
         const nuggets: [number, number][] = detail >= 2
           ? [[-0.3, -0.6], [0.06, -0.34], [0.3, -0.68], [-0.1, -0.84], [0.34, -0.2]]
           : [[-0.26, -0.58], [0.18, -0.4], [0.3, -0.76]];
         for (const [fx, fy] of nuggets) {
           const px = node.x + fx * w + shift, py = node.y + fy * h;
-          ctx.fillStyle = col;
-          this.circ(px, py, 3);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(58,44,26,0.6)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
+          boxRect(ctx, px - 3, py - 3, 6, 6, col, 2);
           ctx.fillStyle = accent;
-          this.ell(px - 0.8, py - 1.2, 1.9, 1.1, -0.4);
-          ctx.fill();
+          ctx.fillRect(px - 2.4, py - 2.2, 3.6, 2);
           if (detail >= 2) {
             ctx.fillStyle = "rgba(255,250,235,0.9)";
-            this.circ(px - 1.1, py - 1.4, 0.95);
-            ctx.fill();
+            ctx.fillRect(px - 2, py - 2.2, 1.8, 1.8);
           }
         }
         if (detail >= 2 && rarity >= 3) this.oreSparkle(node.x + w * 0.3 + shift, node.y - h - 6, rarity);
@@ -11846,9 +11896,9 @@ export class Renderer {
     }
     switch (node.kind) {
       case "mata": {
-        // moita densa de copas redondas com galhos de lenha ao pé
+        // moita densa de copas em cubos com galhos de lenha ao pé
         for (const [ox, oy, sz, col] of [
-          [-10, -6, 17, "#527a48"], [4, -11, 19, "#2ea84e"], [-3, -2, 16, "#6d9455"], [12, -1, 13, "#527a48"],
+          [-10, -6, 17, "#527a48"], [4, -11, 19, "#5d9440"], [-3, -2, 16, "#6d9455"], [12, -1, 13, "#527a48"],
         ] as [number, number, number, string][]) {
           roundCanopy(ctx, node.x + ox, node.y + oy, sz * 0.58, col,
             mixColor(col, "#f2e8b8", 0.3), mixColor(col, "#2c4a2c", 0.34),
@@ -11856,7 +11906,7 @@ export class Renderer {
         }
         ctx.strokeStyle = "#7a5636";
         ctx.lineWidth = 2.6;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         ctx.beginPath();
         ctx.moveTo(node.x - 12, node.y + 7); ctx.lineTo(node.x - 2, node.y + 4);
         ctx.moveTo(node.x + 3, node.y + 8); ctx.lineTo(node.x + 13, node.y + 5);
@@ -11865,27 +11915,20 @@ export class Renderer {
       }
       case "arbusto": {
         for (const [ox, oy, sz] of [[-8, -3, 14], [4, -6, 15], [-1, 0, 13]] as [number, number, number][]) {
-          roundCanopy(ctx, node.x + ox, node.y + oy, sz * 0.58, "#57c93a",
+          roundCanopy(ctx, node.x + ox, node.y + oy, sz * 0.58, "#6a994e",
             "#aec48c", "#527a48", Math.floor(node.x + ox + node.y * 3));
         }
-        ctx.fillStyle = "#c94f5a";
+        ctx.fillStyle = "#c85a6a";
         for (const [ox, oy] of [[-7, -8], [4, -11], [9, -5], [-1, -4]] as [number, number][]) {
-          this.circ(node.x + ox, node.y + oy, 2);
-          ctx.fill();
+          ctx.fillRect(node.x + ox - 2, node.y + oy - 2, 4, 4);
         }
         break;
       }
       case "sal": {
-        ctx.fillStyle = "#f4eedd";
-        this.ell(node.x, node.y + 3, 19, 8);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(154,140,110,0.65)";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
+        boxRect(ctx, node.x - 19, node.y - 4, 38, 14, "#f4eedd", 3);
         ctx.fillStyle = "#fffaf0";
         for (const [ox, oy, w] of [[-12, -2, 10], [-2, -6, 12], [7, -2, 9]] as [number, number, number][]) {
-          this.ell(node.x + ox + w / 2, node.y + oy + 2.5, w / 2, 2.8);
-          ctx.fill();
+          ctx.fillRect(node.x + ox, node.y + oy, w, 5);
         }
         ctx.strokeStyle = "rgba(190,175,145,0.85)";
         ctx.beginPath();
@@ -11895,12 +11938,9 @@ export class Renderer {
         break;
       }
       case "argila": {
-        ctx.fillStyle = "#a8744e";
-        this.ell(node.x, node.y + 3, 19, 8.4);
-        ctx.fill();
+        boxRect(ctx, node.x - 19, node.y - 4, 38, 14.4, "#a8744e", 3);
         ctx.fillStyle = "#bc865c";
-        this.ell(node.x - 4, node.y, 11, 5);
-        ctx.fill();
+        ctx.fillRect(node.x - 14, node.y - 4, 20, 7);
         ctx.strokeStyle = "rgba(110,70,40,0.7)";
         ctx.lineWidth = 1.8;
         ctx.beginPath();
@@ -11924,7 +11964,7 @@ export class Renderer {
     ctx.fill();
   }
 
-  // Marcador de LOD longe: losango na cor do recurso com o símbolo
+  // Marcador de LOD longe: quadrado na cor do recurso com o símbolo
   // curto (Fe/Cu/Au/✦/●...), anel de accent só nos raros. Uma textura
   // assada por kind no Pixi; no Canvas é o mesmo desenho direto.
   private drawNodeMarker(s: GameState, node: ResourceNode) {
@@ -11942,12 +11982,12 @@ export class Renderer {
     const r = ore ? 12.5 : 11;
     ctx.globalAlpha = gone ? 0.4 : 0.96;
     ctx.fillStyle = gone ? "#8a8274" : col;
-    this.poly([[node.x, node.y - r], [node.x + r, node.y], [node.x, node.y + r], [node.x - r, node.y]]);
-    ctx.fill();
+    boxRect(ctx, node.x - r, node.y - r, r * 2, r * 2,
+      gone ? "#8a8274" : col, 3);
     ctx.strokeStyle = marked ? "#d9a441"
-      : ore && oreRarityTier(ore) >= 2 ? accent : PARCHMENT.inkLine;
+      : ore && oreRarityTier(ore) >= 2 ? accent : ORIG.inkLine;
     ctx.lineWidth = marked ? 3 : 2;
-    ctx.stroke();
+    ctx.strokeRect(node.x - r, node.y - r, r * 2, r * 2);
     ctx.fillStyle = inkOn(gone ? "#8a8274" : col);
     ctx.font = `900 ${glyph.length > 1 ? 10.5 : 12}px Nunito, system-ui, sans-serif`;
     ctx.textAlign = "center";
@@ -11969,46 +12009,35 @@ export class Renderer {
       this.poly([[cave.x - 14, cave.y + 8], [cave.x - 8, cave.y - 10], [cave.x + 8, cave.y - 10], [cave.x + 14, cave.y + 8]]);
       ctx.fill();
       ctx.fillStyle = "#171008";
-      ctx.beginPath();
-      ctx.arc(cave.x, cave.y + 2, 7.4, Math.PI, Math.PI * 2);
-      ctx.lineTo(cave.x + 7.4, cave.y + 8);
-      ctx.lineTo(cave.x - 7.4, cave.y + 8);
-      ctx.closePath();
-      ctx.fill();
+      ctx.fillRect(cave.x - 7.4, cave.y - 3, 14.8, 11);
+      ctx.fillRect(cave.x - 4.6, cave.y - 6.4, 9.2, 3.6);
       ctx.strokeStyle = "rgba(43,30,18,0.7)";
       ctx.lineWidth = 1.8;
-      ctx.stroke();
+      ctx.strokeRect(cave.x - 7.4, cave.y - 3, 14.8, 11);
       return;
     }
     this.shadow(cave.x + 4, cave.y + 14, 40, 10, 0.3);
-    // monte de rocha vetorial: duas faces chapadas e musgo no topo
-    const rock = ["#9aa3a8", "#b3a58c", "#8a949c"][v] ?? "#9aa3a8";
+    // monte de rocha em degraus e musgo quadrado no topo
+    const rock = ["#9a8f7c", "#b3a58c", "#8a8274"][v] ?? "#9a8f7c";
     inkRock(ctx, cave.x, cave.y + 14, 88, 58, mixColor(rock, "#4a3a28", 0.1),
       Math.floor(cave.x * 3 + cave.y));
     inkRock(ctx, cave.x - 4, cave.y - 18, 52, 34, rock,
       Math.floor(cave.y * 7 + cave.x));
     ctx.fillStyle = "rgba(109,148,85,0.55)";
-    this.ell(cave.x - 18, cave.y - 44, 13, 4.4, -0.24);
-    ctx.fill();
-    this.ell(cave.x + 20, cave.y - 30, 10, 3.6, 0.3);
-    ctx.fill();
+    ctx.fillRect(cave.x - 30, cave.y - 48, 24, 7);
+    ctx.fillRect(cave.x + 11, cave.y - 33, 18, 6);
     const sr = mulberry(Math.floor(cave.x * 3 + cave.y * 7));
     ctx.fillStyle = "rgba(80,70,56,0.4)";
     for (let i = 0; i < 9; i++) {
-      this.ell(cave.x - 38 + sr() * 72, cave.y - 44 + sr() * 42, 2.6, 1.7);
-      ctx.fill();
+      ctx.fillRect(cave.x - 38 + sr() * 72, cave.y - 44 + sr() * 42, 5, 3.4);
     }
     // boca: arco externo na sombra, fundo quase preto (profundidade)
     const mouth = (rx: number, top: number, base: number, color: string) => {
+      // boca em degraus de bloco, sem arco redondo
       ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(cave.x - rx, base);
-      ctx.lineTo(cave.x - rx, top + rx * 0.7);
-      ctx.quadraticCurveTo(cave.x - rx, top, cave.x, top);
-      ctx.quadraticCurveTo(cave.x + rx, top, cave.x + rx, top + rx * 0.7);
-      ctx.lineTo(cave.x + rx, base);
-      ctx.closePath();
-      ctx.fill();
+      ctx.fillRect(cave.x - rx, top + rx * 0.55, rx * 2, base - top - rx * 0.55);
+      ctx.fillRect(cave.x - rx * 0.78, top + rx * 0.22, rx * 1.56, rx * 0.4);
+      ctx.fillRect(cave.x - rx * 0.5, top, rx, rx * 0.3);
     };
     mouth(19, cave.y - 34, cave.y + 13, "#3a2e20");
     mouth(15.5, cave.y - 30, cave.y + 13, "#120d08");
@@ -12024,7 +12053,7 @@ export class Renderer {
     ctx.fill();
     for (const [ox, oy, w] of [[-26, 9, 10], [20, 10, 12], [30, 5, 8], [-34, 4, 8]] as [number, number, number][]) {
       inkRock(ctx, cave.x + ox + w / 2, cave.y + oy + 5.4, w, 6.4,
-        "#9aa3a8", Math.floor(cave.x + ox));
+        "#9a8f7c", Math.floor(cave.x + ox));
     }
   }
 
@@ -12400,7 +12429,7 @@ export class Renderer {
       ctx.strokeStyle = "#5d3d1e";
       ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(def.x, def.y + 12); ctx.lineTo(def.x, def.y - 20); ctx.stroke();
-      ctx.fillStyle = owner === "coroa" ? "#d9a441" : "#c0392b";
+      ctx.fillStyle = owner === "coroa" ? "#d9a441" : "#b03a2a";
       this.poly([[def.x, def.y - 20], [def.x + 17, def.y - 14], [def.x, def.y - 8]]);
       ctx.fill();
     }
@@ -12518,22 +12547,22 @@ export class Renderer {
             ctx.beginPath();
             ctx.ellipse(sm.x, sm.y + 7.5, 13, 6.4, Math.atan2(sm.ty, sm.tx), 0, Math.PI);
             ctx.stroke();
-            ctx.fillStyle = "#9aa3a8";
+            ctx.fillStyle = "#9a8f7c";
             this.ell(sm.x, sm.y + 6.4, 4.6, 5.4);
             ctx.fill();
-            ctx.strokeStyle = PARCHMENT.inkLine;
+            ctx.strokeStyle = ORIG.inkLine;
             ctx.lineWidth = 1.2;
             ctx.stroke();
           }
         }
-        strokePts(deck, 16.5, stoneBridge ? "#6b7680" : "#6e4a26");
-        strokePts(deck, 14, stoneBridge ? "#9aa3a8" : "#8a5a2b");
+        strokePts(deck, 16.5, stoneBridge ? "#7d7260" : "#6e4a26");
+        strokePts(deck, 14, stoneBridge ? "#9a8f7c" : "#7d5a36");
         resample(deck, 7.4).forEach((sm, i) => {
           ctx.save();
           ctx.translate(sm.x, sm.y);
           ctx.rotate(Math.atan2(sm.ty, sm.tx));
           ctx.fillStyle = stoneBridge
-            ? (i % 2 === 0 ? "#c3ccd1" : "#aeb8be")
+            ? (i % 2 === 0 ? "#b8a888" : "#aeb8be")
             : (i % 2 === 0 ? "#c98a4a" : "#b87a3e");
           ctx.fillRect(-3.1, -6.9, 6.2, 13.8);
           ctx.fillStyle = "rgba(70,46,24,0.55)";
@@ -12576,7 +12605,7 @@ export class Renderer {
           ctx.save();
           ctx.translate(end.p[0], end.p[1] + 1.5);
           ctx.rotate(ang);
-          ctx.fillStyle = "#9aa3a8";
+          ctx.fillStyle = "#9a8f7c";
           ctx.fillRect(-7, -10.5, 14, 21);
           ctx.fillStyle = "#c2b498";
           ctx.fillRect(-7, -10.5, 14, 4);
@@ -12707,7 +12736,7 @@ export class Renderer {
       // bandeirinha da coroa ondulando
       capsule(ctx, -20.5, -23.6, -20.5, -33.4, 2.2, "#4c3826", false);
       const wave = Math.sin(this.time * 5.2) * 2.2;
-      ctx.fillStyle = c.escort ? "#57c93a" : "#d9a441";
+      ctx.fillStyle = c.escort ? "#7ab84a" : "#d9a441";
       this.poly([[-20.5, -33.4], [-6.4, -30.4 + wave], [-20.5, -26.8]]);
       ctx.fill();
       inkOutline(ctx, 1.1, 0.4);
@@ -12864,13 +12893,11 @@ export class Renderer {
       ctx.translate(poi.x, poi.y);
       if (claimed) ctx.globalAlpha = 0.62;
       this.shadow(0, 16, 34, 9, 0.3);
-      const stone = "#9aa3a8", stoneDark = "#7d7060", stoneLight = "#c2b498";
+      const stone = "#9a8f7c", stoneDark = "#7d7060", stoneLight = "#c2b498";
       const block = (x: number, y: number, w: number, h: number, c: string) => {
-        // pedra de ruína: face creme, sombra embaixo, tinta no contorno
+        // pedra de ruína em bloco: topo claro, lado sombreado
         ctx.fillStyle = c;
-        ctx.beginPath();
-        ctx.roundRect(x, y, w, h, 2.4);
-        ctx.fill();
+        ctx.fillRect(x, y, w, h);
         ctx.fillStyle = "rgba(255,250,238,0.3)";
         ctx.fillRect(x + 1.4, y + 1.4, w * 0.38, h - 2.8);
         ctx.fillStyle = "rgba(74,60,44,0.26)";
@@ -12883,11 +12910,9 @@ export class Renderer {
           ctx.lineTo(x + w - 1.4, yy);
         }
         ctx.stroke();
-        ctx.strokeStyle = PARCHMENT.inkLine;
+        ctx.strokeStyle = ORIG.inkLine;
         ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.roundRect(x, y, w, h, 2.4);
-        ctx.stroke();
+        ctx.strokeRect(x, y, w, h);
       };
       switch (poi.kind) {
         case "ruina":
@@ -12895,8 +12920,8 @@ export class Renderer {
           block(2, -14, 11, 30, stone); block(17, -4, 12, 20, stoneDark);
           block(-16, -28, 34, 7, stoneDark);
           ctx.fillStyle = "rgba(109,148,85,0.8)";
-          this.ell(-8.5, -23, 7, 2.8); ctx.fill();
-          this.ell(23, -5, 7.4, 2.8); ctx.fill();
+          ctx.fillRect(-15.5, -25.6, 14, 5);
+          ctx.fillRect(15.6, -7.6, 14.8, 5);
           break;
         case "mina":
           block(-26, -26, 52, 42, "#6e6252");
@@ -12907,26 +12932,26 @@ export class Renderer {
           break;
         case "bosque":
           for (const [ox, oy, r] of [[-22, 2, 17], [0, -12, 22], [22, 2, 17]] as [number, number, number][]) {
-            ctx.strokeStyle = PARCHMENT.timber;
+            ctx.strokeStyle = ORIG.timber;
             ctx.lineWidth = 4.4;
-            ctx.lineCap = "round";
+            ctx.lineCap = "butt";
             ctx.beginPath();
             ctx.moveTo(ox, oy + r + 8);
             ctx.lineTo(ox, oy + r * 0.3);
             ctx.stroke();
-            roundCanopy(ctx, ox, oy - r * 0.28, r, "#2ea84e",
-              "#93b06a", "#42684a", Math.floor(ox * 7 + oy));
+            roundCanopy(ctx, ox, oy - r * 0.28, r, "#5d9440",
+              "#93b06a", "#4a7a5e", Math.floor(ox * 7 + oy));
           }
           break;
         case "torre":
           block(-13, -58, 26, 74, stone);
           block(-17, -66, 34, 10, stoneDark);
-          roofSlope(ctx, 0, -88, -64, 7, 20, PARCHMENT.terracotta, "terracota");
+          roofSlope(ctx, 0, -88, -64, 7, 20, ORIG.terracotta, "terracota");
           ctx.fillStyle = "#ffd97a"; ctx.fillRect(-4, -48, 8, 11);
           ctx.fillStyle = "#3a2a1c"; ctx.fillRect(-5, -8, 10, 24);
           break;
         case "fonte":
-          ctx.fillStyle = PARCHMENT.turquoise;
+          ctx.fillStyle = ORIG.turquoise;
           this.ell(0, 9, 27, 8.6); ctx.fill();
           ctx.strokeStyle = "rgba(46,95,107,0.6)";
           ctx.lineWidth = 1.4; ctx.stroke();
@@ -12934,7 +12959,7 @@ export class Renderer {
           this.ell(-6, 6.4, 15, 3.2); ctx.fill();
           block(-30, -2, 60, 6, stoneLight);
           block(-8, -24, 16, 22, stone);
-          ctx.fillStyle = PARCHMENT.turquoiseDeep; ctx.fillRect(-3, -20, 6, 18);
+          ctx.fillStyle = ORIG.turquoiseDeep; ctx.fillRect(-3, -20, 6, 18);
           break;
         case "tumulo":
           block(-24, -4, 48, 20, "#7a7264");
@@ -12944,7 +12969,7 @@ export class Renderer {
           break;
         case "farol":
           block(-11, -52, 22, 68, "#f0e2c2");
-          ctx.fillStyle = "#d63a2a"; ctx.fillRect(-11, -40, 22, 12); ctx.fillRect(-11, -16, 22, 12);
+          ctx.fillStyle = "#b83a32"; ctx.fillRect(-11, -40, 22, 12); ctx.fillRect(-11, -16, 22, 12);
           block(-14, -60, 28, 9, stoneDark);
           ctx.fillStyle = claimed ? "#8a7a52" : "#ffd97a"; ctx.fillRect(-6, -70, 12, 11);
           ctx.fillStyle = "#3a2a1c"; ctx.fillRect(-4, -2, 8, 18);
@@ -13024,37 +13049,33 @@ export class Renderer {
       switch (f.kind) {
         case "cogumelos":
           ctx.fillStyle = "#f2ead8"; this.rr(-3.4, -2, 6.8, 9, 3); ctx.fill();
-          ctx.fillStyle = "#c94f3d";
-          ctx.beginPath(); ctx.arc(0, -1, 10.4, Math.PI, 0); ctx.closePath(); ctx.fill();
+          boxRect(ctx, -10.4, -8.4, 20.8, 7.6, "#c94f3d", 2);
+          boxRect(ctx, -6.4, -11.4, 12.8, 3.4, "#c94f3d", 2);
           ctx.fillStyle = "#fff3d6";
-          this.circ(-4.4, -6.4, 1.9); ctx.fill();
-          this.circ(3.6, -8.2, 1.5); ctx.fill();
-          this.circ(0.6, -4.2, 1.3); ctx.fill();
+          ctx.fillRect(-6.2, -8.2, 3.6, 3.6);
+          ctx.fillRect(2.2, -9.6, 3, 3);
+          ctx.fillRect(-0.6, -5.4, 2.6, 2.6);
           break;
         case "frutas":
-          ctx.fillStyle = "#3f7a34";
-          this.circ(-6, 1, 7); ctx.fill();
-          this.circ(6, 1, 7); ctx.fill();
-          this.circ(0, -4.6, 8); ctx.fill();
-          ctx.fillStyle = "#d94f6a";
+          boxRect(ctx, -13, -5, 13, 13, "#3f7a34", 2);
+          boxRect(ctx, 0, -5, 13, 13, "#3f7a34", 2);
+          boxRect(ctx, -8, -12.4, 16, 14, "#35702c", 2);
+          ctx.fillStyle = "#c85a6a";
           for (const [ox, oy] of [[-6, -2], [0, -8], [6, -3], [-2.6, 3], [4.4, 3.6]] as [number, number][]) {
-            this.circ(ox, oy, 2.7); ctx.fill();
+            ctx.fillRect(ox - 2.7, oy - 2.7, 5.4, 5.4);
           }
-          ctx.fillStyle = "rgba(255,255,255,0.65)";
-          this.circ(-6.8, -3, 0.9); ctx.fill();
-          this.circ(-0.8, -9, 0.9); ctx.fill();
           break;
         case "ervas":
-          ctx.strokeStyle = "#4c9436"; ctx.lineWidth = 2.6; ctx.lineCap = "round";
+          ctx.strokeStyle = "#4c9436"; ctx.lineWidth = 2.6; ctx.lineCap = "butt";
           for (const lean of [-6, -2, 2, 6]) {
             ctx.beginPath();
             ctx.moveTo(lean * 0.5, 7);
             ctx.quadraticCurveTo(lean, -2, lean * 1.5, -10 - Math.abs(lean));
             ctx.stroke();
           }
-          ctx.fillStyle = "#a8d86a";
+          ctx.fillStyle = "#8fbf5a";
           for (const [ox, oy] of [[-7, -8], [0, -13], [7, -9]] as [number, number][]) {
-            this.ell(ox, oy, 3.6, 2.2, ox * 0.08); ctx.fill();
+            ctx.fillRect(ox - 3.6, oy - 2.2, 7.2, 4.4);
           }
           break;
         case "conchas":
@@ -13073,37 +13094,34 @@ export class Renderer {
         case "castanhas":
           for (const [ox, oy, rot] of [[-5, 2, -0.5], [4.6, 0, 0.55], [0, -5.4, 0.1]] as [number, number, number][]) {
             ctx.save(); ctx.translate(ox, oy); ctx.rotate(rot);
-            ctx.fillStyle = "#a86a34"; this.ell(0, 1.6, 4.6, 5.8); ctx.fill();
-            ctx.fillStyle = "#6e4a26"; this.ell(0, -3.4, 5, 2.8); ctx.fill();
+            boxRect(ctx, -4.6, -4.2, 9.2, 11.4, "#a86a34", 2);
+            ctx.fillStyle = "#6e4a26"; ctx.fillRect(-5, -6.2, 10, 5.4);
             ctx.restore();
           }
           break;
         case "flores":
-          ctx.strokeStyle = "#4c9436"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+          ctx.strokeStyle = "#4c9436"; ctx.lineWidth = 2.2; ctx.lineCap = "butt";
           for (const ox of [-6, 0, 6]) {
             ctx.beginPath(); ctx.moveTo(ox * 0.6, 7); ctx.lineTo(ox, -4); ctx.stroke();
           }
           for (const [ox, oy, col] of [[-6, -7, "#f2a8c8"], [0, -11, "#f6efdc"], [6, -7, "#c9a8e8"]] as [number, number, string][]) {
             ctx.fillStyle = col;
-            for (let i = 0; i < 5; i++) {
-              const ang = (i / 5) * Math.PI * 2;
-              this.circ(ox + Math.cos(ang) * 3.4, oy + Math.sin(ang) * 3.4, 2.7);
-              ctx.fill();
+            for (const [px, py] of [[-3.4, 0], [3.4, 0], [0, -3.4], [0, 3.4]] as [number, number][]) {
+              ctx.fillRect(ox + px - 2.4, oy + py - 2.4, 4.8, 4.8);
             }
-            ctx.fillStyle = "#f2c53a";
-            this.circ(ox, oy, 2.1); ctx.fill();
+            ctx.fillStyle = "#e8c85a";
+            ctx.fillRect(ox - 2.1, oy - 2.1, 4.2, 4.2);
           }
           break;
         case "mel-silvestre":
-          ctx.fillStyle = "#e8a83a";
-          this.ell(0, -2, 8.6, 10.4); ctx.fill();
+          boxRect(ctx, -8.6, -12.4, 17.2, 20.8, "#e0a83a", 3);
           ctx.strokeStyle = "rgba(150,96,30,0.65)"; ctx.lineWidth = 1.7;
           for (const oy of [-8, -3.4, 1.4, 5.8]) {
             ctx.beginPath(); ctx.moveTo(-7.6, oy); ctx.quadraticCurveTo(0, oy + 2.6, 7.6, oy); ctx.stroke();
           }
           ctx.fillStyle = "#8a5f2c"; this.rr(-4.4, -14.6, 8.8, 4, 2); ctx.fill();
-          ctx.fillStyle = "#f6c453";
-          this.ell(3.4, 8.6, 2.2, 3.6); ctx.fill();
+          ctx.fillStyle = "#e8b84a";
+          ctx.fillRect(1.4, 5.4, 4.2, 6.8);
           break;
         case "cristais":
           for (const [ox, hh, col] of [[-6, 13, "#9ad8e8"], [0, 19, "#c9a8e8"], [6.4, 11, "#a8e8c8"]] as [number, number, string][]) {
@@ -13279,7 +13297,7 @@ export class Renderer {
         const by = 300 + ((i * 131) % 470) + Math.cos(t * 0.9 + i * 1.9) * 18;
         if (!inView(bx, by, 20)) continue;
         const flap = Math.abs(Math.sin(t * 11 + i * 2)) * 0.8 + 0.25;
-        ctx.fillStyle = ["#e8a8bf", "#f2c53a", "#a8c8e8", "#f6efdc"][i % 4]!;
+        ctx.fillStyle = ["#e8a8bf", "#e8b84a", "#a8c8e8", "#f6efdc"][i % 4]!;
         this.ell(bx - 3 * flap, by, 3.4 * flap, 2.4, -0.5);
         ctx.fill();
         this.ell(bx + 3 * flap, by, 3.4 * flap, 2.4, 0.5);
@@ -13372,14 +13390,12 @@ export class Renderer {
   notePerfSection(name: string, ms: number) { this.noteSection(name, ms); }
   // Prévia fantasma da obra (assada pelo Pixi como sprite).
   drawBuildingGhost(s: GameState, type: string, x: number, y: number) {
-    // pegada de tinta tracejada + véu de papel sob o fantasma: lê
-    // como desenho no mapa antes de virar obra (válido/inválido é
-    // cor do Graphics do Pixi, fora deste arquivo)
+    // pegada quadrada tracejada + terra mexida sob o fantasma
+    // (válido/inválido é cor do Graphics do Pixi, fora daqui)
     const ctx = this.ctx;
     ctx.save();
-    ctx.fillStyle = "rgba(250,240,212,0.4)";
-    this.ell(x, y + 16, 38, 13);
-    ctx.fill();
+    ctx.fillStyle = "rgba(166,128,82,0.4)";
+    ctx.fillRect(x - 38, y + 4, 76, 24);
     ctx.strokeStyle = "rgba(101,74,44,0.8)";
     ctx.lineWidth = 2;
     ctx.setLineDash([7, 5]);
@@ -13959,7 +13975,7 @@ export class Renderer {
     return out;
   }
   // Batedor de manto verde-musgo com arco/aljava e ladrão
-  // encapuzado azul-noite com saco de saque (referências): mesma
+  // encapuzado azul-noite com saco de saque: mesma
   // régua do humano, pose em 4 baldes no bake, fuga inclinada.
   private drawScoutFigure(
     x: number, y: number, dir: 1 | -1, phase: number, thief = false,
@@ -13969,24 +13985,22 @@ export class Renderer {
       washBlob(ctx, [
         [x - 4.2, y - 3.6], [x + 4.2, y - 3.6], [x + 4.8, y + 3.4],
         [x, y + 4.2], [x - 4.8, y + 3.4],
-      ], thief ? "#34384a" : "#4e7d43", 1, 1);
-      washEllipse(ctx, x, y - 6.2, 2.9, 3.1,
-        thief ? "#23202a" : "#e8b88a", 0, 2, 1);
+      ], thief ? "#34384a" : "#5d9440", 1, 1);
+      boxRect(ctx, x - 2.9, y - 9.3, 5.8, 6.2,
+        thief ? "#23202a" : "#e8b88a", 2);
       ctx.fillStyle = thief ? "#232838" : "#3d6350";
-      ctx.beginPath();
-      ctx.ellipse(x, y - 7.6, 3.6, 2.4, 0, Math.PI, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(x - 3.6, y - 10.2, 7.2, 3);
       return;
     }
     const bob = Math.abs(Math.sin(phase)) * 2.2;
-    const cloak = thief ? "#34384a" : "#4e7d43";
+    const cloak = thief ? "#34384a" : "#5d9440";
     const cloakDark = thief ? "#232838" : "#3d6350";
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(dir * 0.46, 0.46); // mesma régua do humano adulto
     this.creatureShadow(0, 7, 9.4, 3.6, 0.3);
     if (thief) ctx.rotate(0.1 + Math.sin(phase) * 0.03); // fuga inclinada
-    // pernas em passo largo, bota arredondada
+    // pernas em passo largo, bota quadrada
     const swing = Math.sin(phase) * (thief ? 0.78 : 0.62);
     for (const side of [-1, 1]) {
       const hipX = side * 3.1, hipY = -4.6 - bob * 0.4;
@@ -13996,7 +14010,8 @@ export class Renderer {
       capsule(ctx, hipX, hipY, kneeX, kneeY, 5,
         side < 0 ? mixColor(pants, "#241a12", 0.28) : pants);
       capsule(ctx, kneeX, kneeY, footX, footY - 1.2, 4.2, pants);
-      washEllipse(ctx, footX + 1.7, footY, 3.9, 1.9, "#3a2c1e", 0, side, 1.1);
+      ctx.fillStyle = "#3a2c1e";
+      ctx.fillRect(footX - 2, footY - 1.6, 7.6, 3.4);
     }
     // manto com bainha ondulando atrás, cinto e fivela
     const sway = Math.sin(phase) * 2.2;
@@ -14013,7 +14028,8 @@ export class Renderer {
     ctx.moveTo(-7.4, -8.2 - bob);
     ctx.quadraticCurveTo(0, -6.8 - bob, 7.4, -8.2 - bob);
     ctx.stroke();
-    washEllipse(ctx, 0, -7.6 - bob, 2, 1.7, "#c39a3a", 0, 4, 1);
+    ctx.fillStyle = "#c39a3a";
+    ctx.fillRect(-2, -9.2 - bob, 4, 3.4);
     if (thief) {
       // saco de saque nas costas balançando com a corrida
       const sackSway = Math.sin(phase + 0.7) * 1.8;
@@ -14030,7 +14046,7 @@ export class Renderer {
       ctx.stroke();
       // adaga curta na mão da frente
       capsule(ctx, 7.6, -11 - bob, 10.6, -8.6 - bob, 4.2, cloakDark);
-      washEllipse(ctx, 10.8, -8.4 - bob, 2.4, 2.6, "#c98a5a", 0, 5, 1);
+      boxRect(ctx, 8.4, -11 - bob, 4.8, 5.2, "#c98a5a", 2);
       washBlob(ctx, [
         [11.6, -9.6 - bob], [18.6, -12.6 - bob], [17.2, -8.8 - bob],
         [12.2, -7.2 - bob],
@@ -14075,15 +14091,14 @@ export class Renderer {
         6.4 + Math.sin(armA) * 8, -16.8 - bob + Math.cos(armA) * 8,
         4.8, cloakDark);
     }
-    // cabeça sob o capuz arredondado (ladrão: olhos na sombra)
+    // cabeça em cubo sob o capuz (ladrão: olhos na sombra)
     const hx = thief ? 1.4 : 0.4;
     const hy = -24.6 - bob;
-    washEllipse(ctx, hx, hy, 6.1, 6.5,
-      thief ? "#4a3a34" : "#e8b88a", 0, 5, 1.5);
+    boxRect(ctx, hx - 6.1, hy - 6.5, 12.2, 13,
+      thief ? "#4a3a34" : "#e8b88a", 3);
     if (!thief) {
       ctx.fillStyle = "#2c2118";
-      this.ell(hx + 3.2, hy - 0.6, 1.05, 1.45);
-      ctx.fill();
+      ctx.fillRect(hx + 2.2, hy - 2, 2, 2.8);
       ctx.strokeStyle = "rgba(90,58,36,0.9)";
       ctx.lineWidth = 1.4;
       ctx.lineCap = "round";
@@ -14104,10 +14119,8 @@ export class Renderer {
     ], cloak, thief ? 11 : 7, 1.3);
     if (thief) {
       ctx.fillStyle = "#f2e8d8";
-      this.ell(hx + 1.8, hy - 0.4, 1.15, 1.35);
-      ctx.fill();
-      this.ell(hx + 4.7, hy - 0.4, 1.15, 1.35);
-      ctx.fill();
+      ctx.fillRect(hx + 0.8, hy - 1.7, 2.2, 2.6);
+      ctx.fillRect(hx + 3.7, hy - 1.7, 2.2, 2.6);
       // máscara de pano sobre a boca
       washBlob(ctx, [
         [hx - 1.6, hy + 2.2], [hx + 6.2, hy + 1.8], [hx + 5.6, hy + 6],
@@ -14124,7 +14137,7 @@ export class Renderer {
     const ctx = this.ctx;
     const view = this.viewBounds(120);
     if (!boundsHit(view, market.x - 130, market.y - 60, market.x + 130, market.y + 110)) return;
-    const cols = ["#d63a2a", "#5f8a8c", "#d9a441", "#9d6472", "#57c93a", "#c47e44"];
+    const cols = ["#b83a32", "#5f8a8c", "#d9a441", "#9d6472", "#7ab84a", "#c47e44"];
     const stalls: [number, number][] = [
       [-72, 44], [-38, 58], [0, 64], [38, 58], [72, 44], [-54, 82], [54, 82],
     ];
@@ -14158,7 +14171,7 @@ export class Renderer {
       }
       ctx.restore();
       // mercadoria colorida na banca + caixote ao lado
-      const goods = ["#c94f3d", "#e8c85a", "#57c93a", "#f0e2c2"];
+      const goods = ["#c94f3d", "#e8c85a", "#7ab84a", "#f0e2c2"];
       for (let k = 0; k < 4; k++) {
         ctx.fillStyle = goods[(i + k) % goods.length]!;
         this.circ(x - 10 + k * 6.8, y + 3.4, 2.7);
@@ -14377,7 +14390,7 @@ export class Renderer {
       if (kind === 0) { // rain
         ctx.strokeStyle = `rgba(120,172,196,${(0.65 * fade).toFixed(3)})`;
         ctx.lineWidth = 1.7;
-        ctx.lineCap = "round";
+        ctx.lineCap = "butt";
         ctx.beginPath();
         ctx.moveTo(px, py);
         ctx.lineTo(px - 4.4, py + 15);
@@ -14396,8 +14409,8 @@ export class Renderer {
         ctx.stroke();
       } else if (kind === 6) { // dust
         ctx.fillStyle = `rgba(214,192,150,${(0.5 * fade).toFixed(3)})`;
-        this.circ(px, py, size * (1.6 - fade * 0.6));
-        ctx.fill();
+        const ds = size * (1.6 - fade * 0.6);
+        ctx.fillRect(px - ds, py - ds, ds * 2, ds * 2);
       } else if (kind === 7) { // burst
         ctx.fillStyle = unpackRgbCss(pool.color[i]! || 0xffd97a, fade);
         ctx.save();
@@ -14412,15 +14425,13 @@ export class Renderer {
         ctx.save();
         ctx.translate(px, py);
         ctx.rotate(this.time * 2.4 + px * 0.05);
-        this.ell(0, 0, size, size * 0.55);
-        ctx.fill();
+        ctx.fillRect(-size, -size * 0.55, size * 2, size * 1.1);
         ctx.restore();
       } else { // snow / petal
         ctx.fillStyle = kind === 2
           ? `rgba(255,255,255,${(0.9 * fade).toFixed(3)})`
           : `rgba(240,184,204,${(0.8 * fade).toFixed(3)})`;
-        this.circ(px, py, size * 0.72);
-        ctx.fill();
+        ctx.fillRect(px - size * 0.72, py - size * 0.72, size * 1.44, size * 1.44);
       }
     }
   }
