@@ -1,1 +1,74 @@
-# Malorian-
+# Malorian
+
+Jogo de estratégia de governar um reino em estações: mapa animado de blocos visto de cima, aldeões que executam suas ordens (plantar, colher, construir, patrulhar), campos que crescem estágio a estágio, clima, diplomacia, comércio e a documentação completa das regras dentro do próprio jogo (manual de 36 capítulos).
+
+Esta é a **versão web standalone**: roda em qualquer host estático (GitHub Pages, por exemplo), sem servidor. Os mundos salvos ficam no navegador do jogador (IndexedDB).
+
+## Como rodar
+
+Pré-requisito: Node.js 20+ (desenvolvido com Node 24).
+
+```bash
+npm install     # instala as dependências públicas
+npm run dev     # desenvolvimento (Vite)
+npm run build   # typecheck + build de produção em dist/
+npm run preview # serve o build de produção localmente
+npm test        # testes do motor (Vitest, 31 testes)
+npm run smoke   # boot test do bundle em happy-dom (após o build)
+```
+
+Para publicar no GitHub Pages, basta ativar Pages com fonte "GitHub Actions" nas configurações do repositório: o workflow em `.github/workflows/pages.yml` instala, builda e publica a cada push na `main`. O `base: "./"` do Vite faz o jogo funcionar em subpasta (`usuario.github.io/repositorio/`).
+
+## Arquitetura
+
+- `src/App.tsx` — interface React (menu, HUD, painéis, manual, configurações).
+- `src/game/engine.ts` — regras do reino (economia, população, eventos, forja, diplomacia). Puro e testável.
+- `src/game/data.ts` — mundo procedural por seed (biomas, rios, regiões, vizinhos).
+- `src/game/pathfinding.ts` — navegação do povo em chunks (pontes, cercas, margem seca).
+- `src/game/sim-core.ts` + `sim-worker.ts` + `sim-client.ts` — a virada do dia, as rotas dos aldeões e os pixels de terreno dos chunks rodam num **Web Worker** de verdade; se o navegador bloquear, o mesmo código roda na thread principal como fallback declarado no medidor.
+- `src/game/render.ts` — cena em Canvas 2D em camadas (terreno em chunks com culling e LOD, entidades ordenadas por Y, clima, dia/noite) e a ponte de dados que o renderizador Pixi consome.
+- `src/game/pixi-renderer.ts` — renderizador **PixiJS 8 (WebGL)**.
+- `src/api.ts` — saves locais em IndexedDB (ver abaixo).
+- `tests/engine.test.ts` — testes do motor.
+
+## PixiJS × Canvas 2D
+
+O mapa pode ser desenhado de dois jeitos. A troca fica em **Configurações do mundo (aba Menu) → Renderizador do mapa**, fica salva no aparelho e também aceita `?render=pixi` ou `?render=canvas` na URL. O padrão é PixiJS; se o WebGL não abrir no aparelho, o jogo volta sozinho para o Canvas e avisa.
+
+A simulação, a câmera, os agentes e as regras são exatamente os mesmos nos dois modos — só muda como a cena vira pixel:
+
+| Camada | Canvas 2D | PixiJS |
+| --- | --- | --- |
+| Terreno | chunks assados + `drawImage` | os mesmos chunks como textura de sprite |
+| Estradas/campos/zonas/território/aldeias/pontes | redesenhados por quadro | assados por chunk, só reassam quando o estado muda |
+| Árvores, obras, povo, rebanho | desenho procedural por quadro | cada variante assada uma vez e reutilizada como sprite em lote, ordenada por Y |
+| Sombras | elipse procedural por quadro | sprite de elipse seguindo o sol |
+| Partículas, clima, água, rótulos, noite/tochas | Canvas 2D | sprites, `Graphics` e `Text` do Pixi |
+| Ameaça, caravanas, frotas, desastre, festival | desenho procedural | sprite assado a ~6 fps enquanto dura o evento |
+| Carroças/cervos/cachorros ambientes, fumaça animada | sim | não (só no Canvas) |
+
+O ganho de performance **não é automático**: o Canvas já era otimizado (chunks, culling, Worker). O Pixi ganha ao compor milhares de sprites na GPU em poucos draw calls, em vez de redesenhar formas procedurais na CPU a cada quadro. Para comparar de verdade, abra **Configurações → Medidor de desempenho** nos dois modos, no mesmo mundo e zoom (de preferência grande, com chuva ou noite), e compare FPS e "desenho por quadro". O medidor diz honestamente qual renderizador está ativo, quantos sprites estão na tela e qual camada é o gargalo.
+
+Detalhe de CSP: o PixiJS usa `new Function` internamente na sincronização de shaders. O import `pixi.js/unsafe-eval` (antes da inicialização) troca isso por versões estáticas, então o jogo funciona também sob CSP estrita sem `unsafe-eval`.
+
+## Saves locais
+
+Sem servidor: os mundos vivem no **IndexedDB** do navegador (`src/api.ts`), com a mesma interface que o jogo usava nas server actions da versão original:
+
+- listar, criar, carregar, renomear, duplicar e excluir mundos;
+- miniatura do mundo na lista de saves;
+- **backups rotativos**: antes de sobrescrever, a cópia anterior é guardada (no máximo uma a cada 10 minutos de relógio ou 5 dias de jogo, mantendo as 5 últimas); restaurar um backup guarda antes o estado atual;
+- save inválido/corrompido é recusado sem tocar no mundo guardado;
+- cópia de emergência em `localStorage` para recuperar progresso se algo falhar no meio do salvamento.
+
+Consequência honesta: os mundos são **deste navegador/aparelho**. Limpar os dados do site apaga os mundos, e não há sincronização entre aparelhos. Use exportar/importar mundo no menu para levar um save para outro lugar.
+
+O código de servidor da versão original (server actions + migrations Drizzle) **não** faz parte deste repositório: o build web não depende dele, e mantê-lo aqui só confundiria quem for hospedar o jogo como site estático.
+
+## Limitações conhecidas
+
+- No modo Pixi, carroças, cervos e cachorros ambientes e a fumaça animada das chaminés não aparecem (a fumaça fica congelada no sprite da obra); o restante da cena tem paridade visual razoável, não pixel a pixel.
+- Cenas episódicas no Pixi (ameaça, caravanas, frotas, desastre, festival) animam a ~6 fps (sprite reassado), contra 60 fps do Canvas — são eventos raros e curtos.
+- Saves são locais ao navegador (ver acima).
+- As fontes (Cinzel, Alegreya, Nunito, Silkscreen) vêm do Google Fonts; sem rede, o jogo cai para as fontes de reserva do sistema.
+- O ganho real do Pixi depende do aparelho: meça com o medidor embutido antes de concluir.

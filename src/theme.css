@@ -1,0 +1,537 @@
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Alegreya:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Nunito:wght@500;600;700;800;900&family=Silkscreen:wght@400;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-display: "Cinzel", Georgia, serif;
+  --font-body: "Nunito", "Alegreya", system-ui, sans-serif;
+  --font-block: "Silkscreen", "Courier New", monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #2a1e12;
+  --surface: #3a2a1a;
+  --surface2: #46341f;
+  --parchment: #f2e4c0;
+  --parchment-dim: #d3ba8e;
+  --text: #f6ead0;
+  --dim: #c4aa82;
+  --border: #6e5233;
+  --accent: #c9973f;
+  --accent-bright: #e8c476;
+  --on-accent: #2e2110;
+  --water: #4da3b8;
+  --hope: #a8d86a;
+  --danger: #c0392b;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.font-display { font-family: var(--font-display); }
+.font-block { font-family: var(--font-block); }
+
+/* Marrom/dourado fosco: madeira quente translúcida com fio de ouro,
+   legível sobre qualquer canto do mapa sem esconder o vale atrás. */
+.panel-leather {
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.05) 0 2px, transparent 2px 74px),
+    linear-gradient(165deg, rgba(84, 60, 34, 0.94) 0%, rgba(58, 42, 24, 0.94) 55%, rgba(46, 33, 21, 0.96) 100%);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+  backdrop-filter: blur(8px) saturate(1.15);
+  border: 1px solid rgba(201, 151, 63, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.28), inset 0 -3px 0 rgba(0, 0, 0, 0.28), 0 8px 22px rgba(0, 0, 0, 0.4);
+}
+.panel-parchment {
+  background: linear-gradient(165deg, #efe0ba 0%, #e2cf9e 100%);
+  color: #3a2a1c;
+  border: 1px solid #b39b62;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.btn-royal {
+  background: linear-gradient(180deg, rgba(216, 172, 92, 0.92), rgba(166, 116, 52, 0.94) 55%, rgba(128, 86, 38, 0.96));
+  -webkit-backdrop-filter: blur(6px) saturate(1.2);
+  backdrop-filter: blur(6px) saturate(1.2);
+  color: #fff6dd;
+  text-shadow: 0 1px 2px rgba(62, 40, 14, 0.65);
+  font-weight: 900;
+  border: 1px solid rgba(240, 205, 130, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 248, 220, 0.75), inset 0 -2px 0 rgba(96, 62, 24, 0.55), 0 3px 0 rgba(84, 56, 24, 0.9), 0 6px 14px rgba(0, 0, 0, 0.38);
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+.btn-royal:hover { filter: brightness(1.09); }
+.btn-royal:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255,248,220,0.75), 0 1px 0 rgba(84,56,24,0.9); }
+.btn-royal:disabled { filter: grayscale(0.6) brightness(0.75); cursor: not-allowed; }
+
+.btn-ghost {
+  background: linear-gradient(160deg, rgba(120, 88, 50, 0.34), rgba(66, 48, 28, 0.42));
+  -webkit-backdrop-filter: blur(6px) saturate(1.15);
+  backdrop-filter: blur(6px) saturate(1.15);
+  border: 1px solid rgba(201, 151, 63, 0.45);
+  color: var(--text);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.btn-ghost:hover { background: linear-gradient(160deg, rgba(146, 108, 60, 0.44), rgba(84, 60, 34, 0.5)); border-color: rgba(232, 196, 118, 0.75); }
+.btn-ghost:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-ghost[aria-pressed="true"] {
+  background: linear-gradient(160deg, rgba(216, 172, 92, 0.55), rgba(150, 104, 46, 0.6));
+  border-color: var(--accent-bright);
+  color: #fff6dd;
+  text-shadow: 0 1px 2px rgba(62, 40, 14, 0.6);
+}
+
+/* Vidro fosco dos controles flutuantes do mapa (Construir, zoom, chips):
+   o mapa aparece borrado atrás, com brilho de borda e sombra suave. */
+.glass {
+  background: linear-gradient(160deg, rgba(104, 76, 42, 0.58), rgba(52, 38, 22, 0.66));
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+  backdrop-filter: blur(12px) saturate(1.3);
+  border: 1.5px solid rgba(232, 196, 118, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 243, 214, 0.32), 0 3px 0 rgba(43, 30, 18, 0.55), 0 8px 20px rgba(0, 0, 0, 0.38);
+  color: #f6ead0;
+}
+button.glass {
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+button.glass:hover {
+  background: linear-gradient(160deg, rgba(128, 94, 52, 0.62), rgba(62, 44, 26, 0.7));
+  border-color: rgba(240, 205, 130, 0.85);
+}
+button.glass:active { transform: translateY(1px); }
+button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
+  background: linear-gradient(160deg, rgba(216, 172, 92, 0.62), rgba(150, 104, 46, 0.68));
+  border-color: var(--accent-bright);
+  color: #fff6dd;
+  text-shadow: 0 1px 2px rgba(62, 40, 14, 0.6);
+}
+.glass-panel {
+  background: linear-gradient(160deg, rgba(74, 54, 32, 0.86), rgba(43, 31, 19, 0.9));
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
+  border: 1px solid rgba(201, 151, 63, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 243, 214, 0.2), 0 14px 36px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+}
+
+/* Sino balançando quando há carta não lida */
+@keyframes bell-wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  12% { transform: rotate(14deg); }
+  28% { transform: rotate(-11deg); }
+  44% { transform: rotate(8deg); }
+  60% { transform: rotate(-5deg); }
+  76% { transform: rotate(2deg); }
+}
+.bell-wiggle {
+  transform-origin: 50% 12%;
+  animation: bell-wiggle 1.6s ease-in-out infinite;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.toast-in { animation: toast-in 0.25s ease both; }
+
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.modal-in { animation: modal-in 0.3s ease both; }
+
+@keyframes sun-glow {
+  0%, 100% { filter: drop-shadow(0 0 6px rgba(217, 164, 65, 0.55)); }
+  50% { filter: drop-shadow(0 0 14px rgba(217, 164, 65, 0.9)); }
+}
+.sun-glow { animation: sun-glow 3s ease-in-out infinite; }
+
+/* Capa do menu: zoom cinematográfico lento sobre o mapa */
+@keyframes hero-kenburns {
+  from { transform: scale(1.02); }
+  to { transform: scale(1.14) translateY(-1.5%); }
+}
+.hero-kenburns { animation: hero-kenburns 38s ease-in-out infinite alternate; }
+
+/* Fundo da tela inicial: o mapa gerado da seed, respirando devagar.
+   Só transform (GPU), sem redesenhar o canvas. */
+@keyframes backdrop-drift {
+  from { transform: scale(1.06) translate(0.6%, 0.4%); }
+  to { transform: scale(1.16) translate(-0.8%, -1%); }
+}
+.backdrop-drift { animation: backdrop-drift 46s ease-in-out infinite alternate; }
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.backdrop-in { animation: backdrop-in 0.7s ease both; }
+
+/* Logotipo MALORIAN: nome em fonte quadrada de blocos sobre um arco de
+   céu com mini ciclo diurno de 36s — o sol quadrado nasce à esquerda,
+   atravessa por trás das letras e se põe à direita; a lua quadrada faz
+   o caminho oposto, o céu muda de cor e as estrelas acendem à noite.
+   Sol, lua e nuvens se movem só por transform (compositor/GPU), numa
+   elipse amostrada em 24 pontos: sem animar left/top, sem tranco de
+   layout e sem mudança brusca de ritmo entre quadros-chave. */
+.malorian-logo {
+  position: relative;
+  margin-inline: auto;
+  width: min(94vw, 600px);
+  container-type: inline-size;
+}
+.malorian-sky {
+  position: relative;
+  height: clamp(158px, 36vw, 208px);
+  overflow: hidden;
+  border-radius: 50% 50% 18px 18px / 92px 92px 18px 18px;
+  border: 2px solid rgba(232, 196, 118, 0.6);
+  box-shadow:
+    inset 0 0 0 3px rgba(43, 30, 18, 0.35),
+    inset 0 -26px 34px rgba(20, 14, 8, 0.35),
+    0 18px 42px rgba(0, 0, 0, 0.5);
+  animation: malorian-sky 36s linear infinite;
+}
+@keyframes malorian-sky {
+  0% { background-color: #f0a35e; }
+  4% { background-color: #c9b183; }
+  9% { background-color: #8fd0e8; }
+  17% { background-color: #6dbde6; }
+  25% { background-color: #5fb6e4; }
+  34% { background-color: #6db9df; }
+  42% { background-color: #93b7c9; }
+  47% { background-color: #dd9461; }
+  50% { background-color: #e2703a; }
+  54% { background-color: #9a5f6d; }
+  58% { background-color: #4a4478; }
+  66% { background-color: #24265c; }
+  75% { background-color: #11173a; }
+  84% { background-color: #181d42; }
+  90% { background-color: #232052; }
+  95% { background-color: #57456f; }
+  98% { background-color: #9a6a72; }
+  100% { background-color: #f0a35e; }
+}
+.malorian-sun, .malorian-moon {
+  position: absolute;
+  left: 50%;
+  top: 84%;
+  z-index: 1;
+  transform: translate3d(-50%, -50%, 0);
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  clip-path: polygon(14% 0, 86% 0, 100% 14%, 100% 86%, 86% 100%, 14% 100%, 0 86%, 0 14%);
+}
+.malorian-sun {
+  width: clamp(30px, 7vw, 40px);
+  height: clamp(30px, 7vw, 40px);
+  background: linear-gradient(140deg, #ffedb0 0%, #ffc93e 55%, #ff9d1c 100%);
+  box-shadow: 0 0 26px rgba(255, 196, 64, 0.85);
+  animation: malorian-orbit 36s linear infinite;
+}
+.malorian-sun::after {
+  content: "";
+  position: absolute;
+  inset: 24%;
+  background: rgba(255, 248, 205, 0.9);
+}
+@keyframes malorian-orbit {
+  0.000% { transform: translate3d(calc(-50% + -43.000cqw), calc(-50% + 0.000cqw), 0); opacity: 0.400; }
+  4.167% { transform: translate3d(calc(-50% + -41.535cqw), calc(-50% + -5.306cqw), 0); opacity: 1.000; }
+  8.333% { transform: translate3d(calc(-50% + -37.239cqw), calc(-50% + -10.250cqw), 0); opacity: 1.000; }
+  12.500% { transform: translate3d(calc(-50% + -30.406cqw), calc(-50% + -14.496cqw), 0); opacity: 1.000; }
+  16.667% { transform: translate3d(calc(-50% + -21.500cqw), calc(-50% + -17.754cqw), 0); opacity: 1.000; }
+  20.833% { transform: translate3d(calc(-50% + -11.129cqw), calc(-50% + -19.801cqw), 0); opacity: 1.000; }
+  25.000% { transform: translate3d(calc(-50% + -0.000cqw), calc(-50% + -20.500cqw), 0); opacity: 1.000; }
+  29.167% { transform: translate3d(calc(-50% + 11.129cqw), calc(-50% + -19.801cqw), 0); opacity: 1.000; }
+  33.333% { transform: translate3d(calc(-50% + 21.500cqw), calc(-50% + -17.754cqw), 0); opacity: 1.000; }
+  37.500% { transform: translate3d(calc(-50% + 30.406cqw), calc(-50% + -14.496cqw), 0); opacity: 1.000; }
+  41.667% { transform: translate3d(calc(-50% + 37.239cqw), calc(-50% + -10.250cqw), 0); opacity: 1.000; }
+  45.833% { transform: translate3d(calc(-50% + 41.535cqw), calc(-50% + -5.306cqw), 0); opacity: 1.000; }
+  50.000% { transform: translate3d(calc(-50% + 43.000cqw), calc(-50% + -0.000cqw), 0); opacity: 0.400; }
+  54.167% { transform: translate3d(calc(-50% + 41.535cqw), calc(-50% + 5.306cqw), 0); opacity: 0.000; }
+  58.333% { transform: translate3d(calc(-50% + 37.239cqw), calc(-50% + 10.250cqw), 0); opacity: 0.000; }
+  62.500% { transform: translate3d(calc(-50% + 30.406cqw), calc(-50% + 14.496cqw), 0); opacity: 0.000; }
+  66.667% { transform: translate3d(calc(-50% + 21.500cqw), calc(-50% + 17.754cqw), 0); opacity: 0.000; }
+  70.833% { transform: translate3d(calc(-50% + 11.129cqw), calc(-50% + 19.801cqw), 0); opacity: 0.000; }
+  75.000% { transform: translate3d(calc(-50% + 0.000cqw), calc(-50% + 20.500cqw), 0); opacity: 0.000; }
+  79.167% { transform: translate3d(calc(-50% + -11.129cqw), calc(-50% + 19.801cqw), 0); opacity: 0.000; }
+  83.333% { transform: translate3d(calc(-50% + -21.500cqw), calc(-50% + 17.754cqw), 0); opacity: 0.000; }
+  87.500% { transform: translate3d(calc(-50% + -30.406cqw), calc(-50% + 14.496cqw), 0); opacity: 0.000; }
+  91.667% { transform: translate3d(calc(-50% + -37.239cqw), calc(-50% + 10.250cqw), 0); opacity: 0.000; }
+  95.833% { transform: translate3d(calc(-50% + -41.535cqw), calc(-50% + 5.306cqw), 0); opacity: 0.000; }
+  100.000% { transform: translate3d(calc(-50% + -43.000cqw), calc(-50% + 0.000cqw), 0); opacity: 0.400; }
+}
+.malorian-moon {
+  width: clamp(24px, 5.6vw, 32px);
+  height: clamp(24px, 5.6vw, 32px);
+  background: linear-gradient(140deg, #f6f8ff 0%, #ccd6f2 60%, #9fb0dd 100%);
+  box-shadow: 0 0 20px rgba(205, 218, 255, 0.75);
+  animation: malorian-orbit 36s linear -18s infinite;
+}
+.malorian-moon::after {
+  content: "";
+  position: absolute;
+  left: 22%;
+  top: 26%;
+  width: 18%;
+  height: 18%;
+  background: rgba(130, 148, 196, 0.75);
+  box-shadow: 150% 130% 0 rgba(130, 148, 196, 0.6), 40% 260% 0 -1px rgba(130, 148, 196, 0.55);
+}
+.malorian-stars {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  opacity: 0;
+  animation: malorian-stars 36s linear infinite;
+}
+@keyframes malorian-stars {
+  0%, 45% { opacity: 0; }
+  58%, 88% { opacity: 1; }
+  97%, 100% { opacity: 0; }
+}
+.malorian-star {
+  position: absolute;
+  background: #fdf6d8;
+  animation: malorian-twinkle 1.8s ease-in-out infinite alternate;
+}
+@keyframes malorian-twinkle {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+.malorian-cloud {
+  position: absolute;
+  left: 0;
+  z-index: 2;
+  width: 52px;
+  height: 13px;
+  background: rgba(255, 255, 255, 0.82);
+  will-change: transform;
+  backface-visibility: hidden;
+  animation: malorian-cloud-drift 42s linear infinite;
+}
+.malorian-cloud::before, .malorian-cloud::after {
+  content: "";
+  position: absolute;
+  background: inherit;
+}
+.malorian-cloud::before { left: 10px; top: -8px; width: 22px; height: 8px; }
+.malorian-cloud::after { left: 30px; top: -5px; width: 15px; height: 5px; }
+.malorian-cloud-2 {
+  top: 30%;
+  opacity: 0.7;
+  animation-name: malorian-cloud-drift-small;
+  animation-duration: 58s;
+  animation-delay: -24s;
+}
+.malorian-cloud-1 { top: 16%; animation-delay: -9s; }
+@keyframes malorian-cloud-drift {
+  from { transform: translate3d(-76px, 0, 0); }
+  to { transform: translate3d(calc(100cqw + 28px), 0, 0); }
+}
+@keyframes malorian-cloud-drift-small {
+  from { transform: translate3d(-76px, 0, 0) scale(0.68); }
+  to { transform: translate3d(calc(100cqw + 28px), 0, 0) scale(0.68); }
+}
+/* Horizonte de blocos: colinas em degraus e faixa de grama/terra onde o
+   sol e a lua se põem atrás. */
+.malorian-hill {
+  position: absolute;
+  bottom: 0;
+  z-index: 3;
+  background: #33512e;
+}
+.malorian-hill-left {
+  left: 0;
+  width: 38%;
+  height: 44px;
+  clip-path: polygon(0 100%, 0 42%, 22% 42%, 22% 62%, 48% 62%, 48% 82%, 76% 82%, 76% 100%);
+}
+.malorian-hill-right {
+  right: 0;
+  width: 38%;
+  height: 44px;
+  clip-path: polygon(100% 100%, 100% 42%, 78% 42%, 78% 62%, 52% 62%, 52% 82%, 24% 82%, 24% 100%);
+}
+.malorian-ground {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  height: 22px;
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 9px, transparent 9px 18px),
+    linear-gradient(180deg, #5d8f43 0 7px, #6e4c2a 7px 100%);
+}
+.malorian-name {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 10px;
+  font-family: var(--font-block);
+  font-weight: 700;
+  font-size: clamp(2.35rem, 11vw, 4.35rem);
+  letter-spacing: 0.045em;
+  color: #f9eed2;
+  text-shadow:
+    0 3px 0 #c9973f,
+    0 6px 0 rgba(94, 62, 24, 0.95),
+    0 11px 24px rgba(10, 8, 4, 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-in, .modal-in, .sun-glow, .hero-kenburns, .bell-wiggle, .backdrop-drift, .backdrop-in { animation: none; }
+  /* Logotipo parado no meio-dia: sol no alto, sem lua nem estrelas. */
+  .malorian-sky { animation: none; background-color: #5fb6e4; }
+  .malorian-sun { animation: none; transform: translate3d(-50%, calc(-50% - 20.5cqw), 0); opacity: 1; }
+  .malorian-moon, .malorian-stars, .malorian-cloud { display: none; }
+}
+
+.scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: #5d4630; border-radius: 3px; }
+.scroll-thin::-webkit-scrollbar-track { background: transparent; }
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* Botões da tela inicial na estética nova de blocos: tábuas de madeira
+   com bevel quadrado (topo claro, base escura), fonte quadrada igual à
+   do logotipo MALORIAN e sombra dura de bloco — nada de pílula lisa. */
+.btn-block, .btn-block-ghost {
+  position: relative;
+  font-family: var(--font-block);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border-radius: 6px;
+  border: 3px solid #2e2110;
+  text-shadow: 0 2px 0 rgba(46, 33, 16, 0.55);
+  transition: filter 0.12s ease, transform 0.08s ease, box-shadow 0.08s ease;
+  image-rendering: pixelated;
+}
+.btn-block {
+  color: #fff6dd;
+  background:
+    repeating-linear-gradient(90deg, rgba(46, 33, 16, 0.16) 0 3px, transparent 3px 72px),
+    repeating-linear-gradient(0deg, rgba(255, 243, 214, 0.07) 0 2px, transparent 2px 9px),
+    linear-gradient(180deg, #d8ac5c 0%, #b9823e 46%, #96682c 100%);
+  box-shadow:
+    inset 0 4px 0 rgba(255, 248, 220, 0.75),
+    inset 0 -6px 0 rgba(84, 56, 24, 0.65),
+    inset 4px 0 0 rgba(255, 240, 200, 0.28),
+    inset -4px 0 0 rgba(84, 56, 24, 0.4),
+    0 5px 0 #241a0e,
+    0 12px 24px rgba(0, 0, 0, 0.5);
+}
+.btn-block-ghost {
+  color: #f6ead0;
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0 3px, transparent 3px 64px),
+    repeating-linear-gradient(0deg, rgba(255, 243, 214, 0.05) 0 2px, transparent 2px 9px),
+    linear-gradient(180deg, rgba(96, 70, 40, 0.94) 0%, rgba(70, 50, 28, 0.95) 52%, rgba(52, 38, 21, 0.97) 100%);
+  -webkit-backdrop-filter: blur(6px) saturate(1.15);
+  backdrop-filter: blur(6px) saturate(1.15);
+  box-shadow:
+    inset 0 4px 0 rgba(255, 240, 200, 0.32),
+    inset 0 -6px 0 rgba(0, 0, 0, 0.5),
+    inset 4px 0 0 rgba(255, 240, 200, 0.14),
+    inset -4px 0 0 rgba(0, 0, 0, 0.35),
+    0 5px 0 #1c130a,
+    0 10px 20px rgba(0, 0, 0, 0.45);
+}
+.btn-block:hover, .btn-block-ghost:hover { filter: brightness(1.09); }
+.btn-block:active, .btn-block-ghost:active {
+  transform: translateY(4px);
+  box-shadow:
+    inset 0 4px 0 rgba(255, 248, 220, 0.5),
+    inset 0 -4px 0 rgba(84, 56, 24, 0.6),
+    0 1px 0 #241a0e,
+    0 5px 12px rgba(0, 0, 0, 0.45);
+}
+.btn-block:focus-visible, .btn-block-ghost:focus-visible {
+  outline: 3px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+.btn-block[aria-pressed="true"], .btn-block-ghost[aria-pressed="true"] {
+  background:
+    repeating-linear-gradient(90deg, rgba(46, 33, 16, 0.16) 0 3px, transparent 3px 72px),
+    linear-gradient(180deg, #e8c476 0%, #c9973f 52%, #a6762f 100%);
+  color: #fff6dd;
+}
+/* ícone dentro de um quadradinho de pedra, como item no inventário */
+.btn-block-icon {
+  display: grid;
+  place-items: center;
+  width: 2.15rem;
+  height: 2.15rem;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 2px solid rgba(46, 33, 16, 0.75);
+  background: linear-gradient(180deg, rgba(255, 248, 220, 0.35), rgba(84, 56, 24, 0.35));
+  box-shadow: inset 0 2px 0 rgba(255, 248, 220, 0.55), inset 0 -3px 0 rgba(46, 33, 16, 0.45);
+}
+.btn-block-sub {
+  font-family: var(--font-body);
+  text-shadow: 0 1px 0 rgba(46, 33, 16, 0.5);
+}
+
+/* Mapa grande estilo JourneyMap: moldura escura de blocos, barra de
+   ferramentas quadrada no topo e coordenadas em fonte de blocos. */
+.journey-frame {
+  background: #10131f;
+  border: 3px solid #2e2110;
+  box-shadow: inset 0 0 0 2px rgba(232, 196, 118, 0.35), 0 18px 48px rgba(0, 0, 0, 0.65);
+}
+.journey-tool {
+  display: grid;
+  place-items: center;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 5px;
+  border: 2px solid rgba(46, 33, 16, 0.85);
+  background: linear-gradient(180deg, #5d4630, #3e2f1e);
+  color: #f6ead0;
+  box-shadow: inset 0 3px 0 rgba(255, 240, 200, 0.3), inset 0 -4px 0 rgba(0, 0, 0, 0.45), 0 3px 0 #1c130a;
+  transition: filter 0.12s ease, transform 0.08s ease;
+}
+.journey-tool:hover { filter: brightness(1.14); }
+.journey-tool:active { transform: translateY(2px); }
+.journey-tool[aria-pressed="true"] {
+  background: linear-gradient(180deg, #e8c476, #b9823e);
+  color: #2e2110;
+}
+.journey-tool:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 2px; }
