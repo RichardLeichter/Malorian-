@@ -21,6 +21,15 @@
 // entidades assadas vêm do Canvas (frente do render.ts) e a paridade
 // de entidades não muda.
 //
+// NITIDEZ (correção do borrão no celular): o backing store segue o
+// DPR do aparelho (teto 2.5 + orçamento de pixels), NÃO a resolução
+// interna degradada do governador do Canvas — era ela que entregava
+// ~0.93-1.5x num aparelho de DPR ~3 e o navegador esticava o resto.
+// Texturas assadas nascem lineares com mipmaps+anisotropia (minificar
+// sprite detalhado sem mipmap cintila/apaga contorno), o bake de
+// entidade/cena/texto cobre scale*resolution (pixels de aparelho por
+// unidade do mundo) e nenhum filtro/blur/véu forte lava a cena.
+//
 // Animais (rebanho do cercado, cervos e cachorros ambientes) assam do
 // mesmo desenhista do Canvas (drawAnimal), com chave quantizada
 // espécie+variante+pastar+pose — teto de texturas conhecido, sem seed.
@@ -48,6 +57,147 @@ import { supplySources } from "./engine";
 
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
+
+// ---------------------------------------------------------- nitidez
+// Política pura (testável sem WebGL) de resolução/bake do Pixi.
+export const PIXI_RESOLUTION_CAP = 2.5;
+export const PIXI_BACKING_PIXEL_BUDGET = 5_500_000;
+export const PIXI_PHOTO_PIXEL_BUDGET = 9_000_000;
+export const PIXI_TEXTURE_SCALE_MODE = "linear" as const;
+export const PIXI_TEXTURE_MAX_ANISOTROPY = 4;
+export const PIXI_ENTITY_TEXTURE_MAX_PX = 1024;
+export const PIXI_ENTITY_TEXTURE_BYTE_CAP = 96 * 1024 * 1024;
+export const PIXI_SCENE_TEXTURE_MAX_PX = 1600;
+export const PIXI_SCENE_TEXTURE_PIXEL_BUDGET = 1_800_000;
+// Véus sempre-ligados não podem lavar a ilustração: a vinheta de
+// papel é só borda (alpha máximo efetivo ~0.07 no canto) e o véu da
+// estação entra pela metade do valor do Canvas.
+export const PIXI_VIGNETTE_ALPHA = 0.45;
+export const PIXI_VIGNETTE_EDGE_ALPHA = 0.16;
+export const PIXI_SEASON_VEIL_ALPHA_K = 0.5;
+
+export type PixiQualityMode = "auto" | "baixa" | "media" | "alta";
+
+// Resolução do backing store do Pixi. O governador do Canvas
+// (governorRatio = canvas.width/viewW, teto 1.5 no toque) mede custo
+// de CPU de simulação/bake; rebaixar o Pixi junto só borrava sem
+// aliviar esse custo. No automático ele só modula 20% (piso 0.8 do
+// alvo): aparelho DPR 3 fica entre 2.0 (governador no fundo) e 2.5.
+// Qualidade manual continua mandando (baixa/média têm teto próprio).
+// O orçamento de pixels segura tablet/desktop grande: fill-rate e
+// memória do framebuffer têm teto mesmo com DPR alto.
+export function pixiResolutionForDpr(
+  dpr: number,
+  opts: {
+    governorRatio?: number;
+    qualityMode?: PixiQualityMode;
+    viewW?: number;
+    viewH?: number;
+  } = {},
+): number {
+  const target = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, PIXI_RESOLUTION_CAP);
+  const mode = opts.qualityMode ?? "auto";
+  let res = target;
+  if (mode === "baixa") res = Math.min(target, 1.25);
+  else if (mode === "media") res = Math.min(target, 1.75);
+  else if (mode === "auto" && opts.governorRatio !== undefined) {
+    // normaliza pelo teto que o governador alcança NESTE aparelho
+    // (min(dprCap, DPR)): sem isto, DPR 1 com governador cheio
+    // (ratio 1) cairia para 0.8, abaixo do nativo
+    const governorCeiling = Math.min(1.5, Math.max(1, dpr));
+    const k = clamp(opts.governorRatio / governorCeiling, 0.8, 1);
+    res = target * k;
+  }
+  const area = Math.max(0, opts.viewW ?? 0) * Math.max(0, opts.viewH ?? 0);
+  if (area > 0) {
+    res = Math.min(res, Math.sqrt(PIXI_BACKING_PIXEL_BUDGET / area));
+  }
+  return Math.round(clamp(res, 0.75, PIXI_RESOLUTION_CAP) * 100) / 100;
+}
+
+// Foto (modo foto/PNG): extrair em resolução 1 devolvia imagem do
+// tamanho CSS (borrada em qualquer tela retina). A foto é pontual,
+// então usa o DPR cheio com teto/orçamento próprios, sem o
+// governador nem o modo manual rebaixarem.
+export function photoResolutionForDpr(
+  dpr: number, viewW: number, viewH: number,
+): number {
+  const target = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, PIXI_RESOLUTION_CAP);
+  const area = Math.max(1, viewW) * Math.max(1, viewH);
+  const res = Math.min(target, Math.sqrt(PIXI_PHOTO_PIXEL_BUDGET / area));
+  return Math.round(clamp(res, 1, PIXI_RESOLUTION_CAP) * 100) / 100;
+}
+
+const BAKE_STEPS = [2, 2.5, 3, 3.5, 4, 5, 6];
+// Escala de bake de entidade: texels por unidade do mundo precisam
+// cobrir scale*resolution (pixels de aparelho por unidade), senão o
+// sprite é ampliado na GPU e telha/enxaimel/contorno derretem — era
+// o caso ao aproximar (bake fixo 2-3x para scale*res até ~5). Piso
+// 2x mesmo de longe: a identidade mora no bake e o mipmap minifica
+// limpo no zoom padrão do celular. Degraus quantizados = chave de
+// cache estável; teto de pixels por textura limita a memória.
+export function bakeScaleForZoom(
+  scale: number,
+  resolution: number,
+  w = 0,
+  h = 0,
+  maxTexturePx = PIXI_ENTITY_TEXTURE_MAX_PX,
+): number {
+  const need = Math.max(0, scale) * Math.max(0, resolution);
+  const step = BAKE_STEPS.find((v) => v >= need) ?? 6;
+  const cap = Math.floor((maxTexturePx / Math.max(1, w, h)) * 100) / 100;
+  return Math.min(step, cap);
+}
+
+// Bake das cenas episódicas (região da viewport a ~6fps): mesma
+// conta, degrau fino e tetos de lado/pixels porque reassam durante
+// o evento — nitidez sem virar textura gigante a cada 1/6s.
+export function sceneBakeScale(
+  scale: number, resolution: number, regionW: number, regionH: number,
+): number {
+  const need = Math.max(0, scale) * Math.max(0, resolution);
+  const quantized = Math.ceil(need * 4) / 4;
+  const cap = Math.min(
+    PIXI_SCENE_TEXTURE_MAX_PX / Math.max(1, regionW, regionH),
+    Math.sqrt(PIXI_SCENE_TEXTURE_PIXEL_BUDGET
+      / Math.max(1, regionW * regionH)),
+  );
+  return clamp(Math.min(quantized, Math.floor(cap * 100) / 100), 0.4, 6);
+}
+
+// Resolução da textura de texto (rótulos/floaters): o Text nasce em
+// unidades do mundo; sem isto a fonte assava a 1x e era ampliada
+// scale*resolution vezes na tela (rótulo borrado no print).
+export function textResolutionForZoom(scale: number, resolution: number): number {
+  const need = Math.max(0, scale) * Math.max(0, resolution);
+  return clamp(Math.ceil(need * 2) / 2, 1, 4);
+}
+
+// Câmera encostada na grade de pixel do aparelho: posição fracionária
+// faz cada sprite estático ser reamostrado em meio-pixel a cada
+// quadro do arrasto (borrão/cintilação). O passo é 1 pixel físico.
+export function snapToDevicePixel(value: number, resolution: number): number {
+  if (!(resolution > 0)) return value;
+  return Math.round(value * resolution) / resolution;
+}
+
+// A viewport está toda coberta pelos chunks de terreno? Se sim, o
+// backdrop de baixa resolução (1px/10 unidades, listras na água) nem
+// desenha: some o fill e qualquer sangria dele nas costuras.
+export function viewportCoveredByChunks(
+  view: { x: number; y: number; w: number; h: number },
+  chunks: { x: number; y: number; w: number; h: number }[],
+): boolean {
+  if (view.w <= 0 || view.h <= 0 || chunks.length === 0) return false;
+  let covered = 0;
+  for (const c of chunks) {
+    const x0 = Math.max(view.x, c.x), y0 = Math.max(view.y, c.y);
+    const x1 = Math.min(view.x + view.w, c.x + c.w);
+    const y1 = Math.min(view.y + view.h, c.y + c.h);
+    if (x1 > x0 && y1 > y0) covered += (x1 - x0) * (y1 - y0);
+  }
+  return covered >= view.w * view.h * 0.999;
+}
 
 // Constantes do caminho quente (nada de tupla/array novo por quadro)
 // Correnteza: MESMAS três faixas do Canvas (drawWaterMotion em
@@ -100,7 +250,21 @@ function parseCssColor(css: string): { color: number; alpha: number } {
 }
 
 function canvasTexture(canvas: HTMLCanvasElement): Texture {
-  return new Texture({ source: new CanvasSource({ resource: canvas }) });
+  // Ilustração pede linear (nearest pixelaria o traço de tinta), com
+  // mipmaps+anisotropia para minificar sem apagar detalhe nem
+  // cintilar no arrasto — o padrão do Pixi é SEM mipmap. clamp-to-edge
+  // (nunca repeat): nada de tiling/UV repetido reintroduzindo faixas
+  // na água/terreno; cada chunk é um quad único na posição do mundo.
+  return new Texture({
+    source: new CanvasSource({
+      resource: canvas,
+      scaleMode: PIXI_TEXTURE_SCALE_MODE,
+      autoGenerateMipmaps: true,
+      maxAnisotropy: PIXI_TEXTURE_MAX_ANISOTROPY,
+      addressMode: "clamp-to-edge",
+      alphaMode: "premultiply-alpha-on-upload",
+    }),
+  });
 }
 
 function radialTexture(inner: string, outer: string, size = 128): Texture {
@@ -202,8 +366,12 @@ export class PixiRenderer {
   private cloudPool: SpritePool;
   private terrainChunks = new Map<string, ChunkEntry>();
   private overlayChunkMap = new Map<string, ChunkEntry>();
-  private textureCache = new Map<string, { texture: Texture; used: number }>();
-  private sceneCache = new Map<string, { texture: Texture; bucket: number; region: string }>();
+  private textureCache = new Map<string, { texture: Texture; used: number; bytes: number }>();
+  private textureBytes = 0;
+  private sceneCache = new Map<string, { texture: Texture; bucket: number; region: string; ss: number }>();
+  private resolution = 1;
+  private lastViewW = 0;
+  private lastViewH = 0;
   private sceneSprites = new Map<string, Sprite>();
   private labelPool: { bg: Graphics; text: Text; styleKey: string }[] = [];
   private floaterPool: { text: Text; styleKey: string }[] = [];
@@ -251,9 +419,9 @@ export class PixiRenderer {
     );
     // bordas do papel envelhecido, sem escurecer a cena
     this.vignette = new Sprite(radialTexture(
-      "rgba(74,50,32,0)", "rgba(74,50,32,0.26)", 256,
+      "rgba(74,50,32,0)", `rgba(74,50,32,${PIXI_VIGNETTE_EDGE_ALPHA})`, 256,
     ));
-    this.vignette.alpha = 0.8;
+    this.vignette.alpha = PIXI_VIGNETTE_ALPHA;
     app.stage.addChild(this.world, this.vignette);
     this.entityPool = new SpritePool(this.entityLayer);
     this.shadowPool = new SpritePool(this.entityLayer);
@@ -301,12 +469,20 @@ export class PixiRenderer {
       background: 0x33241a, // madeira/papel escuro fora do mundo
       preference: "webgl",
       powerPreference: "high-performance",
-      // MSAA só compensa em DPR baixo: em tela retina a resolução
-      // adaptativa (FrameGovernor) já entrega a borda, e o antialias
-      // custaria banda de GPU em todo quadro no zoom afastado
-      antialias: (window.devicePixelRatio || 1) < 1.5,
+      // MSAA só compensa em resolução baixa: com backing em DPR a
+      // borda já nasce no pixel físico e o antialias custaria banda
+      // de GPU em todo quadro no zoom afastado
+      antialias: pixiResolutionForDpr(window.devicePixelRatio || 1, {
+        viewW: renderer.viewW, viewH: renderer.viewH,
+        qualityMode: renderer.qualityMode(),
+        governorRatio: renderer.internalWidth() / Math.max(1, renderer.viewW),
+      }) < 1.5,
       autoDensity: true,
-      resolution: clamp(window.devicePixelRatio || 1, 1, 2),
+      resolution: pixiResolutionForDpr(window.devicePixelRatio || 1, {
+        viewW: renderer.viewW, viewH: renderer.viewH,
+        qualityMode: renderer.qualityMode(),
+        governorRatio: renderer.internalWidth() / Math.max(1, renderer.viewW),
+      }),
     });
     const canvas = app.canvas;
     canvas.style.position = "absolute";
@@ -338,6 +514,7 @@ export class PixiRenderer {
       this.contextLostHandler = null;
     }
     for (const entry of this.textureCache.values()) entry.texture.destroy(true);
+    this.textureBytes = 0;
     for (const entry of this.sceneCache.values()) entry.texture.destroy(true);
     this.textureCache.clear();
     this.sceneCache.clear();
@@ -346,10 +523,21 @@ export class PixiRenderer {
     } catch { /* contexto já caiu */ }
   }
 
-  captureCanvas(): HTMLCanvasElement | null {
+  captureCanvas(resolution?: number): HTMLCanvasElement | null {
     try {
       this.app.render();
-      const extracted = this.app.renderer.extract.canvas(this.app.stage);
+      // Sem resolution o extract do Pixi devolve 1x (tamanho CSS):
+      // a foto saía borrada mesmo com a tela nítida. Foto usa o DPR
+      // cheio (teto/orçamento próprios); miniatura pede menos.
+      const extracted = this.app.renderer.extract.canvas({
+        target: this.app.stage,
+        resolution: resolution ?? photoResolutionForDpr(
+          window.devicePixelRatio || 1,
+          Math.max(2, this.renderer.viewW),
+          Math.max(2, this.renderer.viewH),
+        ),
+        antialias: true,
+      });
       const src = extracted as unknown as HTMLCanvasElement;
       if (!src || src.width < 8 || src.height < 8) return null;
       const copy = document.createElement("canvas");
@@ -380,7 +568,9 @@ export class PixiRenderer {
 
   snapshotThumb(): string | null {
     try {
-      const src = this.captureCanvas();
+      // miniatura de save: 1.5x basta para descer a 384px nítida,
+      // sem pagar o extract em DPR cheio a cada autosave
+      const src = this.captureCanvas(Math.min(1.5, this.resolution));
       if (!src) return null;
       const c = document.createElement("canvas");
       c.width = 384; c.height = 216;
@@ -407,7 +597,13 @@ export class PixiRenderer {
     // faixa de resolução pelo zoom (bakeScale): aproximar reassava as
     // entidades visíveis maiores em vez de esticar a textura de longe;
     // o teto LRU é o mesmo e as faixas antigas saem pela frente
-    const ss = this.renderer.bakeScaleFor(ent.w, ent.h);
+    // o maior dos dois: a faixa histórica do render e a conta de
+    // nitidez scale*resolution (aproximar reassava maior em vez de
+    // esticar textura de longe e apagar telha/enxaimel/contorno)
+    const ss = Math.max(
+      this.renderer.bakeScaleFor(ent.w, ent.h),
+      bakeScaleForZoom(this.renderer.scale, this.resolution, ent.w, ent.h),
+    );
     const key = `${ent.key}@${ss}`;
     const cached = this.textureCache.get(key);
     if (cached) {
@@ -418,11 +614,18 @@ export class PixiRenderer {
     }
     const canvas = this.renderer.bakeEnt(ent, ss);
     const texture = canvasTexture(canvas);
-    this.textureCache.set(key, { texture, used: this.frameCount });
-    while (this.textureCache.size > PixiRenderer.TEXTURE_CAP) {
+    // bytes estimados com a cadeia de mipmaps (+1/3): bake maior no
+    // zoom próximo não pode virar memória sem teto — despejo LRU por
+    // contagem E por bytes, nunca textura usada neste quadro
+    const bytes = Math.ceil(canvas.width * canvas.height * 4 * 1.34);
+    this.textureCache.set(key, { texture, used: this.frameCount, bytes });
+    this.textureBytes += bytes;
+    while (this.textureCache.size > PixiRenderer.TEXTURE_CAP
+      || this.textureBytes > PIXI_ENTITY_TEXTURE_BYTE_CAP) {
       const oldest = this.textureCache.entries().next().value;
       if (!oldest || oldest[1].used >= this.frameCount) break;
       oldest[1].texture.destroy(true);
+      this.textureBytes -= oldest[1].bytes;
       this.textureCache.delete(oldest[0]);
     }
     return texture;
@@ -477,17 +680,30 @@ export class PixiRenderer {
     this.frameCount += 1;
     const viewW = Math.max(2, r.viewW);
     const viewH = Math.max(2, r.viewH);
-    // resolução adaptativa do FrameGovernor sem montar perfInfo/quadro
-    const resolution = clamp(r.internalWidth() / viewW, 0.5, 2);
+    // Backing store em DPR (ver pixiResolutionForDpr): antes herdava
+    // a resolução interna do Canvas/governador (0.93-1.5x no celular)
+    // e o navegador esticava para o DPR ~3 do aparelho = borrão.
+    // autoDensity mantém o CSS em viewW/viewH; só o backing muda.
+    const resolution = pixiResolutionForDpr(window.devicePixelRatio || 1, {
+      viewW, viewH,
+      qualityMode: r.qualityMode(),
+      governorRatio: r.internalWidth() / viewW,
+    });
+    this.resolution = resolution;
     if (
-      Math.abs(this.app.renderer.width / this.app.renderer.resolution - viewW) > 1
-      || Math.abs(this.app.renderer.height / this.app.renderer.resolution - viewH) > 1
-      || Math.abs(this.app.renderer.resolution - resolution) > 0.05
+      Math.abs(viewW - this.lastViewW) > 1
+      || Math.abs(viewH - this.lastViewH) > 1
+      || Math.abs(this.app.renderer.resolution - resolution) > 0.02
     ) {
+      this.lastViewW = viewW;
+      this.lastViewH = viewH;
       this.app.renderer.resolution = resolution;
       this.app.renderer.resize(viewW, viewH);
     }
-    this.world.position.set(r.offX + WORLD_OX * r.scale, r.offY + WORLD_OY * r.scale);
+    this.world.position.set(
+      snapToDevicePixel(r.offX + WORLD_OX * r.scale, resolution),
+      snapToDevicePixel(r.offY + WORLD_OY * r.scale, resolution),
+    );
     this.world.scale.set(r.scale);
     this.vignette.position.set(0, 0);
     this.vignette.width = viewW;
@@ -519,7 +735,17 @@ export class PixiRenderer {
         this.backdropSprite.width = WORLD_W;
         this.backdropSprite.height = WORLD_H;
       }
-      this.syncChunks(this.terrainLayer, this.terrainChunks, layer?.chunks ?? []);
+      const chunks = layer?.chunks ?? [];
+      this.syncChunks(this.terrainLayer, this.terrainChunks, chunks);
+      if (this.backdropSprite) {
+        // backdrop (raster 1px/10un, listrado na água) só aparece
+        // onde ainda falta chunk; coberto, nem desenha por baixo
+        const view = r.viewportWorld();
+        this.backdropSprite.visible = !viewportCoveredByChunks(
+          { x: view.x - WORLD_OX, y: view.y - WORLD_OY, w: view.w, h: view.h },
+          chunks,
+        );
+      }
     });
 
     section("estradas/campos/água", () => {
@@ -554,7 +780,7 @@ export class PixiRenderer {
       const veil = cssColor(veilCss);
       this.borderGfx
         .rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
-        .fill({ color: veil.color, alpha: veil.alpha });
+        .fill({ color: veil.color, alpha: veil.alpha * PIXI_SEASON_VEIL_ALPHA_K });
       // moldura de mapa antigo: filete duplo de tinta + fio dourado
       this.borderGfx
         .rect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3)
@@ -595,6 +821,10 @@ export class PixiRenderer {
       terrainChunksResident: this.terrainChunks.size,
       overlayChunksResident: this.overlayChunkMap.size,
       resolution: this.app.renderer.resolution,
+      backingW: Math.round(this.lastViewW * this.app.renderer.resolution),
+      backingH: Math.round(this.lastViewH * this.app.renderer.resolution),
+      entityTextureBytes: this.textureBytes,
+      entityTextureByteCap: PIXI_ENTITY_TEXTURE_BYTE_CAP,
     };
   }
 
@@ -740,12 +970,13 @@ export class PixiRenderer {
       }
       if (sprite.parent !== layer) layer.addChild(sprite);
       const cached = this.sceneCache.get(scene.key);
-      if (!cached || cached.bucket !== bucket || cached.region !== regionKey) {
-        const ss = clamp(1400 / region.w, 0.4, 1.2);
+      const ss = sceneBakeScale(r.scale, this.resolution, region.w, region.h);
+      if (!cached || cached.bucket !== bucket || cached.region !== regionKey
+        || cached.ss !== ss) {
         const canvas = r.bakeRegion(region, ss, scene.draw);
         const texture = canvasTexture(canvas);
         if (cached) cached.texture.destroy(true);
-        this.sceneCache.set(scene.key, { texture, bucket, region: regionKey });
+        this.sceneCache.set(scene.key, { texture, bucket, region: regionKey, ss });
         sprite.texture = texture;
       }
       sprite.visible = true;
@@ -812,7 +1043,7 @@ export class PixiRenderer {
         }
         g.stroke({
           width: 36 + rv.flood * 22, color: TURQUOISE,
-          alpha: 0.14 + rv.flood * 0.18, cap: "round", join: "round",
+          alpha: 0.18 + rv.flood * 0.2, cap: "round", join: "round",
         });
       }
       if (rv.frozen) {
@@ -1166,6 +1397,7 @@ export class PixiRenderer {
         const bg = new Graphics();
         const text = new Text({
           text: "",
+          resolution: 2,
           style: { fontFamily: "Cinzel, Georgia, serif", fontSize: 13, fill: INK },
         });
         text.anchor.set(0.5);
@@ -1177,10 +1409,12 @@ export class PixiRenderer {
       if (item.text.text !== label.text) item.text.text = label.text;
       // estilo de Text só quando muda: atribuir fontSize/fill/stroke a
       // cada quadro invalida a textura do rótulo e reassava o texto
+      const tres = textResolutionForZoom(r.scale, this.resolution);
       const styleKey = `${label.font}|${Math.round(fontSize * 4)}|${label.weight}`
-        + `|${label.color}|${label.bg ? 1 : 0}|${Math.round(k * 20)}`;
+        + `|${label.color}|${label.bg ? 1 : 0}|${Math.round(k * 20)}|${tres}`;
       if (item.styleKey !== styleKey) {
         item.styleKey = styleKey;
+        item.text.resolution = tres;
         item.text.style.fontFamily = label.font;
         item.text.style.fontSize = fontSize;
         item.text.style.fontWeight = String(label.weight) as "700";
@@ -1235,6 +1469,7 @@ export class PixiRenderer {
       if (!item) {
         const text = new Text({
           text: "",
+          resolution: 2,
           style: {
             fontFamily: "Nunito, system-ui, sans-serif",
             fontSize: 15, fontWeight: "800", fill: CREAM,
@@ -1248,9 +1483,11 @@ export class PixiRenderer {
       }
       slot += 1;
       if (item.text.text !== f.text) item.text.text = f.text;
-      const styleKey = `${Math.round(k * 20)}|${f.color}`;
+      const tres = textResolutionForZoom(r.scale, this.resolution);
+      const styleKey = `${Math.round(k * 20)}|${f.color}|${tres}`;
       if (item.styleKey !== styleKey) {
         item.styleKey = styleKey;
+        item.text.resolution = tres;
         item.text.style.fontSize = 15 * k;
         item.text.style.fill = cssColor(f.color).color;
       }

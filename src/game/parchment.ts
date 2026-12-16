@@ -23,35 +23,35 @@ export const PARCHMENT = {
   paper: "#f3e6c4",
   paperLight: "#faf0d4",
   paperDark: "#e2d0a4",
-  ink: "#4a3421",
-  inkSoft: "rgba(74,52,33,0.55)",
-  inkFaint: "rgba(74,52,33,0.28)",
-  inkLine: "rgba(74,52,33,0.72)",
-  wallCream: "#f0e2c2",
-  wallShade: "#e0cda2",
-  stone: "#a89a82",
-  stoneLight: "#c2b498",
-  stoneDark: "#7d7060",
-  timber: "#6e4a2c",
-  timberDark: "#54391f",
-  terracotta: "#b45f3c",
-  terracottaDark: "#8f4529",
-  terracottaLight: "#cd7f52",
-  straw: "#c2a05e",
-  slate: "#66707c",
+  ink: "#38240f",
+  inkSoft: "rgba(56,36,15,0.74)",
+  inkFaint: "rgba(56,36,15,0.42)",
+  inkLine: "rgba(48,30,12,0.92)",
+  wallCream: "#f4e7c6",
+  wallShade: "#dec493",
+  stone: "#9c8a6e",
+  stoneLight: "#c8b48e",
+  stoneDark: "#6d5c46",
+  timber: "#5f3d20",
+  timberDark: "#422a12",
+  terracotta: "#c25428",
+  terracottaDark: "#8f3a1a",
+  terracottaLight: "#e08a4e",
+  straw: "#c99a42",
+  slate: "#54626e",
   slateDark: "#4d5866",
-  copperRoof: "#5f8a7c",
-  moss: "#6d9455",
-  mossDark: "#4e7d43",
-  mossLight: "#93b06a",
-  turquoise: "#63b3b8",
-  turquoiseLight: "#9fd0d2",
-  turquoiseDeep: "#357d8c",
+  copperRoof: "#4d8474",
+  moss: "#55853c",
+  mossDark: "#38662e",
+  mossLight: "#84b354",
+  turquoise: "#28a7b4",
+  turquoiseLight: "#7fd4d2",
+  turquoiseDeep: "#166d84",
   foam: "#f4fbf6",
-  road: "#e6d2a2",
-  roadEdge: "#b08d5a",
-  soil: "#8a6844",
-  gold: "#c39a3a",
+  road: "#e8cf96",
+  roadEdge: "#9a743e",
+  soil: "#7c552e",
+  gold: "#cf9c26",
 } as const;
 
 export type SeasonWatercolor = {
@@ -64,22 +64,22 @@ export type SeasonWatercolor = {
 // render (base/prado/seco/mata/deserto/copa/pinheiro/solo/praça),
 // tons puxados para o papel — nada de verde neon de desenho animado.
 export const SEASON_WATERCOLOR: SeasonWatercolor[] = [
-  // Primavera
-  { base: "#a9bf72", meadow: "#97b96a", meadow2: "#7fa35c", dry: "#d9be7d",
-    forest: "#5c7f4c", desert: "#ecd3a0", tree: "#4e7d43", tree2: "#6d9a52",
-    pine: "#3d6350", soil: "#8a6844", plaza: "#cdb287", overlay: "rgba(190,210,140,0.06)" },
+  // Primavera: verde vivo de mapa pintado (referência), sem neon
+  { base: "#8fb84e", meadow: "#7cab45", meadow2: "#63963c", dry: "#d9b45e",
+    forest: "#47703a", desert: "#eccd8a", tree: "#3d7031", tree2: "#5c9440",
+    pine: "#2f5c44", soil: "#84603a", plaza: "#c9a86e", overlay: "rgba(150,200,90,0.05)" },
   // Verão
-  { base: "#b3bd6d", meadow: "#a3b25e", meadow2: "#8a9c52", dry: "#e3c98a",
-    forest: "#637f45", desert: "#f0d9a8", tree: "#527f3e", tree2: "#779c4a",
-    pine: "#40684f", soil: "#93703f", plaza: "#d2b98c", overlay: "rgba(240,205,120,0.07)" },
+  { base: "#97b84a", meadow: "#8aa848", meadow2: "#749448", dry: "#e3bd63",
+    forest: "#4d7536", desert: "#f0d493", tree: "#41752f", tree2: "#6f9c48",
+    pine: "#33644a", soil: "#8a6a3a", plaza: "#cdae74", overlay: "rgba(240,195,90,0.06)" },
   // Outono
-  { base: "#c2a96b", meadow: "#b39a5c", meadow2: "#9c834e", dry: "#e0c184",
-    forest: "#8a7a44", desert: "#ecd09a", tree: "#a87848", tree2: "#c08a4c",
-    pine: "#4d6b4c", soil: "#86603c", plaza: "#c9ae84", overlay: "rgba(215,150,80,0.07)" },
+  { base: "#b89a52", meadow: "#a88944", meadow2: "#8f7438", dry: "#dfb968",
+    forest: "#7d6c34", desert: "#ecc98a", tree: "#a87a42", tree2: "#ba8a4c",
+    pine: "#3f6244", soil: "#82603c", plaza: "#c2a26c", overlay: "rgba(215,140,60,0.07)" },
   // Inverno
-  { base: "#c3c6ac", meadow: "#aeb49a", meadow2: "#99a284", dry: "#ddcba6",
-    forest: "#75866a", desert: "#e9dcbc", tree: "#6d8262", tree2: "#87997a",
-    pine: "#42655a", soil: "#7d6c50", plaza: "#bfb294", overlay: "rgba(190,205,220,0.12)" },
+  { base: "#b3b894", meadow: "#9aa67e", meadow2: "#86946c", dry: "#dbc494",
+    forest: "#5f7354", desert: "#e7d8b2", tree: "#5c7452", tree2: "#768c62",
+    pine: "#345c50", soil: "#6f5c3e", plaza: "#b3a17c", overlay: "rgba(180,200,220,0.12)" },
 ];
 
 // Cores de bioma do mapa pintado (data.ts espelha estes valores;
@@ -180,6 +180,206 @@ export const BUILDING_ROOF_PARCHMENT: Record<string, { roof: string; style: Roof
 
 export const roofStyleOf = (buildingType: string): RoofStyle =>
   BUILDING_ROOF_PARCHMENT[buildingType]?.style ?? "terracota";
+// ------------------------------------------------ resolução de bake
+// CONTRATO DE NITIDEZ (Canvas + Pixi). Causa do print borrado: o
+// terreno assava a ~1,15px por unidade de mundo a partir de um
+// raster de 2px por célula de 10 unidades (64px esticados para
+// 320+), com smoothing "high" — cada célula virava gradiente
+// lavado e a água, listras verticais blocadas. Entidades assavam
+// a 2x mesmo com scale de tela >2 (DPR do celular até ~2,6), ou
+// seja, textura menor que o pixel final, esticada pelo GPU/Canvas.
+// Regra nova: bake >= pixels finais na tela, com teto de memória.
+// Frente Pixi: consuma spriteResolutionForZoom(scale, w, h) (ou
+// Renderer.bakeScaleFor, que já delega para cá) e
+// chunkBakeScale(lod, bucket); NÃO rebaixe estes pisos.
+export const BAKE_SCALE = {
+  /** piso de entidade: nunca assar abaixo de 3x a unidade de mundo */
+  entityMin: 3,
+  /** teto de entidade no zoom máximo de construção */
+  entityMax: 7,
+  /** maior lado de uma textura de entidade (memória/LRU) */
+  entityMaxPx: 1024,
+  /** chunk de terreno/overlay por LOD (0 longe, 1 médio, 2 perto) */
+  chunkByLod: [1.05, 1.8, 2.45] as readonly number[],
+  /** acréscimo por faixa de zoom próximo (bucket 0..3) */
+  chunkBucketStep: 0.55,
+  /** teto do chunk: 320 un. -> ~1312px, só nos visíveis no zoom máx;
+   *  piso LOD1 1.8 >= scale*res (~1.6) do zoom padrão no celular */
+  chunkMax: 4.1,
+} as const;
+
+/** Resolução de sprite de entidade para o scale de tela vigente:
+ *  acompanha scale×DPR típico (celular ~1,5) sem esticar textura
+ *  pequena; teto por maior lado para obra grande não explodir. */
+export function spriteResolutionForZoom(
+  scale: number, w: number, h: number,
+): number {
+  const want = scale <= 0.9 ? 3 : scale <= 1.6 ? 4
+    : scale <= 2.6 ? 5 : scale <= 4 ? 6 : BAKE_SCALE.entityMax;
+  const cap = Math.floor(BAKE_SCALE.entityMaxPx / Math.max(1, w, h));
+  return Math.max(BAKE_SCALE.entityMin,
+    Math.min(want, Math.max(BAKE_SCALE.entityMin, cap)));
+}
+
+/** Resolução do chunk assado (terreno/overlay) por LOD + zoom. */
+export function chunkBakeScale(lod: number, bucket: number): number {
+  const base = BAKE_SCALE.chunkByLod[lod] ?? BAKE_SCALE.chunkByLod[1]!;
+  return Math.min(BAKE_SCALE.chunkMax,
+    base + Math.max(0, bucket) * BAKE_SCALE.chunkBucketStep);
+}
+
+// -------------------------------------------- pintura do terreno
+// Cores PINTADAS do terreno/água (camada do render): derivadas das
+// referências Pergaminho — grama saturada, rio/mar turquesa vivo,
+// areia quente. BIOME_PARCHMENT_COLORS continua espelhando data.ts
+// (contrato testado); quem pinta o chunk usa ESTA tabela, então o
+// mundo ganha saturação sem dessincronizar a regra/minimapa.
+export const TERRAIN_PAINT: Record<string, string> = {
+  oceano: "#1d8aa0", praia: "#f0d79c", rio: "#28a7b4", lago: "#35b3ae",
+  delta: "#7fb84e", pradaria: "#8fb84e", floresta: "#5d9440",
+  "floresta-antiga": "#41753a", taiga: "#4d8264", selva: "#45914a",
+  savana: "#d9b45e", deserto: "#eccd8a", pantano: "#74984e",
+  colinas: "#7cab45", montanha: "#a8916e", "picos-gelados": "#f4efdd",
+  tundra: "#a8b184",
+};
+export const WATER_PAINT = {
+  deep: "#126d8c", mid: "#1d96ac", shallow: "#4fc2c2",
+  foam: "#f2fdf6", sand: "#f0d79c", wetSand: "#d9ba7e",
+  ink: "rgba(24,74,84,0.55)",
+} as const;
+
+/** Satura/aprofunda um hex mantendo o matiz (aquarela viva). */
+export function saturateHex(hex: string, amount = 0.35, darken = 0.06): string {
+  const [r, g, b] = hexRgb(hex);
+  const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(
+    (gray + (v - gray) * (1 + amount)) * (1 - darken))));
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+}
+
+/** Saturação HSL-ish 0..1 de um hex (auditoria/teste de paleta). */
+export function hexSaturation(hex: string): number {
+  const [r, g, b] = hexRgb(hex).map((v) => v / 255) as [number, number, number];
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  return max === 0 ? 0 : (max - min) / max;
+}
+
+// --------------------------------- auditoria de sprites (folhas)
+// FOLHA DE SPRITES: cada item das referências em maloria-design/
+// tem aqui os traços que o desenho procedural DEVE entregar
+// (silhueta, telhado/material, cor, detalhe reconhecível). O teste
+// tests/sprite-redesign.test.ts confere o catálogo inteiro contra
+// data.ts (44 construções, 15 minérios) e as listas de profissões/
+// animais/natureza/transporte; item sem traço = regressão.
+export const BUILDING_SPRITE_AUDIT: Record<string, readonly string[]> = {
+  casa: ["enxaimel", "telha-terracota-individual", "chamine-pedra", "porta-arco", "janela-cruzeta", "floreira", "lenha"],
+  poco: ["aro-pedra", "telhadinho-ardosia", "roldana", "balde", "corda"],
+  "barril-chuva": ["barril-tabuas", "aros-ferro", "calha-cobre", "agua-turquesa"],
+  "cisterna-chuva": ["tanque-pedra", "tampa-cobre", "calha", "nivel-agua"],
+  patio: ["cerca", "chao-terra-batida", "feno", "cocho"],
+  lenhadora: ["pilha-toras", "toco-machado", "telha-palha"],
+  pedreira: ["rocha-facetada", "blocos-cortados", "guindaste-madeira"],
+  serraria: ["serra-circular", "tabuas-empilhadas", "toras"],
+  taverna: ["enxaimel", "letreiro-caneca", "barris", "mesa-fora", "lamparina"],
+  celeiro: ["portao-duplo", "feno", "telha-palha", "silo"],
+  armazem: ["portao-carga", "sacos", "caixas", "roldana"],
+  mercado: ["toldo-listrado", "banca-frutas", "caixotes", "balanca"],
+  quartel: ["muralha-pedra", "estandarte", "alvo-treino", "lancas"],
+  templo: ["torre-pedra", "pinaculo-azul-ardosia", "sino", "vitral-arco", "cruz-dourada"],
+  oficina: ["bancada", "engrenagem", "ferramentas", "telha-ardosia"],
+  canais: ["canal-turquesa", "comporta", "margem-pedra"],
+  aqueduto: ["arcos-pedra", "calha-agua", "pilares"],
+  muralha: ["pedra-fiadas", "ameias", "torre", "estandarte"],
+  estufa: ["vidro-cobre", "plantas-dentro", "estrutura-ferro"],
+  hospital: ["parede-clara", "cruz-vermelha", "janelas-acesas"],
+  moinho: ["roda-agua", "telha-terracota", "sacos-farinha", "canal"],
+  biblioteca: ["telha-ardosia-azul", "janela-arco", "livros", "torre-relogio"],
+  porto: ["pier-tabuas", "barco-vela", "guindaste", "barris", "farolzinho"],
+  curral: ["cerca-dupla", "cocho", "feno", "portao"],
+  queijaria: ["telha-palha", "queijos-redondos", "prateleira"],
+  torre: ["pedra-fiadas", "telhado-conico-terracota", "bandeira", "janela-flecha"],
+  forja: ["fornalha-fogo", "bigorna", "chamine", "carvao"],
+  ferraria: ["fornalha", "bigorna", "ferraduras", "martelo", "telha-ardosia"],
+  padaria: ["forno", "paes", "chamine", "toldo"],
+  cervejaria: ["barris", "tanque-cobre", "canecas", "chamine"],
+  tecelagem: ["tear", "tecidos-coloridos", "fios"],
+  farol: ["torre-listrada", "lampada", "feixe-luz", "rochas"],
+  espantalho: ["chapeu-palha", "camisa-xadrez", "corvo", "palha"],
+  composteira: ["caixa-tabuas", "folhas", "minhocas-terra"],
+  colmeia: ["caixas-amarelas", "abelhas", "flores"],
+  "caixa-entregas": ["caixa-madeira", "cartas", "selo"],
+  "fazenda-galpao": ["telha-terracota", "portao-duplo", "feno", "carroca"],
+  joalheria: ["vitrine-gemas", "telha-ardosia-roxa", "letreiro-gema"],
+  estabulo: ["baias", "feno", "ferradura", "cerca"],
+  fundicao: ["forno-alto", "chamine-fumaca", "lingotes", "escoria"],
+  "centro-treinamento": ["alvos", "bonecos-palha", "racks-espadas", "estandartes"],
+  "praca-fonte": ["fonte-pedra", "jatos-agua", "bancos", "lamparinas", "calcamento"],
+  escola: ["telha-ardosia-azul", "quadro", "sino", "janelas"],
+  "portao-muralha": ["duas-torres", "portao-arco", "grade-ferro", "estandartes"],
+};
+export const NPC_SPRITE_AUDIT: Record<string, readonly string[]> = {
+  agricultor: ["chapeu-palha", "enxada", "camisa-clara", "cesta"],
+  lenhador: ["machado-ombro", "camisa-xadrez-vermelha", "barba"],
+  mineiro: ["picareta-ombro", "capacete-lamparina", "bolsa-minerio"],
+  construtor: ["martelo", "avental", "tabua-ombro"],
+  ferreiro: ["martelo", "avental-couro", "ferradura"],
+  escriba: ["tunica-azul", "pergaminho", "pena"],
+  sacerdote: ["tunica-creme", "cajado", "simbolo-sol"],
+  comerciante: ["colete", "bolsa-moedas", "carroca-mao"],
+  soldado: ["lanca", "escudo-redondo", "cota-malha", "elmo"],
+  morador: ["tunica", "cinto", "bolsa"],
+  crianca: ["lenco-vermelho", "bola", "menor-escala"],
+  vaqueiro: ["chapeu-largo", "laco", "botas"],
+  pescador: ["vara-pesca", "chapeu", "cesta-peixes"],
+};
+export const ANIMAL_SPRITE_AUDIT: Record<string, readonly string[]> = {
+  vacas: ["manchas", "chifres", "focinho-rosa", "ubere"],
+  ovelhas: ["la-enrolada", "cara-escura"],
+  cabras: ["chifres-curvos", "barba"],
+  porcos: ["focinho-disco", "rabo-enrolado", "rosa"],
+  galinhas: ["crista-vermelha", "bico", "penas-cauda"],
+  cavalos: ["crina", "cauda-longa", "cascos"],
+  cervos: ["galhada", "manchas-claras"],
+  cachorros: ["orelha-caida", "manchas", "rabo-alto"],
+  pato: ["cabeca-verde", "bico-amarelo", "colar-branco"],
+  lobo: ["pelagem-cinzenta", "focinho-longo", "cauda-espessa"],
+};
+export const ORE_SPRITE_AUDIT: Record<string, readonly string[]> = {
+  carvao: ["nuggets-pretos-foscos", "rocha-marrom"],
+  cobre: ["nuggets-laranja", "patina-turquesa"],
+  estanho: ["cristais-prata-claros"],
+  ferro: ["rocha-ferrugem", "veios-laranja"],
+  chumbo: ["cubos-cinza-azulados"],
+  zinco: ["cristais-cinza-claros"],
+  niquel: ["cristais-esverdeados"],
+  prata: ["cristais-brilhantes"],
+  ouro: ["nuggets-dourados", "veio-ouro"],
+  platina: ["cristais-brancos"],
+  ametista: ["cristais-violeta-pontudos"],
+  topazio: ["cristais-dourados-pontudos"],
+  rubi: ["cristais-vermelhos"],
+  esmeralda: ["cristais-verdes", "musgo-montanha"],
+  diamante: ["cristais-azul-claros", "boca-caverna"],
+};
+export const NATURE_SPRITE_AUDIT: Record<string, readonly string[]> = {
+  arvore: ["copa-lobulada-camadas", "luz-sombra", "tronco-raizes", "frutas-flores"],
+  pinheiro: ["camadas-agulha", "tronco", "neve-inverno"],
+  arbusto: ["copa-lobulada", "frutinhas", "luz-sombra"],
+  rocha: ["facetas", "hachura", "musgo"],
+  montanha: ["faces-luz-sombra", "neve-cume", "hachura", "colinas-sope"],
+  rio: ["turquesa-liso", "margem-areia-tinta", "correnteza-curva", "espuma"],
+  mar: ["turquesa-profundo", "espuma-costa", "reflexo"],
+  caminho: ["terra-batida", "sulcos-carroca", "pedrinhas", "borda-tinta"],
+  campo: ["sulcos", "fileiras-cultura", "cerca"],
+  ponte: ["tabuas", "guarda-corpo", "pilares-pedra", "arco"],
+  carroca: ["rodas-raiadas", "caixa-tabuas", "carga-sacos", "cavalo"],
+  cerca: ["postes-chapeu", "travessas", "cantos-escorados", "portao-duplo-entreaberto"],
+  muralha: ["paliçada-estacas-pontudas", "torres-pedra-telhado-terracota",
+    "portao-sul-duas-torres", "portao-norte", "estandarte-verde", "folhas-x-entreabertas"],
+  "casa-central": ["telha-terracota-individual", "enxaimel", "chamine-pedra",
+    "bandeira-verde-arvore-dourada", "canteiros-floridos", "lenha-barril"],
+};
+
 
 // ------------------------------------------------------------- cores
 export function hexRgb(hex: string): [number, number, number] {
@@ -378,44 +578,69 @@ export function inkHatch(
 // Copa redonda aquarelada: lóbulos sobrepostos (sombra embaixo,
 // luz em cima à esquerda) com contorno de tinta só no arco inferior
 // — lê como árvore pintada, não como cubo.
+// Copa da folha de natureza: lóbulos em camadas com contorno de
+// tinta marrom forte em cada massa, sombra funda embaixo, luz
+// quente no topo-esquerda, cachos de folha (arcos curtos) e
+// pontinhos de luz — lê como a árvore pintada da referência,
+// não como bolha verde lavada. Determinístico por seed.
 export function roundCanopy(
   ctx: Ctx, x: number, y: number, r: number,
   base: string, light: string, dark: string, seed = 0,
 ): void {
   const lobes: [number, number, number, string][] = [
-    [-0.52, 0.18, 0.62, dark], [0.52, 0.18, 0.62, dark],
-    [0, 0.3, 0.72, dark], [-0.4, -0.28, 0.66, base],
-    [0.42, -0.26, 0.64, base], [0, -0.52, 0.7, base],
-    [-0.18, -0.62, 0.46, light],
+    [-0.62, 0.3, 0.58, dark], [0.62, 0.3, 0.58, dark],
+    [0, 0.44, 0.68, dark], [-0.52, -0.12, 0.64, base],
+    [0.54, -0.1, 0.62, base], [0, -0.34, 0.74, base],
+    [-0.34, -0.52, 0.52, light], [0.3, -0.48, 0.46, base],
+    [-0.08, -0.66, 0.44, light],
   ];
+  ctx.lineJoin = "round";
   for (const [ox, oy, k, col] of lobes) {
-    const jx = (paperHash(seed + ox * 10, oy * 10, 29) - 0.5) * r * 0.12;
+    const jx = (paperHash(seed + ox * 10, oy * 10, 29) - 0.5) * r * 0.14;
+    const jy = (paperHash(oy * 10, seed + ox * 10, 31) - 0.5) * r * 0.1;
     ctx.fillStyle = col;
     ctx.beginPath();
-    ctx.arc(x + ox * r + jx, y + oy * r, r * k, 0, Math.PI * 2);
+    ctx.arc(x + ox * r + jx, y + oy * r + jy, r * k, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = "rgba(46,32,14,0.62)";
+    ctx.lineWidth = Math.max(1.3, r * 0.075);
+    ctx.stroke();
   }
-  // pinceladas de luz e sombra dentro da copa
-  for (let i = 0; i < 7; i++) {
-    const a = paperHash(seed, i * 7.3, 31) * Math.PI * 2;
-    const d = paperHash(i * 3.9, seed, 37) * r * 0.72;
-    ctx.fillStyle = i % 2
-      ? "rgba(255,246,200,0.20)" : "rgba(30,52,28,0.20)";
+  // cachos de folha: arcos curtos de tinta-verde + luz pontilhada
+  ctx.lineCap = "round";
+  for (let i = 0; i < 16; i++) {
+    const a = paperHash(seed, i * 7.3, 37) * Math.PI * 2;
+    const d = paperHash(i * 3.9, seed, 41) * r * 0.86;
+    const px = x + Math.cos(a) * d, py = y - r * 0.14 + Math.sin(a) * d * 0.78;
+    const lit = py < y - r * 0.2 && px < x + r * 0.3;
+    ctx.strokeStyle = lit ? "rgba(255,244,190,0.5)" : "rgba(24,48,22,0.42)";
+    ctx.lineWidth = Math.max(1.1, r * 0.06);
     ctx.beginPath();
-    ctx.ellipse(x + Math.cos(a) * d, y - r * 0.18 + Math.sin(a) * d * 0.7,
-      r * 0.2, r * 0.11, a, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(px, py, r * (0.13 + paperHash(i, seed, 43) * 0.1),
+      a + 2.4, a + 4.4);
+    ctx.stroke();
   }
-  ctx.strokeStyle = "rgba(58,44,26,0.4)";
-  ctx.lineWidth = Math.max(1, r * 0.055);
+  // sombra funda na base da copa + fio de luz no topo
+  ctx.strokeStyle = "rgba(30,48,24,0.55)";
+  ctx.lineWidth = Math.max(1.6, r * 0.11);
   ctx.beginPath();
-  ctx.arc(x, y + r * 0.08, r * 0.98, Math.PI * 0.12, Math.PI * 0.88);
+  ctx.arc(x, y + r * 0.16, r * 1.02, Math.PI * 0.14, Math.PI * 0.86);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,246,200,0.65)";
+  ctx.lineWidth = Math.max(1.2, r * 0.07);
+  ctx.beginPath();
+  ctx.arc(x - r * 0.12, y - r * 0.34, r * 0.72, Math.PI * 1.08, Math.PI * 1.62);
   ctx.stroke();
 }
 
 // Água de telhado trapezoidal (frente) com fileiras de telha/palha/
 // pedra riscadas em tinta e cumeeira — substitui o telhado em
 // degraus de bloco em casas e no casco genérico das construções.
+// Água de telhado da folha de construções: telhas INDIVIDUAIS
+// (fileiras desencontradas, cada telha com tom próprio, arco de
+// canal e junta de tinta), cumeeira de telhas redondas, beiral
+// com sombra e contorno forte — casa da referência, não trapézio
+// pintado. Palha = fios densos; pedra = lajes; ardósia = escamas.
 export function roofSlope(
   ctx: Ctx, cx: number, ridgeY: number, eaveY: number,
   ridgeHalf: number, eaveHalf: number, color: string, style: RoofStyle,
@@ -429,65 +654,93 @@ export function roofSlope(
     pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
     ctx.closePath();
   };
-  ctx.fillStyle = color;
+  ctx.fillStyle = mixHex(color, "#3d2412", 0.18);
   path();
   ctx.fill();
-  // luz à esquerda, sombra à direita (aquarela, sem degradê caro)
   ctx.save();
   path();
   ctx.clip();
-  ctx.fillStyle = "rgba(255,240,205,0.20)";
-  ctx.fillRect(cx - eaveHalf, ridgeY, eaveHalf * 0.72, eaveY - ridgeY);
-  ctx.fillStyle = "rgba(70,40,22,0.20)";
-  ctx.fillRect(cx + eaveHalf * 0.34, ridgeY, eaveHalf * 0.66, eaveY - ridgeY);
-  const rows = Math.max(2, Math.round((eaveY - ridgeY) / 6.5));
-  ctx.strokeStyle = style === "palha"
-    ? "rgba(122,92,44,0.45)" : "rgba(74,44,26,0.42)";
-  ctx.lineWidth = 1.15;
-  for (let i = 1; i <= rows; i++) {
-    const t = i / (rows + 0.4);
-    const y = ridgeY + (eaveY - ridgeY) * t;
-    const half = ridgeHalf + (eaveHalf - ridgeHalf) * t;
-    ctx.beginPath();
+  const rows = Math.max(3, Math.round((eaveY - ridgeY) / 5.6));
+  const rowH = (eaveY - ridgeY) / rows;
+  for (let i = 0; i < rows; i++) {
+    const t0 = i / rows, t1 = (i + 1) / rows;
+    const y0 = ridgeY + (eaveY - ridgeY) * t0;
+    const y1 = ridgeY + (eaveY - ridgeY) * t1;
+    const half0 = ridgeHalf + (eaveHalf - ridgeHalf) * t0;
+    const half1 = ridgeHalf + (eaveHalf - ridgeHalf) * t1;
     if (style === "palha") {
-      // palha: fios verticais curtos em vez de fileira de telha
-      for (let fx = -half + 3; fx < half - 2; fx += 5.2) {
-        ctx.moveTo(cx + fx, y - 4.6);
-        ctx.lineTo(cx + fx + 1.2, y + 1.4);
+      ctx.fillStyle = mixHex(color, i % 2 ? "#7a5a26" : "#f2d894", 0.22);
+      ctx.beginPath();
+      ctx.moveTo(cx - half0, y0); ctx.lineTo(cx + half0, y0);
+      ctx.lineTo(cx + half1, y1); ctx.lineTo(cx - half1, y1);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(96,68,26,0.65)";
+      ctx.lineWidth = 1.15;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      for (let fx = -half1 + 2; fx < half1 - 1; fx += 3.4) {
+        const j = paperHash(fx * 3, i * 7, 61) * 1.6;
+        ctx.moveTo(cx + fx, y0 + 0.6);
+        ctx.lineTo(cx + fx + 0.9, y1 + 1.6 + j);
       }
-    } else if (style === "pedra") {
-      ctx.moveTo(cx - half, y);
-      ctx.lineTo(cx + half, y);
-      for (let fx = -half + 8; fx < half - 4; fx += 13) {
-        ctx.moveTo(cx + fx + (i % 2) * 6, y - 5.4);
-        ctx.lineTo(cx + fx + (i % 2) * 6, y);
-      }
-    } else {
-      // telha/ardósia/cobre: fileira com arcos de telha canal
-      const tileW = style === "ardosia" ? 9 : 7.4;
-      for (let fx = -half; fx < half - 2; fx += tileW) {
-        ctx.arc(cx + fx + tileW / 2, y, tileW / 2, Math.PI, 0);
-      }
+      ctx.stroke();
+      continue;
     }
-    ctx.stroke();
+    const tileW = style === "pedra" ? 12.5 : style === "ardosia" ? 8.6 : 7.2;
+    const off = (i % 2) * tileW * 0.5;
+    for (let fx = -half1 - tileW; fx < half1; fx += tileW) {
+      const tx = cx + fx + off;
+      const v = paperHash(Math.round(fx * 2), i * 13, 67);
+      // cada telha com tom próprio (luz à esquerda, sombra à direita)
+      const sideK = Math.max(0, Math.min(1, (fx + half1) / (2 * half1 || 1)));
+      ctx.fillStyle = mixHex(color,
+        v > 0.72 ? "#ffd9a0" : sideK > 0.68 ? "#4a2a16" : "#fff0d0",
+        v > 0.72 ? 0.3 : sideK > 0.68 ? 0.3 : 0.1 + v * 0.14);
+      ctx.beginPath();
+      ctx.moveTo(tx, y0);
+      ctx.lineTo(tx + tileW, y0);
+      ctx.lineTo(tx + tileW, y1 - 1.2);
+      ctx.arc(tx + tileW / 2, y1 - 1.2, tileW / 2, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(52,30,12,0.72)";
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+      // fio de luz no canal da telha
+      ctx.strokeStyle = "rgba(255,240,205,0.4)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(tx + tileW * 0.3, y0 + 1);
+      ctx.lineTo(tx + tileW * 0.3, y1 - 2);
+      ctx.stroke();
+    }
+    void rowH;
   }
+  // sombra do beiral
+  ctx.fillStyle = "rgba(52,30,12,0.34)";
+  ctx.fillRect(cx - eaveHalf, eaveY - 3.4, eaveHalf * 2, 3.4);
   ctx.restore();
   ctx.strokeStyle = PARCHMENT.inkLine;
-  ctx.lineWidth = 1.7;
+  ctx.lineWidth = 2.1;
   ctx.lineJoin = "round";
   path();
   ctx.stroke();
-  // cumeeira
-  ctx.strokeStyle = mixHex(color, "#4a2c18", 0.35);
-  ctx.lineWidth = 3;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(cx - ridgeHalf - 1.5, ridgeY);
-  ctx.lineTo(cx + ridgeHalf + 1.5, ridgeY);
-  ctx.stroke();
+  // cumeeira: telhas redondas enfileiradas
+  for (let fx = -ridgeHalf; fx <= ridgeHalf; fx += 6.4) {
+    ctx.fillStyle = mixHex(color, "#5d3418", 0.28);
+    ctx.beginPath();
+    ctx.arc(cx + fx, ridgeY - 0.6, 3.6, Math.PI, 0);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(52,30,12,0.75)";
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  }
 }
 
 // Parede creme/pedra com enxaimel e contorno de tinta.
+// Parede da folha: reboco creme com grão, enxaimel escuro completo
+// (postes, travessa, diagonais nos cantos) e contorno de tinta
+// forte. Pedra (timber=false): fiadas com juntas desencontradas.
 export function creamWall(
   ctx: Ctx, x: number, y: number, w: number, h: number,
   fill: string = PARCHMENT.wallCream, timber = true,
@@ -496,21 +749,59 @@ export function creamWall(
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 3);
   ctx.fill();
-  ctx.fillStyle = "rgba(255,248,225,0.35)";
-  ctx.fillRect(x + 1.5, y + 1.5, w * 0.4, h - 3);
-  ctx.fillStyle = "rgba(120,92,58,0.18)";
-  ctx.fillRect(x + w * 0.78, y + 1.5, w * 0.22 - 1.5, h - 3);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 3);
+  ctx.clip();
+  ctx.fillStyle = "rgba(255,250,230,0.42)";
+  ctx.fillRect(x, y, w * 0.42, h);
+  ctx.fillStyle = "rgba(110,78,42,0.22)";
+  ctx.fillRect(x + w * 0.76, y, w * 0.24, h);
+  // grão do reboco/pedra
+  for (let i = 0; i < Math.max(4, w / 7); i++) {
+    const gx = x + paperHash(i * 7, y, 71) * w;
+    const gy = y + paperHash(x, i * 11, 73) * h;
+    ctx.fillStyle = i % 2 ? "rgba(122,92,56,0.16)" : "rgba(255,250,230,0.2)";
+    ctx.fillRect(gx, gy, 2.2, 1.6);
+  }
+  if (!timber) {
+    ctx.strokeStyle = "rgba(84,68,48,0.62)";
+    ctx.lineWidth = 1.3;
+    const rows = Math.max(2, Math.round(h / 8));
+    for (let i = 1; i < rows; i++) {
+      const yy = y + (h / rows) * i;
+      ctx.beginPath(); ctx.moveTo(x, yy); ctx.lineTo(x + w, yy); ctx.stroke();
+      for (let fx = (i % 2) * 9; fx < w; fx += 18) {
+        ctx.beginPath();
+        ctx.moveTo(x + fx, yy - h / rows); ctx.lineTo(x + fx, yy);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
   if (timber) {
-    ctx.strokeStyle = "rgba(110,74,44,0.65)";
-    ctx.lineWidth = 2.3;
+    ctx.strokeStyle = PARCHMENT.timberDark;
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(x + 2.6, y + 1); ctx.lineTo(x + 2.6, y + h - 1);
-    ctx.moveTo(x + w - 2.6, y + 1); ctx.lineTo(x + w - 2.6, y + h - 1);
-    ctx.moveTo(x + 1, y + h * 0.42); ctx.lineTo(x + w - 1, y + h * 0.42);
+    ctx.moveTo(x + 2, y + 1.6); ctx.lineTo(x + w - 2, y + 1.6);
+    ctx.moveTo(x + 2, y + h - 1.6); ctx.lineTo(x + w - 2, y + h - 1.6);
+    ctx.moveTo(x + 2.4, y); ctx.lineTo(x + 2.4, y + h);
+    ctx.moveTo(x + w - 2.4, y); ctx.lineTo(x + w - 2.4, y + h);
+    const posts = Math.max(1, Math.round(w / 30));
+    for (let i = 1; i < posts; i++) {
+      const px = x + (w / posts) * i;
+      ctx.moveTo(px, y + 2); ctx.lineTo(px, y + h - 2);
+    }
+    ctx.moveTo(x + 2, y + h * 0.44); ctx.lineTo(x + w - 2, y + h * 0.44);
+    // diagonais de enxaimel nos cantos inferiores
+    const d = Math.min(14, h * 0.42);
+    ctx.moveTo(x + 3, y + h - 3); ctx.lineTo(x + 3 + d, y + h - 3 - d);
+    ctx.moveTo(x + w - 3, y + h - 3); ctx.lineTo(x + w - 3 - d, y + h - 3 - d);
     ctx.stroke();
   }
   ctx.strokeStyle = PARCHMENT.inkLine;
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 3);
   ctx.stroke();
@@ -518,15 +809,19 @@ export function creamWall(
 
 // Rocha facetada de mapa antigo: polígono irregular, face clara à
 // esquerda, sombra hachurada à direita, contorno de tinta.
+// Rocha da folha de natureza/minérios: massa facetada com faces
+// luz/sombra bem separadas, fraturas de tinta, hachura, musgo no
+// topo e cascalho no pé — nunca um polígono cinza lavado.
 export function inkRock(
   ctx: Ctx, x: number, y: number, w: number, h: number,
   base: string = PARCHMENT.stone, seed = 0,
 ): void {
-  const j = (i: number) => (paperHash(seed, i * 11.7, 41) - 0.5) * 0.14;
+  const j = (i: number) => (paperHash(seed, i * 11.7, 41) - 0.5) * 0.16;
   const pts: [number, number][] = [
-    [x - w / 2, y], [x - w * (0.36 + j(1)), y - h * 0.72],
-    [x - w * 0.08, y - h], [x + w * (0.3 + j(2)), y - h * 0.78],
-    [x + w / 2, y - h * 0.3], [x + w * 0.42, y],
+    [x - w / 2, y], [x - w * (0.4 + j(1)), y - h * 0.62],
+    [x - w * 0.16, y - h * 0.92], [x + w * 0.06, y - h],
+    [x + w * (0.34 + j(2)), y - h * 0.8], [x + w / 2, y - h * 0.34],
+    [x + w * 0.42, y],
   ];
   const path = () => {
     ctx.beginPath();
@@ -539,18 +834,54 @@ export function inkRock(
   ctx.save();
   path();
   ctx.clip();
-  ctx.fillStyle = "rgba(255,248,225,0.28)";
-  ctx.fillRect(x - w / 2, y - h, w * 0.42, h);
-  ctx.fillStyle = "rgba(74,60,44,0.24)";
-  ctx.fillRect(x + w * 0.16, y - h, w * 0.34, h);
-  inkHatch(ctx, x + w * 0.05, y - h, w * 0.45, h, 0.9, 5.2,
-    "rgba(74,60,44,0.30)", 1);
+  // faces: luz esquerda, meio, sombra direita (degraus de aquarela)
+  ctx.fillStyle = "rgba(255,248,225,0.4)";
+  ctx.beginPath();
+  ctx.moveTo(x - w / 2, y); ctx.lineTo(x - w * 0.16, y - h);
+  ctx.lineTo(x - w * 0.02, y); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgba(66,50,32,0.34)";
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.08, y - h); ctx.lineTo(x + w / 2, y - h * 0.3);
+  ctx.lineTo(x + w * 0.42, y); ctx.lineTo(x + w * 0.1, y);
+  ctx.closePath(); ctx.fill();
+  inkHatch(ctx, x + w * 0.08, y - h, w * 0.42, h, 0.95, 4.6,
+    "rgba(56,42,26,0.42)", 1.05);
+  // fraturas
+  ctx.strokeStyle = "rgba(56,42,26,0.6)";
+  ctx.lineWidth = 1.2;
+  ctx.lineCap = "round";
+  for (let i = 0; i < 3; i++) {
+    const fx = x + (paperHash(seed, i * 17, 79) - 0.5) * w * 0.6;
+    const fy = y - h * (0.35 + paperHash(i, seed, 83) * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx + w * 0.1, fy + h * 0.16);
+    ctx.lineTo(fx + w * 0.04, fy + h * 0.3);
+    ctx.stroke();
+  }
+  // musgo no topo
+  ctx.fillStyle = "rgba(85,133,60,0.75)";
+  for (let i = 0; i < 4; i++) {
+    const mx = x - w * 0.24 + i * w * 0.15;
+    ctx.beginPath();
+    ctx.ellipse(mx, y - h * (0.9 - Math.abs(i - 1.5) * 0.07),
+      w * 0.09, h * 0.07, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
   ctx.strokeStyle = PARCHMENT.inkLine;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.9;
   ctx.lineJoin = "round";
   path();
   ctx.stroke();
+  // cascalho no pé
+  ctx.fillStyle = mixHex(base, "#4a3826", 0.25);
+  for (let i = 0; i < 3; i++) {
+    const gx = x + (paperHash(seed + i, 3, 89) - 0.5) * w * 1.05;
+    ctx.beginPath();
+    ctx.ellipse(gx, y + 1.6, 2.6 + i * 0.7, 1.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 // ------------------------------------------- criaturas (frente B)
@@ -585,8 +916,8 @@ export function poseBucketPhase(
 }
 
 // Contorno de tinta padrão das criaturas.
-export function inkOutline(ctx: Ctx, width = 1.5, alpha = 0.58): void {
-  ctx.strokeStyle = `rgba(74,52,33,${alpha.toFixed(3)})`;
+export function inkOutline(ctx: Ctx, width = 1.7, alpha = 0.82): void {
+  ctx.strokeStyle = `rgba(48,30,12,${alpha.toFixed(3)})`;
   ctx.lineWidth = width;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
@@ -691,8 +1022,8 @@ export function capsule(
 ): void {
   ctx.lineCap = "round";
   if (ink) {
-    ctx.strokeStyle = "rgba(74,52,33,0.45)";
-    ctx.lineWidth = width + 1.7;
+    ctx.strokeStyle = "rgba(48,30,12,0.72)";
+    ctx.lineWidth = width + 2;
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);

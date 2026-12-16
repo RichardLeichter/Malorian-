@@ -1636,15 +1636,15 @@ button.glass, .btn-danger, .btn-leather, .journey-tool {
     radial-gradient(circle, #d7d9dc 0 1.6px, #55575c 2.6px, transparent 3.4px),
     radial-gradient(circle, #d7d9dc 0 1.6px, #55575c 2.6px, transparent 3.4px),
     radial-gradient(circle, #d7d9dc 0 1.6px, #55575c 2.6px, transparent 3.4px),
-    linear-gradient(135deg, var(--iron-2) 0 13px, var(--iron-3) 14px 17px, transparent 18px),
-    linear-gradient(225deg, var(--iron-2) 0 13px, var(--iron-3) 14px 17px, transparent 18px),
-    linear-gradient(45deg, var(--iron-2) 0 13px, var(--iron-3) 14px 17px, transparent 18px),
-    linear-gradient(315deg, var(--iron-2) 0 13px, var(--iron-3) 14px 17px, transparent 18px),
+    linear-gradient(135deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
+    linear-gradient(225deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
+    linear-gradient(45deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
+    linear-gradient(315deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
     repeating-linear-gradient(91deg, rgba(28, 40, 12, 0.16) 0 2px, transparent 2px 46px),
     repeating-linear-gradient(0deg, rgba(255, 248, 220, 0.05) 0 2px, transparent 2px 8px),
     linear-gradient(180deg, var(--moss-matte-1) 0%, var(--moss-matte-2) 52%, var(--moss-matte-3) 100%);
   background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px,
-    26px 26px, 26px 26px, 26px 26px, 26px 26px, auto, auto, auto;
+    17px 17px, 17px 17px, 17px 17px, 17px 17px, auto, auto, auto;
   background-position: 3px 3px, calc(100% - 3px) 3px, 3px calc(100% - 3px), calc(100% - 3px) calc(100% - 3px),
     0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0, 0 0;
   background-repeat: no-repeat;
@@ -1867,14 +1867,14 @@ button.btn-ghost.rounded-full[aria-expanded="true"] {
     radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
     radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
     radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
-    linear-gradient(135deg, var(--iron-2) 0 11px, var(--iron-3) 12px 15px, transparent 16px),
-    linear-gradient(225deg, var(--iron-2) 0 11px, var(--iron-3) 12px 15px, transparent 16px),
-    linear-gradient(45deg, var(--iron-2) 0 11px, var(--iron-3) 12px 15px, transparent 16px),
-    linear-gradient(315deg, var(--iron-2) 0 11px, var(--iron-3) 12px 15px, transparent 16px),
+    linear-gradient(135deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
+    linear-gradient(225deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
+    linear-gradient(45deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
+    linear-gradient(315deg, var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px),
     repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.2) 0 2px, transparent 2px 12px),
     linear-gradient(180deg, #9c3226 0%, #7c241c 55%, #5c1811 100%);
   background-size: 11px 11px, 11px 11px, 11px 11px, 11px 11px,
-    22px 22px, 22px 22px, 22px 22px, 22px 22px, auto, auto;
+    17px 17px, 17px 17px, 17px 17px, 17px 17px, auto, auto;
   background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px),
     0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0;
   background-repeat: no-repeat;
@@ -1930,4 +1930,886 @@ button.btn-ghost.rounded-full[aria-expanded="true"] {
   .btn-play, .btn-block, .btn-block-ghost, .btn-royal, .btn-ghost,
   button.glass, .btn-danger, .btn-leather, .btn-speed-plate,
   .dock-nav button, .tab-nav button { transition: none; }
+}
+
+/* ==================================================================
+   CORREÇÃO VISUAL PROFUNDA (prints do Richard, 2026-12-16)
+   Causa raiz dos ovais pretos: botões largos com rounded-full caíam
+   na regra do botão redondo de ferro (border-radius: 50%) e viravam
+   elipse. Placa larga é RETANGULAR de cantos moderados, sempre:
+   Construir, chips de filtro, abas e chips do mapa ganham classes
+   próprias abaixo; o aro de ferro fica só nos botões redondos de
+   ícone (quadrados). Cantoneiras encolheram na seção Modelo B para
+   nunca se encontrarem e virarem ponta de seta no Entregar.
+   ================================================================== */
+
+/* Construir: placa de tábua escura com pregos, ícone+texto alinhados */
+.btn-build-plate {
+  border-radius: 10px;
+  border: 2px solid #20150a;
+  color: #f8ecd2;
+  text-shadow: 0 2px 0 rgba(24, 16, 8, 0.65);
+  background-color: #4f3519;
+  background-image:
+    radial-gradient(circle, #c9a24d 0 1.5px, #4a3319 2.5px, transparent 3.3px),
+    radial-gradient(circle, #c9a24d 0 1.5px, #4a3319 2.5px, transparent 3.3px),
+    radial-gradient(circle, #c9a24d 0 1.5px, #4a3319 2.5px, transparent 3.3px),
+    radial-gradient(circle, #c9a24d 0 1.5px, #4a3319 2.5px, transparent 3.3px),
+    linear-gradient(135deg, var(--iron-2) 0 6px, var(--iron-3) 7px 9px, transparent 10px),
+    linear-gradient(225deg, var(--iron-2) 0 6px, var(--iron-3) 7px 9px, transparent 10px),
+    linear-gradient(45deg, var(--iron-2) 0 6px, var(--iron-3) 7px 9px, transparent 10px),
+    linear-gradient(315deg, var(--iron-2) 0 6px, var(--iron-3) 7px 9px, transparent 10px),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 12px),
+    linear-gradient(180deg, #6e4c2a 0%, #4f3519 52%, #382612 100%);
+  background-size: 11px 11px, 11px 11px, 11px 11px, 11px 11px,
+    15px 15px, 15px 15px, 15px 15px, 15px 15px, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px),
+    0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 243, 214, 0.34),
+    inset 0 -4px 0 rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(255, 230, 170, 0.14),
+    var(--shadow-btn);
+  transition: filter 0.12s ease, transform 0.08s ease;
+}
+.btn-build-plate[aria-expanded="true"] {
+  background-color: var(--moss-matte-2);
+  background-image:
+    radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
+    radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
+    radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
+    radial-gradient(circle, #d7d9dc 0 1.5px, #55575c 2.5px, transparent 3.3px),
+    repeating-linear-gradient(0deg, rgba(28, 40, 12, 0.18) 0 2px, transparent 2px 12px),
+    linear-gradient(180deg, var(--moss-matte-1), var(--moss-matte-2) 55%, var(--moss-matte-3));
+  background-size: 11px 11px, 11px 11px, 11px 11px, 11px 11px, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+.btn-build-plate:active { transform: translateY(2px); }
+.btn-build-plate:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 2px; }
+@media (hover: hover) { .btn-build-plate:hover { filter: brightness(1.1); } }
+
+/* Chips de filtro (Cartas, categorias de obra): plaquinha retangular
+   baixa de tábua; ativo em verde-musgo. Nunca oval, nunca preto. */
+.chip-filter {
+  border-radius: 9px;
+  border: 2px solid #20150a;
+  min-height: 44px;
+  color: #f0dfba;
+  text-shadow: 0 1px 0 rgba(24, 16, 8, 0.7);
+  background-color: #4f3519;
+  background-image:
+    radial-gradient(circle, #c9a24d 0 1.3px, #4a3319 2.2px, transparent 3px),
+    radial-gradient(circle, #c9a24d 0 1.3px, #4a3319 2.2px, transparent 3px),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 11px),
+    linear-gradient(180deg, #654626 0%, #4a3319 55%, #382612 100%);
+  background-size: 10px 10px, 10px 10px, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 243, 214, 0.3),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.42),
+    0 3px 0 rgba(24, 16, 8, 0.85), 0 6px 14px rgba(0, 0, 0, 0.35);
+  transition: filter 0.12s ease, transform 0.08s ease;
+}
+.chip-filter[aria-pressed="true"] {
+  color: #fdf6da;
+  background-color: var(--moss-matte-2);
+  background-image:
+    radial-gradient(circle, #d7d9dc 0 1.3px, #55575c 2.2px, transparent 3px),
+    radial-gradient(circle, #d7d9dc 0 1.3px, #55575c 2.2px, transparent 3px),
+    repeating-linear-gradient(0deg, rgba(28, 40, 12, 0.18) 0 2px, transparent 2px 11px),
+    linear-gradient(180deg, var(--moss-matte-1), var(--moss-matte-2) 55%, var(--moss-matte-3));
+  box-shadow:
+    inset 0 2px 0 rgba(255, 248, 220, 0.45),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1.5px rgba(240, 205, 130, 0.75),
+    0 3px 0 rgba(24, 16, 8, 0.85), 0 6px 14px rgba(0, 0, 0, 0.35);
+}
+.chip-filter:active { transform: translateY(2px); }
+.chip-filter:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 2px; }
+@media (hover: hover) { .chip-filter:hover { filter: brightness(1.1); } }
+
+/* Abas de governo: retangulares mesmo herdando btn-ghost */
+.tab-nav button.btn-ghost { border-radius: 9px; }
+
+/* Chips flutuantes do mapa e Próximo passo: placa de cantos moderados,
+   texto inteiro com quebra bonita, X em alvo de 44px sem comer o texto */
+.map-chip, .next-step-card {
+  border-radius: 12px;
+  border: 1.5px solid rgba(232, 196, 118, 0.55);
+  background:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.14) 0 2px, transparent 2px 12px),
+    linear-gradient(165deg, rgba(92, 66, 38, 0.94), rgba(52, 37, 21, 0.95));
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+  backdrop-filter: blur(8px) saturate(1.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 190, 0.3),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.35),
+    0 4px 0 rgba(43, 30, 18, 0.5), 0 10px 22px rgba(0, 0, 0, 0.4);
+  color: #f6ead0;
+}
+.next-step-card { border-color: rgba(232, 196, 118, 0.7); }
+.map-chip-close { border-radius: 10px; color: #f6ead0; }
+.map-chip-close:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 1px; }
+
+/* HUD em duas linhas elegantes: estação inteira, previsão em células */
+.hud-season { font-size: 12.5px; letter-spacing: 0.01em; white-space: nowrap; }
+.hud-season-sub {
+  display: block;
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--dim);
+  letter-spacing: 0.01em;
+}
+@media (min-width: 640px) {
+  .hud-season { font-size: 14.5px; }
+  .hud-season-sub { display: inline; font-size: 11.5px; }
+  .hud-season-sub::before { content: " · "; }
+}
+@media (min-width: 1280px) { .hud-season { font-size: 15.5px; white-space: nowrap; } }
+.hud-stock-btn { border-radius: 10px; }
+
+.forecast-strip {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-height: 46px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(232, 196, 118, 0.4);
+  background:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0 2px, transparent 2px 11px),
+    linear-gradient(180deg, rgba(64, 46, 26, 0.92), rgba(44, 31, 17, 0.94));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 190, 0.22),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.4),
+    0 3px 0 rgba(24, 16, 8, 0.7);
+  color: #f6ead0;
+  overflow: hidden;
+  transition: filter 0.12s ease;
+}
+.forecast-strip:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 2px; }
+@media (hover: hover) { .forecast-strip:hover { filter: brightness(1.12); } }
+.forecast-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 2px;
+  min-width: 0;
+}
+.forecast-cell + .forecast-cell { border-left: 1px solid rgba(232, 196, 118, 0.22); }
+.forecast-when {
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--parchment-dim);
+  white-space: nowrap;
+}
+.forecast-what {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 900;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.forecast-cell--river .forecast-what { color: #a8dcec; }
+.forecast-cell--alert { background: linear-gradient(180deg, rgba(184, 92, 50, 0.5), rgba(124, 52, 28, 0.55)); }
+.forecast-cell--alert .forecast-when { color: #ffd8c0; }
+.forecast-cell--alert .forecast-what { color: #ffe2cc; }
+@media (min-width: 768px) {
+  .forecast-strip { min-height: 50px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .forecast-when { font-size: 10.5px; }
+  .forecast-what { font-size: 13px; gap: 5px; white-space: nowrap; }
+}
+
+/* Minimapa: moldura de madeira com pregos, canvas com contraste e
+   rótulo legível — o conteúdo (terreno sob véu) vem do drawMinimap */
+.minimap-btn {
+  border-radius: 12px;
+  border: 3px solid #2e2010;
+  padding: 3px;
+  background:
+    radial-gradient(circle, #c9a24d 0 1.4px, #4a3319 2.4px, transparent 3.2px),
+    radial-gradient(circle, #c9a24d 0 1.4px, #4a3319 2.4px, transparent 3.2px),
+    radial-gradient(circle, #c9a24d 0 1.4px, #4a3319 2.4px, transparent 3.2px),
+    radial-gradient(circle, #c9a24d 0 1.4px, #4a3319 2.4px, transparent 3.2px),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 12px),
+    linear-gradient(180deg, #6e4c2a, #4f3519 55%, #382612);
+  background-size: 11px 11px, 11px 11px, 11px 11px, 11px 11px, auto, auto;
+  background-position: 1px 1px, calc(100% - 1px) 1px, 1px calc(100% - 1px), calc(100% - 1px) calc(100% - 1px), 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 243, 214, 0.3),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+    0 4px 0 rgba(24, 16, 8, 0.85), 0 12px 24px rgba(0, 0, 0, 0.45);
+}
+.minimap-btn:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 2px; }
+.minimap-canvas {
+  border-radius: 8px;
+  border: 1.5px solid rgba(74, 50, 32, 0.85);
+  filter: saturate(1.22) contrast(1.07);
+}
+.minimap-label {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(74, 50, 32, 0.8);
+  background: linear-gradient(165deg, rgba(247, 236, 208, 0.95), rgba(230, 207, 156, 0.95));
+  color: #4a3220;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  box-shadow: 0 2px 6px rgba(46, 33, 16, 0.4);
+  pointer-events: none;
+}
+
+/* Tela inicial: ícone integrado (sem caixa escura), Continuar com
+   título e nome em linhas próprias, Importar sem fivela estranha */
+.btn-block-icon {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: #f0cd82;
+  filter: drop-shadow(0 2px 0 rgba(24, 16, 8, 0.75));
+}
+.home-continue-title {
+  display: block;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  line-height: 1.15;
+}
+.home-continue-name {
+  display: block;
+  margin-top: 1px;
+  font-family: var(--font-display);
+  font-size: 1.12em;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+  overflow-wrap: break-word;
+  color: #fff6dd;
+}
+.home-import::after, .dock-nav button.btn-leather::after { content: none; }
+.home-import, .dock-nav button.btn-leather {
+  background-image:
+    radial-gradient(rgba(0, 0, 0, 0.16) 1px, transparent 1.6px),
+    radial-gradient(rgba(255, 226, 190, 0.07) 1px, transparent 1.6px),
+    linear-gradient(165deg, var(--leather-1) 0%, var(--leather-2) 55%, var(--leather-3) 100%);
+  background-size: 7px 7px, 9px 9px, auto;
+  background-position: 0 0, 3px 4px, 0 0;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 226, 190, 0.28),
+    inset 0 0 0 5px rgba(70, 44, 14, 0.35),
+    inset 0 2px 0 rgba(255, 243, 214, 0.32),
+    inset 0 -4px 0 rgba(0, 0, 0, 0.42),
+    var(--shadow-btn);
+}
+.dock-nav button.btn-leather {
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 226, 190, 0.22),
+    inset 0 2px 0 rgba(255, 243, 214, 0.28),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* Cartas: pergaminho claro com tinta marrom; pedido é o destaque
+   (selo dourado + borda), sem fundo roxo/escuro fora da identidade */
+.letter-card {
+  --text: #46301c;
+  border-radius: 14px;
+  border: 1.5px solid #8a6a42;
+  color: #46301c;
+  background:
+    radial-gradient(ellipse 90% 70% at 15% 0%, rgba(255, 252, 240, 0.8), transparent 65%),
+    radial-gradient(ellipse 80% 65% at 95% 110%, rgba(201, 154, 63, 0.2), transparent 70%),
+    linear-gradient(165deg, #f7ecd0 0%, #f0dfb4 55%, #e8d2a2 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 252, 240, 0.65),
+    inset 0 0 24px rgba(146, 104, 52, 0.22),
+    0 8px 18px rgba(20, 12, 4, 0.35);
+}
+.letter-card--request {
+  border: 2px solid #a6762f;
+  box-shadow:
+    inset 0 0 0 1.5px rgba(201, 151, 63, 0.55),
+    inset 0 0 24px rgba(146, 104, 52, 0.25),
+    0 10px 22px rgba(20, 12, 4, 0.4);
+}
+.letter-card--read { opacity: 0.78; filter: saturate(0.82); }
+.letter-card--unread { border-color: #a6762f; }
+.letter-quote { color: #54381e; font-weight: 600; }
+.letter-meta { color: #7d5f3a; }
+.letter-icon {
+  border-radius: 10px;
+  border: 1.5px solid rgba(138, 106, 66, 0.65);
+  background: linear-gradient(165deg, rgba(255, 252, 240, 0.85), rgba(230, 207, 156, 0.85));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 5px rgba(74, 50, 32, 0.25);
+}
+.letter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(122, 84, 44, 0.55);
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.35;
+  background: rgba(255, 251, 238, 0.75);
+  color: #54381e;
+}
+.letter-chip--due { font-size: 11px; color: #7a4a1e; }
+.letter-chip--ok { background: rgba(125, 154, 66, 0.28); border-color: rgba(95, 124, 46, 0.65); color: #3c5518; }
+.letter-chip--lack { background: rgba(198, 95, 51, 0.2); border-color: rgba(176, 80, 42, 0.6); color: #7c3418; }
+.letter-chip--pay { background: rgba(217, 164, 65, 0.32); border-color: rgba(166, 118, 47, 0.7); color: #6e4a1e; }
+
+/* ==================================================================
+   UI RICA — folha Modelo B detalhada (313366_12_iikm) + tela inicial
+   fiel às prévias aprovadas. Nada chapado: veio de madeira em várias
+   camadas (fibras, nós, emendas de tábua, riscos), couro granulado
+   com costura e fivela dourada GRANDE onde cabe, ferro batido com
+   rebites e cantoneiras grandes proporcionais (botão baixo mantém
+   perna curta — nunca vira seta, correção da frente C preservada),
+   ícones dourados esculpidos e texto pixel em relevo.
+   ================================================================== */
+:root {
+  --grain-dark:
+    repeating-linear-gradient(178deg, rgba(0, 0, 0, 0.2) 0 1.5px, transparent 1.5px 7px),
+    repeating-linear-gradient(182.5deg, rgba(255, 232, 184, 0.08) 0 2px, transparent 2px 11px),
+    repeating-linear-gradient(179deg, rgba(0, 0, 0, 0.1) 0 3px, transparent 3px 23px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.09) 0 2px, transparent 2px 57px);
+  --wood-knots:
+    radial-gradient(ellipse 30px 11px at 16% 70%, rgba(30, 18, 8, 0.55) 0 3px, transparent 4px 7px, rgba(0, 0, 0, 0.3) 8px 9.5px, transparent 11px 15px, rgba(0, 0, 0, 0.16) 16px 17.5px, transparent 19px),
+    radial-gradient(ellipse 24px 9px at 84% 28%, rgba(30, 18, 8, 0.5) 0 2.5px, transparent 3.5px 6px, rgba(0, 0, 0, 0.28) 7px 8.5px, transparent 10px 13px, rgba(0, 0, 0, 0.14) 14px 15px, transparent 17px),
+    radial-gradient(ellipse 20px 8px at 58% 86%, rgba(30, 18, 8, 0.45) 0 2px, transparent 3px 5px, rgba(0, 0, 0, 0.24) 6px 7.5px, transparent 9px);
+  --plank-seams:
+    linear-gradient(180deg, transparent 0 calc(33% - 1.5px), rgba(0, 0, 0, 0.42) 33%, rgba(255, 238, 196, 0.16) calc(33% + 2px), transparent calc(33% + 3.5px),
+      transparent 0 calc(66% - 1.5px), rgba(0, 0, 0, 0.42) 66%, rgba(255, 238, 196, 0.16) calc(66% + 2px), transparent calc(66% + 3.5px));
+  --leather-grain:
+    radial-gradient(rgba(0, 0, 0, 0.22) 1px, transparent 1.7px),
+    radial-gradient(rgba(255, 226, 190, 0.1) 1px, transparent 1.7px),
+    radial-gradient(ellipse 90px 26px at 72% 18%, rgba(255, 220, 180, 0.14), transparent 70%),
+    repeating-linear-gradient(171deg, rgba(0, 0, 0, 0.12) 0 1.5px, transparent 1.5px 9px),
+    repeating-linear-gradient(96deg, rgba(255, 226, 190, 0.05) 0 2px, transparent 2px 13px);
+}
+
+/* texto pixel em relevo + ícone dourado esculpido, no sistema inteiro */
+.btn-play, .btn-block, .btn-danger, .btn-speed-plate, .home-main-btn {
+  text-shadow: 0 1px 0 rgba(255, 242, 204, 0.22), 0 2.5px 0 rgba(24, 16, 8, 0.88), 0 4px 6px rgba(0, 0, 0, 0.45);
+  letter-spacing: 0.04em;
+}
+.btn-block-icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: #f6d488;
+  filter: drop-shadow(0 1px 0 rgba(110, 74, 30, 0.95)) drop-shadow(0 3px 3px rgba(0, 0, 0, 0.65));
+}
+.btn-block-icon svg { stroke-width: 2.5; }
+/* martelos cruzados do secundário (folha, item 2) */
+.btn-crossed-tools { position: relative; width: 3rem; }
+.btn-crossed-tools svg { position: absolute; top: 50%; left: 50%; }
+.btn-crossed-tools svg:first-child { transform: translate(-78%, -50%) rotate(-26deg); }
+.btn-crossed-tools svg:last-child { transform: translate(-22%, -50%) scaleX(-1) rotate(-26deg); }
+
+/* 1 — PRINCIPAL verde-musgo: tábuas pintadas com veio/nós/emendas,
+   cantoneiras de ferro com rebites. Botão de jogo (baixo): perna
+   curta; botão grande da tela inicial: cantoneira GRANDE da folha. */
+.btn-play, .btn-block {
+  background-color: var(--moss-matte-2);
+  background-image:
+    radial-gradient(circle, #eef0f2 0 2px, #3a3b40 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #3a3b40 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #3a3b40 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #3a3b40 3.4px, transparent 4.4px),
+    linear-gradient(135deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(225deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(45deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(315deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #8cab4c 0%, var(--moss-matte-2) 48%, #3c5518 100%);
+  background-size: 14px 14px, 14px 14px, 14px 14px, 14px 14px,
+    22px 22px, 22px 22px, 22px 22px, 22px 22px, auto, auto, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px),
+    0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 248, 220, 0.42), inset 0 -5px 0 rgba(0, 0, 0, 0.45),
+    inset 0 0 0 1.5px rgba(255, 230, 170, 0.18), var(--shadow-btn);
+}
+
+/* 2 — SECUNDÁRIO tábua escura / dourada (royal) / Construir / chips:
+   veio multi-camada, nós, emendas, pregos dourados nos cantos */
+.btn-block-ghost, .btn-ghost, button.glass, .btn-build-plate, .chip-filter, .journey-tool {
+  background-color: #4f3519;
+  background-image:
+    radial-gradient(circle, #ffe9a8 0 1.7px, #4a3319 3px, transparent 3.9px),
+    radial-gradient(circle, #ffe9a8 0 1.7px, #4a3319 3px, transparent 3.9px),
+    radial-gradient(circle, #ffe9a8 0 1.7px, #4a3319 3px, transparent 3.9px),
+    radial-gradient(circle, #ffe9a8 0 1.7px, #4a3319 3px, transparent 3.9px),
+    var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #7a5630 0%, #543a1e 48%, #382612 100%);
+  background-size: 13px 13px, 13px 13px, 13px 13px, 13px 13px, auto, auto, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), 0 0, 0 0, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 243, 214, 0.34), inset 0 -4px 0 rgba(0, 0, 0, 0.45),
+    inset 0 0 0 1px rgba(255, 230, 170, 0.14), var(--shadow-btn);
+}
+.btn-royal {
+  background-color: #8a5f24;
+  background-image:
+    radial-gradient(circle, #fff6dd 0 1.7px, #6e4a1e 3px, transparent 3.9px),
+    radial-gradient(circle, #fff6dd 0 1.7px, #6e4a1e 3px, transparent 3.9px),
+    radial-gradient(circle, #fff6dd 0 1.7px, #6e4a1e 3px, transparent 3.9px),
+    radial-gradient(circle, #fff6dd 0 1.7px, #6e4a1e 3px, transparent 3.9px),
+    var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #d9ab5c 0%, #a6762f 50%, #7d571f 100%);
+  background-size: 13px 13px, 13px 13px, 13px 13px, 13px 13px, auto, auto, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), 0 0, 0 0, 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+.btn-build-plate { border-radius: 10px; }
+.chip-filter { border-radius: 9px; min-height: 44px; }
+.btn-ghost[aria-pressed="true"], .btn-block-ghost[aria-pressed="true"],
+button.glass[aria-pressed="true"], button.glass[aria-expanded="true"],
+.btn-ghost[aria-expanded="true"], .chip-filter[aria-pressed="true"],
+.btn-build-plate[aria-expanded="true"] {
+  background-color: var(--moss-matte-2);
+  background-image: var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #8cab4c, var(--moss-matte-2) 52%, #3c5518);
+  background-size: auto;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 248, 220, 0.48), inset 0 -4px 0 rgba(0, 0, 0, 0.45),
+    inset 0 0 0 2px rgba(240, 205, 130, 0.8), var(--shadow-btn), 0 0 14px rgba(255, 196, 84, 0.28);
+}
+
+/* 3 — COURO: granulado em duas escalas, vincos, costura tracejada
+   em volta. Fivela grande só na tela inicial (abaixo); doca ganha
+   versão simplificada legível (mini-fivela na borda + costura). */
+.btn-leather {
+  position: relative;
+  background-color: var(--leather-2);
+  background-image: var(--leather-grain),
+    linear-gradient(165deg, #9c683c 0%, var(--leather-2) 52%, #402410 100%);
+  background-size: 7px 7px, 11px 11px, auto, auto, auto, auto;
+  background-position: 0 0, 3px 4px, 0 0, 0 0, 0 0, 0 0;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 243, 214, 0.34), inset 0 -5px 0 rgba(0, 0, 0, 0.48),
+    inset 0 0 22px rgba(40, 20, 8, 0.45), var(--shadow-btn);
+}
+.btn-leather::before {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border: 2px dashed rgba(255, 232, 196, 0.55);
+  border-radius: 8px;
+  pointer-events: none;
+}
+.btn-leather::after { content: none; }
+.dock-nav button.btn-leather::before { inset: 3px; border-width: 1.5px; border-radius: 6px; }
+.dock-nav button.btn-leather::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 11px;
+  height: 15px;
+  transform: translateY(-50%);
+  border: 3px solid transparent;
+  border-radius: 4px;
+  background:
+    linear-gradient(160deg, #ffe9a8, #c9973f 45%, #7d571f) border-box;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+/* 4 — PAUSA redonda de ferro batido: facetas marteladas, 8 rebites
+   no aro, anel dourado interno e centro de madeira com veio */
+.btn-iron-round, button.btn-ghost.rounded-full, button.glass.rounded-full {
+  border-radius: 50%;
+  border: 2px solid #141518;
+  color: #f8ecd2;
+  background:
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #2e2f33 2.8px, transparent 3.6px),
+    radial-gradient(circle, #5d4126 0 46%, #43300f 58%, #2e2010 63%, transparent 64%),
+    repeating-conic-gradient(from 8deg, #b4b7bc 0deg 6deg, #6a6c71 6deg 13deg, #3a3b40 13deg 21deg, #55575c 21deg 30deg);
+  background-size: 11px 11px, 11px 11px, 11px 11px, 11px 11px, 11px 11px, 11px 11px, 11px 11px, 11px 11px, auto, auto;
+  background-position: 50% 1px, calc(100% - 4px) 18%, calc(100% - 1px) 50%, calc(100% - 4px) calc(100% - 18%),
+    50% calc(100% - 1px), 4px calc(100% - 18%), 1px 50%, 4px 18%, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.4), inset 0 -5px 7px rgba(0, 0, 0, 0.65),
+    inset 0 0 0 2px rgba(201, 162, 77, 0.45),
+    0 3px 0 rgba(24, 16, 8, 0.9), 0 8px 16px rgba(0, 0, 0, 0.5);
+}
+.btn-iron-round svg, button.btn-ghost.rounded-full svg {
+  color: #f6d488;
+  filter: drop-shadow(0 1px 0 rgba(110, 74, 30, 0.9)) drop-shadow(0 2px 2px rgba(0, 0, 0, 0.7));
+}
+.btn-iron-round.speed-btn-active,
+button.btn-ghost.rounded-full[aria-pressed="true"],
+button.btn-ghost.rounded-full[aria-expanded="true"] {
+  background:
+    radial-gradient(circle, #fff 0 1.6px, #4a3319 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #4a3319 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #4a3319 2.8px, transparent 3.6px),
+    radial-gradient(circle, #fff 0 1.6px, #4a3319 2.8px, transparent 3.6px),
+    radial-gradient(circle, var(--moss-matte-2) 0 46%, var(--moss-matte-3) 58%, #2e2010 63%, transparent 64%),
+    repeating-conic-gradient(from 8deg, #ffe9a8 0deg 6deg, #c9973f 6deg 13deg, #7d571f 13deg 21deg, #a6762f 21deg 30deg);
+  background-size: 11px 11px, 11px 11px, 11px 11px, 11px 11px, auto, auto;
+  background-position: 50% 1px, calc(100% - 1px) 50%, 50% calc(100% - 1px), 1px 50%, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 3px rgba(255, 248, 220, 0.5), inset 0 -5px 7px rgba(0, 0, 0, 0.6),
+    0 3px 0 rgba(24, 16, 8, 0.9), 0 0 16px rgba(255, 196, 84, 0.45);
+}
+
+/* 5 — VELOCIDADE: placa de tábua com cantoneiras, » dourado e
+   número pixel em relevo, dentro do trilho de madeira */
+.speed-plate-group {
+  background-image: var(--grain-dark), linear-gradient(180deg, #543a1e, #2e2010);
+  box-shadow: inset 0 2px 0 rgba(255, 230, 180, 0.24), inset 0 -3px 0 rgba(0, 0, 0, 0.55), 0 5px 14px rgba(0, 0, 0, 0.45);
+}
+.btn-speed-plate {
+  font-family: var(--font-block);
+  background-color: #4f3519;
+  background-image:
+    linear-gradient(135deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(225deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(45deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(315deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    var(--grain-dark), linear-gradient(180deg, #7a5630, #543a1e 52%, #382612);
+  background-size: 19px 19px, 19px 19px, 19px 19px, 19px 19px, auto, auto;
+  background-position: 0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+.btn-speed-plate.speed-btn-active::before {
+  content: "»";
+  margin-right: 2px;
+  color: #f6d488;
+  font-weight: 900;
+  text-shadow: 0 2px 0 rgba(24, 16, 8, 0.9);
+}
+.btn-speed-plate.speed-btn-active, .speed-option-active, .btn-ghost.speed-option-active {
+  background-color: var(--moss-matte-2);
+  background-image:
+    linear-gradient(135deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(225deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(45deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(315deg, #a8abb0 0 5px, var(--iron-2) 6px 11px, var(--iron-3) 12px 14px, transparent 15px),
+    var(--grain-dark), linear-gradient(180deg, #8cab4c, var(--moss-matte-2) 52%, #3c5518);
+  background-size: 19px 19px, 19px 19px, 19px 19px, 19px 19px, auto, auto;
+  background-position: 0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 2px 0 rgba(255, 248, 220, 0.48), inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+    inset 0 0 0 1.5px rgba(240, 205, 130, 0.8), 0 3px 0 rgba(24, 16, 8, 0.85), 0 0 12px rgba(255, 196, 84, 0.35);
+}
+
+/* 6 — ABAS: inativa tábua escura esmaecida; ativa dourada brilhante
+   com halo quente e losango aceso embaixo (folha, item 6) */
+.dock-nav button, .tab-nav button {
+  position: relative;
+  border-radius: 9px;
+  background-color: #382612;
+  background-image: var(--grain-dark), linear-gradient(180deg, #543a1e, #2e2010);
+  color: #bfa77e;
+  box-shadow: inset 0 2px 0 rgba(255, 230, 180, 0.14), inset 0 -4px 0 rgba(0, 0, 0, 0.5);
+}
+.dock-nav button svg, .tab-nav button svg { opacity: 0.78; }
+.tab-nav button.btn-ghost { border-radius: 9px; }
+.dock-nav button[aria-pressed="true"], .tab-nav button[aria-pressed="true"] {
+  background-color: #8a5f24;
+  background-image:
+    radial-gradient(ellipse 95% 75% at 50% -10%, rgba(255, 214, 110, 0.85), transparent 68%),
+    var(--grain-dark),
+    linear-gradient(180deg, #d9ab5c 0%, #a6762f 52%, #6e4a1e 100%);
+  border-color: #2e2010;
+  color: #fff6dd;
+  text-shadow: 0 1px 0 rgba(255, 242, 204, 0.3), 0 2px 0 rgba(70, 44, 14, 0.9);
+  box-shadow:
+    inset 0 3px 0 #ffe9a8, inset 0 -4px 0 rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1.5px rgba(255, 230, 170, 0.65), 0 0 20px rgba(255, 176, 64, 0.55);
+}
+.dock-nav button[aria-pressed="true"] svg, .tab-nav button[aria-pressed="true"] svg {
+  opacity: 1;
+  color: #ffe9a8;
+  filter: drop-shadow(0 0 6px rgba(255, 196, 84, 0.8)) drop-shadow(0 2px 1px rgba(70, 44, 14, 0.8));
+}
+.dock-nav button[aria-pressed="true"]::after, .tab-nav button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 7px;
+  height: 7px;
+  transform: translateX(-50%) rotate(45deg);
+  background: #ffe9a8;
+  border: 1px solid #7d571f;
+  box-shadow: 0 0 9px rgba(255, 196, 84, 0.95);
+  pointer-events: none;
+}
+
+/* 7 — PERIGO vermelho escuro com riscos, veio e cantoneiras */
+.btn-danger {
+  background-color: #7c241c;
+  background-image:
+    radial-gradient(circle, #eef0f2 0 1.8px, #3a3b40 3.1px, transparent 4px),
+    radial-gradient(circle, #eef0f2 0 1.8px, #3a3b40 3.1px, transparent 4px),
+    radial-gradient(circle, #eef0f2 0 1.8px, #3a3b40 3.1px, transparent 4px),
+    radial-gradient(circle, #eef0f2 0 1.8px, #3a3b40 3.1px, transparent 4px),
+    linear-gradient(135deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(225deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(45deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    linear-gradient(315deg, #a8abb0 0 6px, var(--iron-2) 7px 13px, var(--iron-3) 12px 14px, transparent 15px),
+    repeating-linear-gradient(118deg, transparent 0 26px, rgba(255, 214, 190, 0.13) 26px 27.5px, transparent 27.5px 61px),
+    var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #a83a2a 0%, #7c241c 52%, #52150e 100%);
+  background-size: 13px 13px, 13px 13px, 13px 13px, 13px 13px,
+    22px 22px, 22px 22px, 22px 22px, 22px 22px, auto, auto, auto, auto, auto;
+  background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px),
+    0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0, 0 0, 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+
+/* 8 — DESATIVADO cinza esmaecido (texto legível) e BLOQUEADO com
+   cadeado de verdade sobre tábua cinza */
+.btn-play:disabled, .btn-block:disabled, .btn-block-ghost:disabled,
+.btn-royal:disabled, .btn-ghost:disabled, button.glass:disabled,
+.btn-danger:disabled, .btn-leather:disabled, .journey-tool:disabled,
+.speed-btn:disabled, .chip-filter:disabled, .btn-build-plate:disabled {
+  filter: grayscale(0.82) brightness(0.74) contrast(0.96);
+  opacity: 0.86;
+  cursor: not-allowed;
+  transform: none;
+}
+.btn-locked, .btn-ghost.btn-locked:disabled {
+  filter: none;
+  opacity: 1;
+  color: #d8d0bf;
+  background-color: #55524b;
+  background-image: var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #76726a 0%, #5b5850 52%, #403e38 100%);
+  background-size: auto;
+}
+.btn-locked-icon {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  margin-right: 5px;
+  vertical-align: -2px;
+  color: #e8e2d2;
+  filter: drop-shadow(0 2px 1px rgba(0, 0, 0, 0.65));
+}
+
+/* painéis/HUD/doca na mesma madeira rica (sutil p/ ler por cima) */
+.panel-leather, .glass-panel {
+  background-image: var(--grain-dark),
+    linear-gradient(165deg, rgba(92, 66, 38, 0.96), rgba(52, 37, 21, 0.97));
+}
+.hud-bar, .dock-nav {
+  background-image: var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #543a1e, #382612);
+}
+
+/* ==================================================================
+   TELA INICIAL FIEL: hero da arte aprovada (placa/banner + cena),
+   botões reais grandes logo abaixo, pergaminho rico embaixo.
+   Celular = prévia vertical; >=680px = prévia larga (banner, castelo,
+   botões à esquerda e Seus Mundos à direita em telas bem largas).
+   ================================================================== */
+.home-screen {
+  background:
+    radial-gradient(ellipse 70% 34% at 12% 62%, rgba(201, 154, 63, 0.2), transparent 70%),
+    radial-gradient(ellipse 64% 30% at 90% 84%, rgba(146, 104, 52, 0.18), transparent 72%),
+    repeating-linear-gradient(178deg, rgba(138, 106, 66, 0.05) 0 1.5px, transparent 1.5px 9px),
+    linear-gradient(180deg, #f6e8c4 0%, #eed9ab 46%, #e2c892 100%);
+}
+.home-hero { position: relative; z-index: 0; line-height: 0; }
+.home-hero-img {
+  display: block;
+  width: 100%;
+  /* proporção da arte (828x699): placa inteira, sem cortar as bordas */
+  height: min(84vw, 52dvh, 460px);
+  object-fit: cover;
+  object-position: 50% 16%;
+}
+.home-hero::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 64px;
+  background: linear-gradient(180deg, transparent, rgba(238, 217, 171, 0.92));
+  pointer-events: none;
+}
+.home-screen--creating .home-hero-img {
+  height: min(58vw, 30dvh, 270px);
+  object-position: 50% 10%;
+}
+.home-screen .menu-column { margin-top: -22px; }
+.home-fullscreen-btn {
+  min-height: 44px;
+  box-shadow: inset 0 2px 0 rgba(255, 243, 214, 0.34), inset 0 -4px 0 rgba(0, 0, 0, 0.45), 0 8px 18px rgba(46, 33, 16, 0.45);
+}
+
+/* botões grandes da prévia: altura de placa, cantoneiras GRANDES de
+   ferro com 2 rebites por canto, texto/ícone livres dos cantos */
+.home-main-btn {
+  min-height: 80px;
+  border-radius: 14px;
+  padding-left: 36px;
+  padding-right: 32px;
+}
+.home-main-btn.btn-block, .home-main-btn.btn-block-ghost {
+  background-image:
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    linear-gradient(135deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    linear-gradient(225deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    linear-gradient(45deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    linear-gradient(315deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #8cab4c 0%, var(--moss-matte-2) 48%, #3c5518 100%);
+  background-size: 18px 18px, 18px 18px, 18px 18px, 18px 18px, 14px 14px, 14px 14px, 14px 14px, 14px 14px,
+    42px 42px, 42px 42px, 42px 42px, 42px 42px, auto, auto, auto, auto;
+  background-position: 3px 3px, calc(100% - 3px) 3px, 3px calc(100% - 3px), calc(100% - 3px) calc(100% - 3px),
+    30px 3px, calc(100% - 30px) 3px, 30px calc(100% - 3px), calc(100% - 30px) calc(100% - 3px),
+    0 0, 100% 0, 0 100%, 100% 100%, 0 0, 0 0, 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+.home-main-btn.btn-block-ghost {
+  background-image:
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2.6px, #2e2f33 4.4px, transparent 5.6px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    radial-gradient(circle, #eef0f2 0 2px, #2e2f33 3.4px, transparent 4.4px),
+    linear-gradient(135deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    linear-gradient(225deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    linear-gradient(45deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    linear-gradient(315deg, #c2c5ca 0 9px, #6a6c71 10px 22px, #33353a 23px 31px, #17181a 32px 35px, transparent 36px),
+    var(--wood-knots), var(--plank-seams), var(--grain-dark),
+    linear-gradient(180deg, #7a5630 0%, #543a1e 48%, #382612 100%);
+}
+/* Importar: couro com correia e fivela dourada GRANDE (folha, item 3),
+   ícone e texto à direita da fivela, sem cobrir nada */
+.home-import {
+  padding-left: 100px;
+  padding-right: 28px;
+  background-image:
+    repeating-linear-gradient(180deg, rgba(255, 232, 196, 0.75) 0 6px, transparent 6px 12px),
+    repeating-linear-gradient(180deg, rgba(255, 232, 196, 0.75) 0 6px, transparent 6px 12px),
+    linear-gradient(90deg, transparent 0 29px, rgba(0, 0, 0, 0.42) 29px 33px, rgba(255, 220, 180, 0.14) 33px 68px, rgba(0, 0, 0, 0.46) 68px 72px, transparent 72px),
+    var(--leather-grain),
+    linear-gradient(165deg, #9c683c 0%, var(--leather-2) 52%, #402410 100%);
+  background-size: 2.5px 100%, 2.5px 100%, auto, 7px 7px, 11px 11px, auto, auto, auto, auto;
+  background-position: 37px 0, 61px 0, 0 0, 0 0, 3px 4px, 0 0, 0 0, 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+.home-import::after {
+  content: "";
+  position: absolute;
+  left: 28px;
+  top: 50%;
+  width: 44px;
+  height: 52px;
+  transform: translateY(-50%);
+  border: 7px solid transparent;
+  border-radius: 11px;
+  background:
+    linear-gradient(90deg, transparent 0 42%, #ffe9a8 42% 58%, transparent 58%) padding-box,
+    linear-gradient(160deg, #ffe9a8 0%, #c9973f 42%, #6e4a1e 78%, #e8c476 100%) border-box;
+  background-size: 100% 7px, auto;
+  background-position: center, 0 0;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 1.5px rgba(70, 44, 14, 0.85), 0 3px 7px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+/* pergaminho rico: fibras, manchas, costura e sombra de folha */
+.home-card {
+  background:
+    radial-gradient(ellipse 90% 70% at 18% 0%, rgba(255, 252, 240, 0.85), transparent 65%),
+    radial-gradient(ellipse 80% 65% at 92% 108%, rgba(201, 154, 63, 0.26), transparent 70%),
+    repeating-linear-gradient(178deg, rgba(138, 106, 66, 0.06) 0 1.5px, transparent 1.5px 8px),
+    repeating-linear-gradient(92deg, rgba(255, 252, 240, 0.16) 0 2px, transparent 2px 13px),
+    linear-gradient(165deg, #f7ecd0 0%, #f0dfb4 52%, #e6cf9c 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 252, 240, 0.7), inset 0 0 38px rgba(146, 104, 52, 0.3),
+    0 16px 34px rgba(74, 50, 32, 0.34);
+}
+.home-card .world-thumb {
+  border: 3px solid #6e4a1e;
+  outline: 1.5px solid rgba(201, 151, 63, 0.8);
+  outline-offset: 1px;
+}
+.about-icon {
+  color: #96682c;
+  filter: drop-shadow(0 1px 0 rgba(255, 252, 240, 0.8));
+}
+
+@media (min-width: 680px) {
+  .home-hero-img { height: min(32.6vw, 44dvh, 440px); object-position: 50% 30%; }
+  .home-screen--creating .home-hero-img { height: min(23vw, 30dvh, 300px); object-position: 50% 22%; }
+  .home-screen .menu-column { width: min(100%, 780px); margin-top: -26px; }
+  .home-main-btn { min-height: 86px; }
+}
+/* PC largo: composição da prévia — botões à esquerda, Seus Mundos
+   em pergaminho à direita, Como funciona embaixo ocupando a largura */
+@media (min-width: 1080px) {
+  .home-screen .menu-column { width: min(100%, 1120px); }
+  .home-actions:has(.home-worlds) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+    gap: 14px;
+    align-items: start;
+  }
+  .home-actions:has(.home-worlds) > * { margin-top: 0; grid-column: 1; min-width: 0; }
+  .home-actions:has(.home-worlds) > .home-worlds { grid-column: 2; grid-row: 1 / span 4; }
+  .home-actions:has(.home-worlds) > .home-about { grid-column: 1 / -1; }
+}
+@media (max-width: 380px) {
+  .home-main-btn { padding-left: 30px; padding-right: 26px; }
+  .home-import { padding-left: 92px; padding-right: 22px; }
+  .home-import::after { left: 24px; width: 40px; height: 48px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn-leather, .btn-speed-plate, .home-hero-img { transition: none; animation: none; }
 }

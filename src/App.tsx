@@ -69,6 +69,7 @@ import { Renderer, FISHING_SPOTS, type AgentInfo, type MapLayer, type QualityMod
 import { advanceGameDays, isSimTickPending, runPlayerCommand, simDiagnostics, warmSimWorker } from "./game/sim-client";
 import { AmbientSound } from "./game/sound";
 import { clampPopoverPosition, classifyFeedback, popoverWidth } from "./ui-menus";
+import { HOME_BG_MOBILE, HOME_BG_WIDE } from "./home-bg";
 
 // Ritmo de senhorio de verdade: 1 dia completo (madrugada, amanhecer,
 // manhã, tarde, entardecer e noite) = 10 minutos reais no 1x — a estação
@@ -1475,310 +1476,23 @@ function useDebounced<T>(value: T, ms: number): T {
   return debounced;
 }
 
-// Fundo da tela inicial — Pergaminho Ilustrado: mapa antigo pintado à
-// mão em SVG inline leve e determinístico (sem imagem externa, sem
-// canvas, sem custo por quadro): papel envelhecido, rio turquesa com
-// correnteza contínua (dashoffset em loop exato, sem salto), vila de
-// telhados terracota, montanhas de atlas com hachura, campos retalhos,
-// florestas, castelo na colina e rosa dos ventos a tinta marrom.
-// Fixo na viewport: o menu rola por cima e a composição (celular,
-// tablet e PC) não muda com o tamanho da lista de mundos.
-const HOME_FIELDS: Array<[string, string]> = [
-  ["0,640 300,600 360,760 60,820 0,780", "#c9cf8e"],
-  ["60,820 360,760 430,920 120,1000 0,1000 0,900", "#a9bd76"],
-  ["300,600 520,640 560,780 360,760", "#e0d193"],
-  ["1180,700 1420,660 1600,720 1600,900 1300,880", "#b7c47e"],
-  ["1300,880 1600,900 1600,1000 1180,1000 1160,920", "#d8c98d"],
-  ["0,430 210,470 250,600 0,640", "#b9c98b"],
-  ["1420,430 1600,400 1600,560 1460,600 1380,520", "#c4cd8f"],
-];
-const HOME_MOUNTAINS: Array<[number, number, number, number]> = [
-  // x da base, y da base, largura, altura
-  [40, 300, 300, 250], [250, 320, 240, 190], [470, 300, 190, 140],
-  [1120, 290, 220, 165], [1440, 300, 260, 210],
-];
-const HOME_HOUSES: Array<[number, number, number, number, string]> = [
-  // x, y (base), largura, altura da parede, cor do telhado
-  [596, 512, 74, 52, "#c65f33"], [678, 536, 86, 58, "#b5502a"],
-  [632, 452, 66, 46, "#cf6c3a"], [706, 470, 60, 44, "#c65f33"],
-  [560, 566, 92, 60, "#b5502a"], [664, 596, 78, 52, "#cf6c3a"],
-  [756, 548, 70, 48, "#c65f33"], [540, 486, 54, 40, "#cf6c3a"],
-];
-// Florestas determinísticas (sem sorteio): pinheiros e copas redondas
-// espalhados pelas bordas e colinas, longe do centro do menu.
-const HOME_PINES: Array<[number, number, number]> = Array.from({ length: 64 }, (_, i) => {
-  const t = i / 63;
-  const side = i % 3;
-  const x = side === 0 ? 30 + ((i * 67) % 330) : side === 1 ? 1210 + ((i * 83) % 350) : 420 + ((i * 97) % 760);
-  const y = side === 2 ? 640 + ((i * 53) % 300) : 300 + t * 640 + ((i * 29) % 40);
-  return [x, y, 0.75 + ((i * 37) % 50) / 80];
-});
-const HOME_TREES: Array<[number, number, number]> = Array.from({ length: 42 }, (_, i) => {
-  const side = i % 2;
-  const x = side === 0 ? 60 + ((i * 89) % 430) : 1090 + ((i * 71) % 450);
-  const y = 360 + ((i * 61) % 560);
-  return [x, y, 0.8 + ((i * 43) % 45) / 70];
-});
-
-function HomePine({ x, y, s }: { x: number; y: number; s: number }) {
+// Tela inicial fiel às prévias aprovadas (celular e tablet/PC): a arte
+// Pergaminho Ilustrado de verdade — placa/banner MALORIA, vila de
+// telhados terracota, rio turquesa, bússola e castelo — recortada só
+// até acima dos botões embutidos do mockup (src/home-bg.ts, data URI
+// gerado das prévias; o painel "Seus Mundos" da prévia larga foi
+// apagado por clone do rio/mata). Nenhum botão falso na imagem: toda
+// a UI clicável é real, logo abaixo do hero, nos lugares da prévia.
+function HomeHero() {
   return (
-    <g transform={`translate(${x} ${y}) scale(${s})`}>
-      <rect x="-3" y="-14" width="6" height="16" fill="#6b4a2e" />
-      <path d="M0 -78 L22 -34 L10 -34 L28 -6 L-28 -6 L-10 -34 L-22 -34 Z"
-        fill="#3f6b35" stroke="#4a3220" strokeWidth="2.4" strokeLinejoin="round" />
-      <path d="M0 -78 L22 -34 L10 -34 L28 -6 L0 -6 Z" fill="#527f3e" opacity="0.75" />
-    </g>
-  );
-}
-
-function HomeTree({ x, y, s }: { x: number; y: number; s: number }) {
-  return (
-    <g transform={`translate(${x} ${y}) scale(${s})`}>
-      <path d="M-3 0 C-2 -18 -6 -26 -14 -36 M3 0 C2 -20 7 -28 15 -38 M0 0 L0 -30"
-        fill="none" stroke="#6b4a2e" strokeWidth="5" strokeLinecap="round" />
-      <circle cx="-17" cy="-42" r="21" fill="#6d9a4a" stroke="#4a3220" strokeWidth="2.2" />
-      <circle cx="17" cy="-44" r="23" fill="#7fa653" stroke="#4a3220" strokeWidth="2.2" />
-      <circle cx="0" cy="-60" r="25" fill="#86ad57" stroke="#4a3220" strokeWidth="2.2" />
-      <circle cx="-8" cy="-66" r="9" fill="#a9c47a" opacity="0.8" />
-    </g>
-  );
-}
-
-function HomeHouse({ x, y, w, h, roof }: { x: number; y: number; w: number; h: number; roof: string }) {
-  return (
-    <g stroke="#4a3220" strokeWidth="2.4" strokeLinejoin="round">
-      <rect x={x} y={y - h} width={w} height={h} fill="#f3e2bc" />
-      <path d={`M${x - 8} ${y - h} L${x + w / 2} ${y - h - w * 0.42} L${x + w + 8} ${y - h} Z`} fill={roof} />
-      <path d={`M${x + w / 2} ${y - h - w * 0.42} L${x + w + 8} ${y - h} L${x + w / 2} ${y - h} Z`} fill="#00000022" stroke="none" />
-      <rect x={x + w * 0.4} y={y - h * 0.52} width={w * 0.2} height={h * 0.52} fill="#6b4a2e" />
-      <rect x={x + w * 0.12} y={y - h * 0.72} width={w * 0.16} height={h * 0.24} fill="#7a5c38" />
-      <rect x={x + w * 0.72} y={y - h * 0.72} width={w * 0.16} height={h * 0.24} fill="#7a5c38" />
-    </g>
-  );
-}
-
-function IllustratedMapBackdrop() {
-  const ink = "#6b4a2e";
-  return (
-    <div className="home-map" aria-hidden="true">
-      <svg className="home-map-svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" focusable="false">
-        <defs>
-          <radialGradient id="home-paper" cx="50%" cy="38%" r="85%">
-            <stop offset="0%" stopColor="#f6e8c4" />
-            <stop offset="55%" stopColor="#eed9ab" />
-            <stop offset="100%" stopColor="#dfc28d" />
-          </radialGradient>
-          <linearGradient id="home-river" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#2ea8a4" />
-            <stop offset="50%" stopColor="#4fc6bd" />
-            <stop offset="100%" stopColor="#2b9a9e" />
-          </linearGradient>
-        </defs>
-
-        <rect width="1600" height="1000" fill="url(#home-paper)" />
-        {/* envelhecimento do papel: manchas únicas e contínuas, sem
-            textura repetida nem emenda em nenhum breakpoint */}
-        <ellipse cx="180" cy="90" rx="340" ry="150" fill="#d9b978" opacity="0.22" />
-        <ellipse cx="1430" cy="130" rx="300" ry="170" fill="#d9b978" opacity="0.2" />
-        <ellipse cx="820" cy="960" rx="560" ry="170" fill="#cfa963" opacity="0.18" />
-        <ellipse cx="90" cy="900" rx="260" ry="190" fill="#d9b978" opacity="0.2" />
-        <ellipse cx="1540" cy="880" rx="280" ry="200" fill="#cfa963" opacity="0.16" />
-        {/* colinas aquareladas */}
-        <ellipse cx="300" cy="560" rx="430" ry="250" fill="#b5c47e" opacity="0.55" />
-        <ellipse cx="1280" cy="540" rx="470" ry="270" fill="#a9bd76" opacity="0.5" />
-        <ellipse cx="800" cy="900" rx="720" ry="240" fill="#c2c98a" opacity="0.45" />
-        <ellipse cx="800" cy="180" rx="760" ry="210" fill="#e9dcb4" opacity="0.6" />
-
-        {/* campos retalhos com linhas de plantio */}
-        {HOME_FIELDS.map(([points, fill], i) => (
-          <g key={i}>
-            <polygon points={points} fill={fill} stroke={ink} strokeWidth="2" strokeDasharray="7 5" opacity="0.92" />
-          </g>
-        ))}
-
-        {/* montanhas de atlas: contorno de tinta, neve e hachura */}
-        {HOME_MOUNTAINS.map(([x, y, w, h], i) => (
-          <g key={i} stroke={ink} strokeWidth="2.6" strokeLinejoin="round">
-            <path d={`M${x} ${y} L${x + w * 0.38} ${y - h} L${x + w * 0.58} ${y - h * 0.62} L${x + w * 0.74} ${y - h * 0.8} L${x + w} ${y} Z`}
-              fill={i % 2 ? "#aebfc6" : "#9db2bd"} />
-            <path d={`M${x + w * 0.38} ${y - h} L${x + w * 0.58} ${y - h * 0.62} L${x + w * 0.74} ${y - h * 0.8} L${x + w} ${y} L${x + w * 0.52} ${y} Z`}
-              fill="#879fae" opacity="0.8" />
-            <path d={`M${x + w * 0.3} ${y - h * 0.82} L${x + w * 0.38} ${y - h} L${x + w * 0.47} ${y - h * 0.8} L${x + w * 0.42} ${y - h * 0.72} L${x + w * 0.36} ${y - h * 0.78} Z`}
-              fill="#fdf6e0" />
-            <path d={`M${x + w * 0.2} ${y - h * 0.3} l26 -14 M${x + w * 0.26} ${y - h * 0.18} l26 -14 M${x + w * 0.62} ${y - h * 0.34} l24 -12`}
-              fill="none" strokeWidth="2" opacity="0.55" />
-          </g>
-        ))}
-
-        {/* nuvens de atlas e pássaros */}
-        <g className="home-clouds" fill="#fdf3d8" stroke={ink} strokeWidth="2" opacity="0.85">
-          <path d="M150 120 q34 -30 74 -14 q16 -26 52 -18 q34 7 36 30 q22 8 12 24 q-10 15 -44 12 l-108 0 q-34 -4 -32 -20 q2 -12 10 -14 Z" />
-          <path d="M1180 96 q28 -24 62 -12 q14 -22 44 -15 q29 6 30 25 q19 7 10 20 q-9 13 -37 10 l-90 0 q-29 -3 -27 -17 q2 -10 8 -11 Z" />
-        </g>
-        <g className="home-birds" fill="none" stroke="#4a3220" strokeWidth="3" strokeLinecap="round" opacity="0.75">
-          <path d="M1046 150 q10 -10 20 0 q10 -10 20 0" />
-          <path d="M1108 182 q8 -8 16 0 q8 -8 16 0" />
-          <path d="M430 132 q8 -8 16 0 q8 -8 16 0" />
-        </g>
-
-        {/* castelo na colina (tablet/PC) com cachoeira para o rio */}
-        <g stroke={ink} strokeWidth="2.6" strokeLinejoin="round">
-          <path d="M1240 470 L1330 330 L1500 330 L1560 470 Z" fill="#8fae6a" />
-          <rect x="1336" y="252" width="128" height="92" fill="#e8dcc0" />
-          <rect x="1318" y="196" width="42" height="148" fill="#efe3c6" />
-          <rect x="1440" y="182" width="46" height="162" fill="#efe3c6" />
-          <rect x="1382" y="168" width="40" height="96" fill="#f3e8cc" />
-          <path d="M1310 198 L1339 140 L1368 198 Z" fill="#5d7186" />
-          <path d="M1432 184 L1463 118 L1494 184 Z" fill="#5d7186" />
-          <path d="M1376 170 L1402 116 L1428 170 Z" fill="#6b8098" />
-          <path d="M1402 116 l0 -22 l24 7 l-24 7" fill="#c65f33" />
-          <path d="M1388 344 v-38 a12 12 0 0 1 24 0 v38 Z" fill="#6b4a2e" />
-          <rect x="1332" y="228" width="12" height="20" fill="#7a5c38" />
-          <rect x="1456" y="216" width="12" height="20" fill="#7a5c38" />
-          <rect x="1396" y="196" width="11" height="18" fill="#7a5c38" />
-        </g>
-        <path d="M1286 356 C1260 430 1180 470 1110 520" fill="none" stroke="#7fd4cc" strokeWidth="13" strokeLinecap="round" opacity="0.9" />
-        <path className="home-river-flow home-river-flow--thin" d="M1286 356 C1260 430 1180 470 1110 520"
-          fill="none" stroke="#eafaf2" strokeWidth="3.5" strokeLinecap="round" />
-
-        {/* rio turquesa serpenteando pelo centro-direita */}
-        <path d="M1015 -40 C940 120 1090 220 1018 372 C950 516 1112 612 1036 772 C982 886 1076 960 1018 1040"
-          fill="none" stroke="#8a6a42" strokeWidth="86" strokeLinecap="round" opacity="0.35" />
-        <path d="M1015 -40 C940 120 1090 220 1018 372 C950 516 1112 612 1036 772 C982 886 1076 960 1018 1040"
-          fill="none" stroke="url(#home-river)" strokeWidth="72" strokeLinecap="round" />
-        <path d="M1015 -40 C940 120 1090 220 1018 372 C950 516 1112 612 1036 772 C982 886 1076 960 1018 1040"
-          fill="none" stroke="#8fe0d4" strokeWidth="34" strokeLinecap="round" opacity="0.55" />
-        <path className="home-river-flow" d="M1002 -40 C928 120 1076 220 1006 372 C940 516 1098 612 1024 772 C972 886 1062 960 1006 1040"
-          fill="none" stroke="#eafaf2" strokeWidth="5" strokeLinecap="round" opacity="0.85" />
-        <path className="home-river-flow home-river-flow--slow" d="M1032 -40 C958 120 1106 220 1034 372 C968 516 1128 612 1052 772 C1000 886 1092 960 1034 1040"
-          fill="none" stroke="#d9f4ea" strokeWidth="3.5" strokeLinecap="round" opacity="0.7" />
-
-        {/* ponte de pedra sobre o rio */}
-        <g fill="none" strokeLinecap="round">
-          <path d="M918 636 Q1018 574 1118 640" stroke="#6b4a2e" strokeWidth="26" />
-          <path d="M918 636 Q1018 574 1118 640" stroke="#c9b896" strokeWidth="18" />
-          <path d="M918 630 Q1018 568 1118 634" stroke="#8a6a42" strokeWidth="3" strokeDasharray="10 8" />
-        </g>
-
-        {/* trilhas pontilhadas de mapa antigo */}
-        <path d="M700 620 C640 730 520 800 380 880 C300 926 220 950 130 972"
-          fill="none" stroke="#8a6a42" strokeWidth="5" strokeLinecap="round" strokeDasharray="1 16" opacity="0.8" />
-        <path d="M760 560 C840 600 880 616 930 628" fill="none" stroke="#8a6a42" strokeWidth="5"
-          strokeLinecap="round" strokeDasharray="1 16" opacity="0.8" />
-        <path d="M420 300 C480 380 540 430 610 470" fill="none" stroke="#8a6a42" strokeWidth="5"
-          strokeLinecap="round" strokeDasharray="1 16" opacity="0.65" />
-
-        {/* vila de telhados terracota + torre da igreja */}
-        <ellipse cx="668" cy="590" rx="215" ry="118" fill="#9fba72" opacity="0.65" />
-        {HOME_HOUSES.map(([x, y, w, h, roof], i) => (
-          <HomeHouse key={i} x={x} y={y} w={w} h={h} roof={roof} />
-        ))}
-        <g stroke={ink} strokeWidth="2.6" strokeLinejoin="round">
-          <rect x="722" y="352" width="52" height="168" fill="#f0e0ba" />
-          <path d="M714 354 L748 258 L782 354 Z" fill="#5d7186" />
-          <path d="M748 258 l0 -26 M736 244 h24" fill="none" stroke="#8a6a42" strokeWidth="4" />
-          <path d="M738 420 v-30 a10 10 0 0 1 20 0 v30 Z" fill="#7a5c38" />
-          <circle cx="748" cy="372" r="11" fill="#fdf3d8" />
-          <path d="M748 372 l0 -8 M748 372 l6 4" fill="none" strokeWidth="2.4" />
-        </g>
-
-        {/* florestas */}
-        {HOME_TREES.map(([x, y, s], i) => <HomeTree key={`t${i}`} x={x} y={y} s={s} />)}
-        {HOME_PINES.map(([x, y, s], i) => <HomePine key={`p${i}`} x={x} y={y} s={s} />)}
-
-        {/* rosa dos ventos a tinta marrom e dourado envelhecido */}
-        <g className="home-compass home-compass--wide" transform="translate(1218 742)" stroke={ink} fill="none">
-          <circle r="104" fill="#f3e2bc" opacity="0.55" stroke="none" />
-          <circle r="104" strokeWidth="2" strokeDasharray="4 7" opacity="0.7" />
-          <circle r="82" strokeWidth="2.4" opacity="0.85" />
-          <circle r="58" strokeWidth="1.6" opacity="0.6" />
-          <g className="home-compass-star">
-            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-              <path key={deg} transform={`rotate(${deg})`}
-                d={deg % 90 === 0 ? "M0 -96 L13 0 L0 22 L-13 0 Z" : "M0 -64 L9 0 L0 16 L-9 0 Z"}
-                fill={deg % 90 === 0 ? "#c9973f" : "#8a6a42"} strokeWidth="2" strokeLinejoin="round" />
-            ))}
-          </g>
-          <circle r="15" fill="#e8c476" strokeWidth="2.4" />
-          <circle r="5" fill="#6b4a2e" stroke="none" />
-          <text y="-116" textAnchor="middle" fontFamily="Cinzel, Georgia, serif" fontSize="30"
-            fontWeight="700" fill="#4a3220" stroke="none">N</text>
-        </g>
-        <g className="home-compass home-compass--narrow" transform="translate(912 228)" stroke={ink} fill="none">
-          <circle r="66" fill="#f3e2bc" opacity="0.72" stroke="none" />
-          <circle r="64" strokeWidth="2" strokeDasharray="4 7" opacity="0.75" />
-          <circle r="50" strokeWidth="2.2" opacity="0.9" />
-          <g className="home-compass-star">
-            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-              <path key={deg} transform={`rotate(${deg})`}
-                d={deg % 90 === 0 ? "M0 -58 L8 0 L0 14 L-8 0 Z" : "M0 -40 L6 0 L0 10 L-6 0 Z"}
-                fill={deg % 90 === 0 ? "#c9973f" : "#8a6a42"} strokeWidth="1.8" strokeLinejoin="round" />
-            ))}
-          </g>
-          <circle r="10" fill="#e8c476" strokeWidth="2.2" />
-          <circle r="3.6" fill="#6b4a2e" stroke="none" />
-          <text y="-72" textAnchor="middle" fontFamily="Cinzel, Georgia, serif" fontSize="24"
-            fontWeight="700" fill="#4a3220" stroke="none">N</text>
-        </g>
-        <g transform="translate(238 214)" stroke={ink} fill="none" opacity="0.55">
-          <circle r="56" strokeWidth="2" strokeDasharray="4 7" />
-          {[0, 90, 180, 270].map((deg) => (
-            <path key={deg} transform={`rotate(${deg})`} d="M0 -52 L8 0 L0 13 L-8 0 Z"
-              fill="#8a6a42" strokeWidth="1.8" strokeLinejoin="round" />
-          ))}
-          <circle r="8" fill="#c9973f" strokeWidth="2" />
-        </g>
-      </svg>
-    </div>
-  );
-}
-
-// Logotipo do jogo: placa de madeira em arco (celular) / banner largo
-// (tablet e PC) com coroa dourada, louros e MALORIA em fonte de blocos
-// dourada — como nos mockups aprovados da tela inicial.
-function MaloriaLogo() {
-  const laurel = (side: "left" | "right") => (
-    <svg className={`maloria-laurel maloria-laurel-${side}`} viewBox="0 0 44 96" aria-hidden="true" focusable="false">
-      <path d="M34 92 C16 70 10 42 16 8" fill="none" stroke="#c9973f" strokeWidth="3" strokeLinecap="round" />
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <ellipse key={i} cx={26 - i * 2.4} cy={80 - i * 13} rx="13" ry="5.5"
-          transform={`rotate(${-38 - i * 7} ${26 - i * 2.4} ${80 - i * 13})`}
-          fill={i % 2 ? "#a8842f" : "#c9973f"} stroke="#6e4a1e" strokeWidth="1.4" />
-      ))}
-    </svg>
-  );
-  return (
-    <div className="maloria-logo">
-      <span className="maloria-crown" aria-hidden="true">
-        <svg viewBox="0 0 72 46" focusable="false">
-          <defs>
-            <linearGradient id="maloria-crown-gold" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#ffe9a8" />
-              <stop offset="55%" stopColor="#e8b64c" />
-              <stop offset="100%" stopColor="#a6762f" />
-            </linearGradient>
-          </defs>
-          <path d="M8 38 L12 12 L26 26 L36 6 L46 26 L60 12 L64 38 Z"
-            fill="url(#maloria-crown-gold)" stroke="#6e4a1e" strokeWidth="2.4" strokeLinejoin="round" />
-          <rect x="8" y="36" width="56" height="7" rx="2.5"
-            fill="url(#maloria-crown-gold)" stroke="#6e4a1e" strokeWidth="2.4" />
-          <circle cx="12" cy="10" r="4" fill="#e8c476" stroke="#6e4a1e" strokeWidth="1.8" />
-          <circle cx="36" cy="5" r="4.6" fill="#e8c476" stroke="#6e4a1e" strokeWidth="1.8" />
-          <circle cx="60" cy="10" r="4" fill="#e8c476" stroke="#6e4a1e" strokeWidth="1.8" />
-          <circle cx="36" cy="29" r="4.4" fill="#b03a2e" stroke="#6e4a1e" strokeWidth="1.6" />
-          <circle cx="21" cy="32" r="3.2" fill="#3a6ea8" stroke="#6e4a1e" strokeWidth="1.4" />
-          <circle cx="51" cy="32" r="3.2" fill="#3a6ea8" stroke="#6e4a1e" strokeWidth="1.4" />
-        </svg>
-      </span>
-      <div className="maloria-plaque">
-        {laurel("left")}
-        <div className="maloria-plaque-text">
-          <h1 className="maloria-name">MALORIA</h1>
-          <p className="maloria-tagline">Um reino, quatro estações</p>
-        </div>
-        {laurel("right")}
-      </div>
-    </div>
+    <header className="home-hero">
+      <h1 className="sr-only">MALORIA — um reino, quatro estações</h1>
+      <picture aria-hidden="true">
+        <source media="(min-width: 680px)" srcSet={HOME_BG_WIDE} />
+        <img className="home-hero-img" src={HOME_BG_MOBILE} alt=""
+          width={828} height={699} fetchPriority="high" decoding="async" />
+      </picture>
+    </header>
   );
 }
 
@@ -1910,7 +1624,7 @@ function AboutMaloriaCard() {
     [CalendarDays, "O ano gira", "primavera planta, verão cresce, outono colhe, inverno cobra. E o reino segue, estação após estação."],
   ];
   return (
-    <section aria-label="Como o mundo de Maloria funciona" className="menu-card about-card home-card p-4">
+    <section aria-label="Como o mundo de Maloria funciona" className="menu-card about-card home-card home-about p-4">
       <h2 className="flex items-center gap-2 px-0.5 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
         <BookOpen className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
         Como Maloria funciona
@@ -1976,8 +1690,8 @@ function MenuScreen(props: {
     if (!world) return localCopy;
     return localCopy.savedAt > new Date(world.updatedAt).getTime() + 4000 ? localCopy : null;
   })();
-  // fundo: mapa ilustrado fixo (IllustratedMapBackdrop), igual para
-  // todos — sem foto de mundo, sem seed e sem gerar mundo só p/ abrir
+  // fundo: arte aprovada recortada (HomeHero), igual para todos — sem
+  // foto de mundo, sem seed e sem gerar mundo só p/ abrir
   const debouncedSeed = useDebounced(seed, 480);
   const latest = props.worlds[0] ?? null;
   const fs = useFullscreenState();
@@ -2001,8 +1715,8 @@ function MenuScreen(props: {
     });
 
   return (
-    <div className="home-screen relative flex min-h-dvh flex-col overflow-x-hidden">
-      <IllustratedMapBackdrop />
+    <div className={`home-screen relative flex min-h-dvh flex-col overflow-x-hidden${showNew ? " home-screen--creating" : ""}`}>
+      <HomeHero />
       <button type="button"
         onClick={() => (fs ? exitFullscreen() : enterFullscreen())}
         aria-label={fs ? "Sair da tela cheia" : "Jogar em tela cheia imersiva, escondendo as barras do navegador"}
@@ -2011,19 +1725,15 @@ function MenuScreen(props: {
         {fs ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize className="h-4 w-4" aria-hidden />}
         {fs ? "Sair" : "Tela cheia"}
       </button>
-      <header className="home-header relative z-10">
-        <MaloriaLogo />
-      </header>
       <div className="menu-column relative z-10 mx-auto flex w-full flex-1 flex-col px-3 sm:px-4">
         <div className="home-menu-inner">
-          <div className={`home-scene-spacer${showNew ? " home-scene-spacer--compact" : ""}`} aria-hidden="true" />
 
           {props.loading && (
             <p className="home-loading mx-auto mt-2 w-fit px-4 py-2.5 text-center font-semibold">Carregando seus mundos…</p>
           )}
 
           {!showNew && !props.loading && (
-            <div className="relative space-y-3">
+            <div className="home-actions relative space-y-3">
               {localNewer && (
                 <section aria-label="Recuperar progresso deste aparelho"
                   className="menu-card home-card p-3.5">
@@ -2052,11 +1762,12 @@ function MenuScreen(props: {
               {latest && (
                 <button type="button" disabled={props.openingId !== null}
                   onClick={() => { immersive(); props.onPlay(latest.id); }}
-                  className="btn-block flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] leading-tight disabled:opacity-70 sm:text-[17px]"
+                  className="btn-block home-main-btn flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] leading-tight disabled:opacity-70 sm:text-[17px]"
                   aria-label={`Continuar o reinado de ${latest.name}: ${latest.summary.replace(/\balmas\b/g, "aldeões")}`}>
-                  <span className="btn-block-icon" aria-hidden><Play className="h-5 w-5" /></span>
+                  <span className="btn-block-icon" aria-hidden><Play className="h-6 w-6" /></span>
                   <span className="min-w-0 flex-1">
-                    <span className="block break-words uppercase leading-tight tracking-wide">{props.openingId === latest.id ? "Abrindo…" : `Continuar · ${latest.name}`}</span>
+                    <span className="home-continue-title">{props.openingId === latest.id ? "Abrindo…" : "Continuar"}</span>
+                    <span className="home-continue-name">{latest.name}</span>
                     <span className="btn-block-sub mt-0.5 block text-[13px] font-semibold leading-snug opacity-90">
                       {latest.summary.replace(/\balmas\b/g, "aldeões")}
                     </span>
@@ -2068,13 +1779,13 @@ function MenuScreen(props: {
               )}
 
               <button type="button" onClick={() => setShowNew(true)}
-                className={`${latest ? "btn-block-ghost" : "btn-block"} flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] uppercase leading-tight tracking-wide sm:text-[17px]`}>
-                <span className="btn-block-icon" aria-hidden><Pickaxe className="h-5 w-5" /></span>
+                className={`${latest ? "btn-block-ghost" : "btn-block"} home-main-btn flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] uppercase leading-tight tracking-wide sm:text-[17px]`}>
+                <span className="btn-block-icon btn-crossed-tools" aria-hidden><Hammer className="h-6 w-6" /><Pickaxe className="h-6 w-6" /></span>
                 <span className="min-w-0 flex-1 break-words">{latest ? "Criar mundo novo" : "Começar a governar"}</span>
               </button>
-              <label className="btn-leather font-block flex min-h-[56px] w-full cursor-pointer items-center justify-center gap-3 py-3.5 pl-14 pr-4 text-center text-[14px] font-bold uppercase leading-tight tracking-wide sm:text-[15px]">
-                <span className="btn-block-icon" aria-hidden><Download className="h-5 w-5" /></span>
-                <span className="min-w-0">Importar mundo</span>
+              <label className="btn-leather home-import home-main-btn font-block flex w-full cursor-pointer items-center gap-3.5 py-3.5 text-left text-[15px] font-bold uppercase leading-tight tracking-wide sm:text-[17px]">
+                <span className="btn-block-icon" aria-hidden><Download className="h-6 w-6" /></span>
+                <span className="min-w-0 flex-1 break-words">Importar mundo</span>
                 <input type="file" accept="application/json,.json" className="sr-only"
                   aria-label="Importar mundo de arquivo JSON para a lista"
                   onChange={(e) => {
@@ -2084,7 +1795,7 @@ function MenuScreen(props: {
                   }} />
               </label>
               {props.worlds.length > 0 && (
-                <section aria-label="Seus mundos salvos" className="menu-card home-card p-3.5">
+                <section aria-label="Seus mundos salvos" className="menu-card home-card home-worlds p-3.5">
                   <h2 className="flex items-center gap-2 px-1 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
                     <Landmark className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
                     Seus mundos <span className="text-[var(--dim)]">({props.worlds.length})</span>
@@ -2437,7 +2148,7 @@ function InboxPanel(props: {
           {/* pedidos abertos: o coração da central */}
           {(snap.requests ?? []).length > 0 && (
             <section aria-label="Pedidos dos moradores" className="mb-4">
-              <h3 className="mb-2 flex items-center gap-1.5 text-[13px] font-black uppercase tracking-wide text-[#f0c8d8]">
+              <h3 className="mb-2 flex items-center gap-1.5 text-[13px] font-black uppercase tracking-wide text-[var(--accent-bright)]">
                 <Mail className="h-4 w-4" aria-hidden /> Pedidos do povo
               </h3>
               <div className="flex flex-col gap-2">
@@ -2446,19 +2157,19 @@ function InboxPanel(props: {
                   const can = have >= r.qty;
                   const daysLeft = Math.max(0, r.expiresDay - snap.totalDays);
                   return (
-                    <article key={r.id} className="rounded-2xl border border-[#e8a8bf]/35 bg-[#3a2430]/80 p-3 shadow">
+                    <article key={r.id} className="letter-card letter-card--request p-3.5">
                       <p className="flex items-baseline justify-between gap-2">
                         <strong className="text-[14px]">{r.from}</strong>
-                        <span className="shrink-0 rounded-full bg-black/35 px-2 py-0.5 text-[11px] font-bold text-[#f0c8d8]">
+                        <span className="letter-chip letter-chip--due shrink-0">
                           vence em {daysLeft}d
                         </span>
                       </p>
-                      <p className="mt-1 text-[13px] leading-snug text-[var(--parchment)]">“{r.text}”</p>
+                      <p className="letter-quote mt-1 text-[13.5px] leading-snug">“{r.text}”</p>
                       <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[12.5px] font-bold">
-                        <span className={`rounded-full px-2 py-0.5 ${can ? "bg-[rgba(143,191,90,0.3)] text-[#d8f2b8]" : "bg-[rgba(224,106,74,0.28)] text-[#ffd8c8]"}`}>
+                        <span className={`letter-chip ${can ? "letter-chip--ok" : "letter-chip--lack"}`}>
                           Precisa: {requestNeedLabel(r)} · você tem {have}
                         </span>
-                        <span className="rounded-full bg-[rgba(217,164,65,0.28)] px-2 py-0.5 text-[#ffe9b8]">
+                        <span className="letter-chip letter-chip--pay">
                           Paga {r.rewardGold} ouro + ♥
                         </span>
                       </p>
@@ -2466,13 +2177,13 @@ function InboxPanel(props: {
                         <button type="button" disabled={!can}
                           onClick={() => props.doAction((g) => fulfillRequest(g, r.id))}
                           aria-label={`Entregar ${requestNeedLabel(r)} para ${r.from}`}
-                          className="btn-play flex flex-1 items-center justify-center gap-1.5 px-3 py-3 text-[13px]">
+                          className="btn-play flex min-h-12 flex-1 items-center justify-center gap-1.5 px-3 py-3 text-[13px]">
                           <Check className="h-4 w-4" aria-hidden /> Entregar
                         </button>
                         <button type="button"
                           onClick={() => props.doAction((g) => dismissRequest(g, r.id))}
                           aria-label={`Retirar pedido de ${r.from} do quadro`}
-                          className="btn-ghost rounded-xl px-3 py-2.5 text-[13px] font-bold">
+                          className="btn-ghost min-h-12 rounded-xl px-3.5 py-2.5 text-[13px] font-bold">
                           Agora não
                         </button>
                       </div>
@@ -2560,7 +2271,7 @@ function InboxPanel(props: {
           {/* filtros */}
           <div className="mb-2.5 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar cartas">
             <button type="button" aria-pressed={filter === "tudo"} onClick={() => setFilter("tudo")}
-              className="btn-ghost rounded-full px-3.5 py-2.5 text-[12.5px] font-bold">
+              className="chip-filter px-3.5 py-2.5 text-[12.5px] font-bold">
               Tudo ({props.notices.length})
             </button>
             {(Object.keys(NOTICE_META) as NoticeKind[]).map((kind) => {
@@ -2569,7 +2280,7 @@ function InboxPanel(props: {
               const Meta = NOTICE_META[kind];
               return (
                 <button key={kind} type="button" aria-pressed={filter === kind} onClick={() => setFilter(kind)}
-                  className="btn-ghost flex items-center gap-1 rounded-full px-3.5 py-2.5 text-[12.5px] font-bold">
+                  className="chip-filter flex items-center gap-1.5 px-3.5 py-2.5 text-[12.5px] font-bold">
                   <Meta.icon className="h-3.5 w-3.5" style={{ color: Meta.color }} aria-hidden />
                   {Meta.label} ({count})
                 </button>
@@ -2594,22 +2305,18 @@ function InboxPanel(props: {
                   : n.kind === "pedido" ? null : "reino";
                 return (
                   <li key={n.id}
-                    className={`rounded-2xl border transition ${
-                      n.read
-                        ? "border-transparent bg-black/18 opacity-80"
-                        : "border-[rgba(232,217,176,0.32)] bg-[rgba(232,217,176,0.1)] shadow"
-                    }`}>
+                    className={`letter-card transition ${n.read ? "letter-card--read" : "letter-card--unread"}`}>
                     <button type="button" onClick={() => props.onMarkRead(n.id)}
                       aria-label={`${n.read ? "Carta lida" : "Carta não lida"}: ${n.text}`}
                       className="flex w-full items-start gap-2.5 p-3 pb-2 text-left">
-                      <span className="relative mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-black/30">
+                      <span className="letter-icon relative mt-0.5 grid h-9 w-9 shrink-0 place-items-center">
                         <Meta.icon className="h-4.5 w-4.5" style={{ color: Meta.color }} aria-hidden />
                         {!n.read && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-[#e06a4a] ring-2 ring-[#2b2118]" aria-hidden />}
                       </span>
                       <span className={`min-w-0 flex-1 text-[13.5px] leading-snug ${n.read ? "font-medium" : "font-bold"}`}>{n.text}</span>
                     </button>
                     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 pb-2.5 pl-[58px]">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--dim)]">
+                      <span className="letter-meta text-[11px] font-semibold uppercase tracking-wide">
                         {Meta.label} · {n.when}
                       </span>
                       {goTab && (
@@ -2699,6 +2406,13 @@ const MAP_TURQUOISE = "#2e7d8c";
 // azul-noite de antes) — o não explorado é folha ainda em branco
 const MAP_FOG_A = "#d8c094";
 const MAP_FOG_B = "#c9ae7e";
+// minimapa: a névoa é véu translúcido de pergaminho sobre o terreno
+// pintado (rio turquesa, mata e montanhas aparecem esmaecidos, como
+// mapa antigo ainda não tintado) — opaca, ela apagava o mundo inteiro
+// no começo do jogo e o minimapa parecia vazio. O explorado fica em
+// cor cheia; marcadores de lugares continuam só nos descobertos.
+const MINIMAP_FOG_A = "rgba(226,204,158,0.52)";
+const MINIMAP_FOG_B = "rgba(210,182,130,0.6)";
 function parchmentWash(ctx: CanvasRenderingContext2D, W: number, H: number) {
   // véu de aquarela sobre o raster: puxa qualquer bioma p/ o papel
   ctx.fillStyle = "rgba(243,227,188,0.14)";
@@ -2781,7 +2495,7 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
         for (let cy = 0; cy < rows; cy++) {
           for (let cx = 0; cx < cols; cx++) {
             if (bits.get(cx, cy)) continue;
-            fctx.fillStyle = (cx + cy) % 2 === 0 ? MAP_FOG_A : MAP_FOG_B;
+            fctx.fillStyle = (cx + cy) % 2 === 0 ? MINIMAP_FOG_A : MINIMAP_FOG_B;
             fctx.fillRect(cx * cw, cy * ch, cw + 0.6, ch + 0.6);
             // manchinha de papel envelhecido (determinística, no cache)
             if ((cx * 31 + cy * 17) % 7 === 0) {
@@ -2823,7 +2537,7 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
     }
     ctx.fillStyle = MAP_TERRACOTTA; // telhadinhos de terracota
     for (const b of g.buildings) {
-      ctx.fillRect(ox + b.x * sx - 1.1, oy + b.y * sy - 1.1, 2.2, 2.2);
+      ctx.fillRect(ox + b.x * sx - 1.7, oy + b.y * sy - 1.7, 3.4, 3.4);
     }
     for (const regionId of g.villages) {
       const def = REGIONS.find((r) => r.id === regionId);
@@ -2901,21 +2615,24 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
       ctx.strokeStyle = MAP_INK; ctx.lineWidth = 0.8; ctx.stroke();
     }
   }
+  // capital: ponto dourado com anel creme, visível mesmo no celular
+  ctx.fillStyle = MAP_CREAM;
+  ctx.beginPath(); ctx.arc(ox + CAPITAL.x * sx, oy + CAPITAL.y * sy, 6.4, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = MAP_GOLD;
-  ctx.beginPath(); ctx.arc(ox + CAPITAL.x * sx, oy + CAPITAL.y * sy, 3.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(ox + CAPITAL.x * sx, oy + CAPITAL.y * sy, 4.6, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = MAP_INK;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = 1.4;
   ctx.stroke();
   const view = renderer.viewportWorld();
   // janela da câmera: tinta por fora, creme por dentro
   ctx.strokeStyle = MAP_INK;
-  ctx.lineWidth = 2.6;
+  ctx.lineWidth = 3.6;
   ctx.strokeRect(
     Math.max(0, view.x * sx), Math.max(0, view.y * sy),
     Math.min(W, view.w * sx), Math.min(H, view.h * sy),
   );
   ctx.strokeStyle = MAP_CREAM;
-  ctx.lineWidth = 1.2;
+  ctx.lineWidth = 1.7;
   ctx.strokeRect(
     Math.max(0, view.x * sx), Math.max(0, view.y * sy),
     Math.min(W, view.w * sx), Math.min(H, view.h * sy),
@@ -3650,7 +3367,7 @@ function StockPanel(props: {
         <h3 className="font-display flex items-center gap-1.5 text-sm font-black">
           <Package className="h-4.5 w-4.5 text-[var(--accent-bright)]" aria-hidden /> Despensa da coroa
         </h3>
-        <span className="flex items-center gap-1 text-[12px] font-bold text-[#f0c8d8]" aria-label={`Amizade do povo: ${friendshipHearts(snap)} de 10 corações`}>
+        <span className="flex items-center gap-1 text-[12px] font-bold text-[#8a4a3a]" aria-label={`Amizade do povo: ${friendshipHearts(snap)} de 10 corações`}>
           <Heart className="h-4 w-4 fill-[#e06a8a] text-[#e06a8a]" aria-hidden /> {friendshipHearts(snap)}/10
         </span>
         <button type="button" aria-label="Fechar o estoque" onClick={props.onClose}
@@ -5047,7 +4764,7 @@ function GameScreen(props: GameScreenProps) {
         <button
           key={t.id} type="button" aria-pressed={props.tab === t.id}
           onClick={() => { props.setTab(t.id); props.setSelected(null); }}
-          className="btn-ghost flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 py-2.5 text-[12.5px] font-bold"
+          className="btn-ghost flex min-h-11 shrink-0 items-center gap-1.5 px-3 py-2.5 text-[12.5px] font-bold"
         >
           <t.icon className="h-4 w-4" aria-hidden /> {t.label}
           {t.id === "decretos" && snap.decreePoints > 0 && (
@@ -5075,13 +4792,13 @@ function GameScreen(props: GameScreenProps) {
             MALORIA
           </span>
           <div className="flex min-w-0 items-center gap-1.5" title={`${tierName(snap)} · ${WEATHER_LABELS[snap.weather]?.name ?? snap.weather} · ${forecast(snap)}`}>
-            <div className="min-w-0 leading-tight">
-              <p className="truncate font-display text-[12.5px] font-bold sm:text-[13.5px]">
+            <div className="hud-season-block shrink-0 leading-tight">
+              <p className="hud-season font-display font-bold">
                 {SEASONS[snap.season]} · dia {snap.day + 1}
-                <span className="hidden font-body text-[11.5px] font-semibold text-[var(--dim)] sm:inline"> · ano {snap.year} · {tierName(snap)}</span>
+                <span className="hud-season-sub">ano {snap.year} · {tierName(snap)}</span>
               </p>
               <div
-                className="mt-0.5 h-1.5 w-20 overflow-hidden rounded-full bg-black/45 sm:w-36"
+                className="mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-black/45 sm:w-36"
                 role="progressbar" aria-label={`Progresso da estação: dia ${snap.day + 1} de ${SEASON_DAYS}, faltam ${SEASON_DAYS - snap.day} dias para ${(SEASONS[(snap.season + 1) % 4] ?? "").toLowerCase()}`}
                 aria-valuenow={snap.day + 1} aria-valuemin={1} aria-valuemax={SEASON_DAYS}
               >
@@ -5091,10 +4808,9 @@ function GameScreen(props: GameScreenProps) {
                 />
               </div>
             </div>
-            <ForecastStrip snap={snap} variant="chip" onOpen={openForecast} />
           </div>
 
-          <div key={props.feedbackPulse} className={`mx-auto hidden items-center gap-1 min-[560px]:flex md:gap-1.5 ${props.feedbackPulse ? "hud-pulse" : ""}`} aria-label="Recursos essenciais">
+          <div key={props.feedbackPulse} className={`mx-auto hidden items-center gap-1.5 lg:flex ${props.feedbackPulse ? "hud-pulse" : ""}`} aria-label="Recursos essenciais">
             <ResourceChip icon={Coins} label="Ouro" value={fmt(snap.gold)} warn={snap.gold < 0} />
             <ResourceChip icon={Wheat} label={`Comida: ${fmt(snap.food)} de ${fmt(foodCap(snap))}, dura ${Math.floor(snap.food / Math.max(1, snap.pop * 0.065))} dias`}
               value={`${fmt(snap.food)} · ${Math.floor(snap.food / Math.max(1, snap.pop * 0.065))}d`} warn={snap.food < snap.pop * 0.6} />
@@ -5105,7 +4821,7 @@ function GameScreen(props: GameScreenProps) {
             </span>
           </div>
 
-          <div className="ml-auto flex shrink-0 items-center gap-1 min-[560px]:ml-0">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {/* Tempo igual em todo tamanho de tela: botão de pausa
                 (despausar volta à velocidade anterior) + velocidade
                 atual abrindo o popover "Ritmo do reino" com Pausa,
@@ -5127,22 +4843,12 @@ function GameScreen(props: GameScreenProps) {
                     if (speedMenuOpen) setSpeedMenuOpen(false);
                     else { closeFloating("speed"); setSpeedMenuOpen(true); }
                   }}
-                  className={`speed-btn btn-speed-plate flex h-10 min-w-14 items-center justify-center gap-0.5 px-2 text-[12.5px] font-black md:h-11 md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
+                  className={`speed-btn btn-speed-plate flex h-10 min-w-12 items-center justify-center gap-0.5 px-1.5 text-[12.5px] font-black md:h-11 md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
                   {speed === 0 ? "Pausa" : `${speed}x`}
                   <ChevronDown className={`h-3.5 w-3.5 transition-transform ${speedMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
               </div>
             </div>
-            <button ref={resourcesAnchorRef} type="button" aria-haspopup="true" aria-expanded={resourcesOpen}
-              aria-label={resourcesOpen ? "Fechar detalhes dos recursos" : "Ver todos os recursos do reino"}
-              title="Todos os recursos"
-              onClick={() => {
-                if (resourcesOpen) setResourcesOpen(false);
-                else { closeFloating("resources"); setResourcesOpen(true); }
-              }}
-              className="btn-ghost relative grid h-10 w-10 shrink-0 place-items-center rounded-full md:h-11 md:w-11">
-              <Package className="h-4.5 w-4.5" aria-hidden />
-            </button>
             <button type="button" onClick={openInbox}
               aria-label={`Central de cartas: ${props.unreadCount} não lida${props.unreadCount === 1 ? "" : "s"}${(snap.requests ?? []).length ? `, ${(snap.requests ?? []).length} pedido${(snap.requests ?? []).length > 1 ? "s" : ""} do povo` : ""} (tecla N)`}
               title="Central de cartas (tecla N)"
@@ -5185,7 +4891,20 @@ function GameScreen(props: GameScreenProps) {
             </button>
           </div>
         </div>
-        <ForecastStrip snap={snap} variant="row" onOpen={openForecast} />
+        <div className="mt-1.5 flex items-stretch gap-1.5 md:mt-2">
+          <ForecastStrip snap={snap} variant="row" onOpen={openForecast} />
+          <button ref={resourcesAnchorRef} type="button" aria-haspopup="true" aria-expanded={resourcesOpen}
+            aria-label={resourcesOpen ? "Fechar detalhes dos recursos" : "Ver todos os recursos do reino"}
+            title="Todos os recursos"
+            onClick={() => {
+              if (resourcesOpen) setResourcesOpen(false);
+              else { closeFloating("resources"); setResourcesOpen(true); }
+            }}
+            className="btn-ghost hud-stock-btn flex min-h-11 shrink-0 items-center justify-center gap-1.5 px-3 text-[12.5px] font-black">
+            <Package className="h-4.5 w-4.5 shrink-0" aria-hidden />
+            <span className="hidden min-[430px]:inline">Estoque</span>
+          </button>
+        </div>
       </header>
 
       {/* popovers ancorados (padrão único, clamp nas 4 bordas) */}
@@ -5395,7 +5114,7 @@ function GameScreen(props: GameScreenProps) {
             <>
               {/* esquerda: construir, objetivo discreto e urgências compactas.
                   Festa, caravana e o resto esperam na central do sino. */}
-              <div className="absolute left-2 top-2 z-10 flex max-w-[min(320px,calc(100%-76px))] flex-col items-start gap-1.5">
+              <div className="absolute left-2 top-2 z-10 flex w-[min(348px,calc(100%-16px))] flex-col items-start gap-1.5">
                 <div className="flex items-center gap-1.5">
                 <div className="glass flex h-11 shrink-0 items-center gap-0.5 rounded-[10px] px-0.5">
                   <button
@@ -5436,21 +5155,21 @@ function GameScreen(props: GameScreenProps) {
                     if (buildMenuOpen) setBuildMenuOpen(false);
                     else { closeFloating("build"); setBuildMenuOpen(true); }
                   }}
-                  className="glass flex min-h-11 items-center gap-2 rounded-full py-2 pl-3.5 pr-3 text-sm font-black"
+                  className="btn-build-plate flex min-h-12 items-center gap-2 py-2 pl-4 pr-3.5 text-sm font-black"
                 >
                   <Hammer className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden /> Construir
                   <ChevronDown className={`h-4 w-4 transition-transform ${buildMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
                 </div>
                 {emblemNote && (
-                  <p className="glass max-w-full rounded-full px-3 py-1.5 text-[11.5px] font-bold leading-snug" role="status">
+                  <p className="map-chip max-w-full px-3 py-2 text-[11.5px] font-bold leading-snug" role="status">
                     {emblemNote}
                   </p>
                 )}
                 {tool !== "mover" && !buildMenuOpen && (
-                  <div className="glass flex max-w-full items-center gap-1.5 rounded-full py-1.5 pl-3 pr-1.5 text-[12px] font-semibold">
+                  <div className="map-chip flex max-w-full items-center gap-1.5 py-1 pl-3 pr-1 text-[12px] font-semibold">
                     <ActiveToolIcon className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
-                    <span className="truncate">{activeToolLabel}</span>
+                    <span className="min-w-0 break-words leading-snug">{activeToolLabel}</span>
                     <button type="button" aria-label={`Cancelar ferramenta ${activeToolLabel} e voltar a mover o mapa`}
                       onClick={cancelTool}
                       className="-my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10">
@@ -5459,18 +5178,18 @@ function GameScreen(props: GameScreenProps) {
                   </div>
                 )}
                 {!objectiveHidden && tool === "mover" && !snap.threat && !snap.disaster && !props.panelOpen && !buildMenuOpen && (
-                  <div className="glass flex max-w-full items-center gap-1.5 rounded-full py-1.5 pl-2.5 pr-1.5 text-[12px] font-semibold">
-                    <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+                  <div className="next-step-card flex w-full max-w-full items-start gap-1.5 py-1 pl-3 pr-1 text-[12.5px] font-semibold">
+                    <Sparkles className="mt-2.5 h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
                     <button type="button"
                       onClick={() => { closeFloating("panel"); props.setTab("reino"); props.setPanelOpen(true); }}
                       aria-label={`Próximo passo: ${nextStep}. Tocar para abrir a trilha do reino${nextObjective ? `. Objetivo da coroa: ${nextObjective.title}` : ""}`}
-                      className="min-w-0 truncate text-left">
+                      className="min-h-11 min-w-0 flex-1 break-words py-1.5 text-left leading-snug">
                       <span className="font-black text-[var(--accent-bright)]">Próximo passo:</span>{" "}
                       {nextStep}
                     </button>
                     <button type="button" aria-label="Esconder o próximo passo da tela" onClick={() => setObjectiveHidden(true)}
-                      className="-my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10">
-                      <X className="h-3.5 w-3.5" aria-hidden />
+                      className="map-chip-close grid h-11 w-11 shrink-0 place-items-center">
+                      <span className="grid h-7 w-7 place-items-center rounded-full bg-white/12"><X className="h-3.5 w-3.5" aria-hidden /></span>
                     </button>
                   </div>
                 )}
@@ -5512,9 +5231,9 @@ function GameScreen(props: GameScreenProps) {
                   </div>
                 )}
                 {layer !== "nenhuma" && (
-                  <div className="glass flex max-w-full items-center gap-1.5 rounded-full py-1.5 pl-3 pr-1.5 text-[11.5px] font-semibold">
+                  <div className="map-chip flex max-w-full items-center gap-1.5 py-1 pl-3 pr-1 text-[11.5px] font-semibold">
                     <Layers className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
-                    <span className="truncate">
+                    <span className="min-w-0 break-words leading-snug">
                       {layer === "fertilidade" && "Fertilidade: verde gorda · vermelho magra"}
                       {layer === "cobertura" && "Cobertura: azul água · dourado mercado · claro templo"}
                       {layer === "felicidade" && "Felicidade por casa: verde contente · vermelho sofrendo"}
@@ -5538,12 +5257,12 @@ function GameScreen(props: GameScreenProps) {
                     type="button"
                     aria-label="Minimapa em pergaminho, com o não explorado em papel envelhecido: toque para abrir o mapa do mundo em tela cheia"
                     title="Mapa do mundo (J)"
-                    className="minimap-btn glass relative overflow-hidden rounded-2xl p-0.5"
+                    className="minimap-btn relative overflow-hidden"
                     onClick={() => { closeFloating(); setJourneyOpen(true); }}
                   >
-                    <canvas ref={minimapRef} width={248} height={168} className="block h-[52px] w-[76px] rounded-[14px] md:h-[66px] md:w-[96px] xl:h-[84px] xl:w-[124px]" aria-hidden />
-                    <span className="absolute bottom-1 right-1 grid h-5 w-5 place-items-center rounded-md bg-black/60 text-[#ffe9b8]" aria-hidden>
-                      <MapIcon className="h-3.5 w-3.5" />
+                    <canvas ref={minimapRef} width={312} height={216} className="minimap-canvas block h-[74px] w-[108px] md:h-[90px] md:w-[132px] xl:h-[108px] xl:w-[156px]" aria-hidden />
+                    <span className="minimap-label" aria-hidden>
+                      <MapIcon className="h-3.5 w-3.5" /> Mapa
                     </span>
                   </button>
                 )}
@@ -5947,7 +5666,7 @@ function BuildMenu(props: {
           return (
             <button key={c.id} type="button" aria-pressed={cat === c.id} onClick={() => setCat(c.id)}
               aria-label={`${c.name}: ${open} de ${inCat.length} obras liberadas na era ${tierName(snap)}`}
-              className="btn-ghost min-h-11 rounded-full px-3.5 py-2.5 text-[13px] font-bold">
+              className="chip-filter min-h-11 px-3.5 py-2.5 text-[13px] font-bold">
               {c.name} <span className="opacity-70">{open}/{inCat.length}</span>
             </button>
           );
@@ -5971,7 +5690,7 @@ function BuildMenu(props: {
           return (
             <button key={b.id} type="button" disabled={locked}
               onClick={() => props.onPick(b.id)}
-              className={`btn-ghost rounded-2xl p-2.5 text-left ${locked ? "opacity-55 saturate-50" : ""}`}
+              className={`btn-ghost rounded-2xl p-2.5 text-left ${locked ? "btn-locked" : ""}`}
               aria-label={locked
                 ? `${b.name}: bloqueado, libera ao virar ${TIERS[era]?.name} (amplie a Casa Central para ${CENTRAL_LEVELS[era]?.name})`
                 : `Construir ${b.name}: tocar no mapa onde levantar`}>
@@ -5980,12 +5699,12 @@ function BuildMenu(props: {
                   <Icon className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-display text-sm font-bold">
-                    {locked ? "🔒 " : ""}{b.name}{count > 0 ? ` · ${count}` : ""}{building > 0 ? ` · ${building} em obra` : ""}
+                  <span className="block break-words font-display text-sm font-bold leading-tight">
+                    {locked ? <Lock className="btn-locked-icon" aria-hidden /> : null}{b.name}{count > 0 ? ` · ${count}` : ""}{building > 0 ? ` · ${building} em obra` : ""}
                   </span>
                   <span className={`block text-[11.5px] font-semibold ${!locked && !afford ? "text-[#e8a37a]" : "text-[var(--parchment-dim)]"}`}>
                     {locked
-                      ? `🔒 Libera ao virar ${TIERS[era]?.name} · ${b.cost.wood} mad · ${b.cost.stone} pedra${b.cost.iron ? ` · ${b.cost.iron} ferro` : ""} · ${b.cost.gold} ouro`
+                      ? `Libera ao virar ${TIERS[era]?.name} · ${b.cost.wood} mad · ${b.cost.stone} pedra${b.cost.iron ? ` · ${b.cost.iron} ferro` : ""} · ${b.cost.gold} ouro`
                       : `${b.cost.wood} mad · ${b.cost.stone} pedra${b.cost.iron ? ` · ${b.cost.iron} ferro` : ""} · ${b.cost.gold} ouro · ~${b.days}d${afford ? " · dá pra fazer ✓" : ` · ${missing}`}`}
                   </span>
                 </span>
@@ -6095,41 +5814,50 @@ function ForecastStrip(props: {
   const river = riverUI(props.snap);
   const label = `Previsão de 3 dias: ${days.map((d) => `${d.when} ${d.label.toLowerCase()}`).join(", ")}. ${river.label}. Tocar para detalhes do céu e do rio`;
   if (props.variant === "row") {
+    const riverShort = river.label.replace(/^Cheia do rio$/i, "Cheia");
     return (
       <button type="button" onClick={(e) => props.onOpen(e.currentTarget)}
         aria-label={label} title="Previsão de 3 dias e nível do rio"
-        className="mt-1 flex w-full items-center gap-1 rounded-full bg-black/30 px-2 py-1 md:hidden">
-        <span className="shrink-0 text-[10px] font-black uppercase tracking-wide text-[var(--parchment-dim)]">Previsão</span>
+        className="forecast-strip">
         {days.map((d) => (
-          <span key={d.when} className="flex min-w-0 flex-1 items-center justify-center gap-1 text-[11px] font-bold">
-            <WeatherIcon kind={d.kind} className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{d.when} · {d.label}</span>
+          <span key={d.when} className="forecast-cell">
+            <span className="forecast-when">{d.when}</span>
+            <span className="forecast-what">
+              <WeatherIcon kind={d.kind} className="h-4 w-4 shrink-0" />
+              {d.label}
+            </span>
           </span>
         ))}
-        {river.alert && (
-          <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-black text-[#ffc9a8]">
-            <Waves className="h-3.5 w-3.5" aria-hidden /> {river.label}
+        <span className={`forecast-cell forecast-cell--river${river.alert ? " forecast-cell--alert" : ""}`}>
+          <span className="forecast-when">Rio</span>
+          <span className="forecast-what">
+            <Waves className="h-4 w-4 shrink-0" aria-hidden />
+            {riverShort}
           </span>
-        )}
+        </span>
       </button>
     );
   }
   return (
     <button type="button" onClick={(e) => props.onOpen(e.currentTarget)}
       aria-label={label} title="Previsão de 3 dias e nível do rio"
-      className="hidden shrink-0 items-center gap-2.5 rounded-full bg-black/30 px-3 py-1 md:flex">
+      className="forecast-strip forecast-strip--chip">
       {days.map((d) => (
-        <span key={d.when} className="flex items-center gap-1 text-[11.5px] font-bold leading-tight">
-          <WeatherIcon kind={d.kind} className="h-4 w-4" />
-          <span className="hidden xl:inline">{d.when}</span>
-          <span>{d.label}</span>
+        <span key={d.when} className="forecast-cell">
+          <span className="forecast-when">{d.when}</span>
+          <span className="forecast-what">
+            <WeatherIcon kind={d.kind} className="h-4 w-4 shrink-0" />
+            {d.label}
+          </span>
         </span>
       ))}
-      {river.alert && (
-        <span className="flex items-center gap-1 text-[11.5px] font-black text-[#ffc9a8]">
-          <Waves className="h-4 w-4" aria-hidden /> {river.label}
+      <span className={`forecast-cell forecast-cell--river${river.alert ? " forecast-cell--alert" : ""}`}>
+        <span className="forecast-when">Rio</span>
+        <span className="forecast-what">
+          <Waves className="h-4 w-4 shrink-0" aria-hidden />
+          {river.label.replace(/^Cheia do rio$/i, "Cheia")}
         </span>
-      )}
+      </span>
     </button>
   );
 }
@@ -7326,7 +7054,7 @@ function TierLock(props: { snap: GameState; need: number; what: string }) {
   if (props.snap.tier >= props.need) return null;
   return (
     <p className="mb-3 rounded-xl border border-[var(--accent)] bg-[rgba(217,164,65,0.12)] p-3 text-sm leading-snug">
-      🔒 {props.what} é coisa de <strong>{TIERS[props.need]?.name}</strong> — hoje {props.snap.kingdomName} é {tierName(props.snap).toLowerCase()}.
+      <Lock className="btn-locked-icon" aria-hidden />{props.what} é coisa de <strong>{TIERS[props.need]?.name}</strong> — hoje {props.snap.kingdomName} é {tierName(props.snap).toLowerCase()}.
       Cresça população, casas e obras (aba Reino mostra o caminho) para liberar.
     </p>
   );
@@ -9032,7 +8760,7 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
                 props.pushToasts([`Seed deste mundo: ${seedText}`]);
               }
             }}
-            className="btn-ghost rounded-full px-2.5 py-1 text-[11.5px] font-bold">
+            className="chip-filter px-3 py-2 text-[11.5px] font-bold">
             Copiar seed
           </button>
         </p>
