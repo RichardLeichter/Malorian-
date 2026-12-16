@@ -452,6 +452,53 @@ export const ANIMAL_FEET_Y: Record<AnimalKind, number> = {
   vacas: 12, ovelhas: 11, cabras: 12, porcos: 9.5, galinhas: 8.5,
   cavalos: 13, cervos: 13.5, cachorros: 9,
 };
+// ------------------------------------------------- PADRÃO DE ESCALA
+// Tabela ÚNICA de escala do mundo (unidades de mundo, vista lateral):
+// o humano adulto é a referência 1.0 — ~20 de altura (desenho interno
+// de ~43,5 × 0,46 em drawAgent) e ~7 de largura de tronco. TODA
+// criatura nova entra aqui antes de ser desenhada: `scale` multiplica
+// o desenho interno da espécie em drawAnimal (Canvas e bake do Pixi
+// são o mesmo desenho, então os dois renderizadores herdam a escala);
+// altura/dorso/comprimento são o tamanho FINAL no mundo, para conferir
+// contra o humano sem abrir o desenho. Regras: bicho pequeno (galinha,
+// pato, cachorro, porco, ovelha, cabra) fica abaixo do humano em
+// altura E dorso; vaca/cavalo/cervo têm corpo maior e dorso a ~0,75 do
+// humano, cabeça no máximo um pouco acima (cavalo/cervo com galhada);
+// filhote = 0,68 do adulto da espécie. Teste em
+// tests/world-scale.test.ts trava estas relações.
+export const WORLD_SCALE = {
+  humano: { height: 20, width: 7, crianca: 0.66, velho: 0.94, soldado: 1.05 },
+  animais: {
+    galinhas: { scale: 0.34, height: 7.8, back: 5.9, length: 9.5 },
+    cachorros: { scale: 0.5, height: 12, back: 8.4, length: 19 },
+    porcos: { scale: 0.52, height: 10.5, back: 9.9, length: 21 },
+    ovelhas: { scale: 0.58, height: 12.6, back: 12.6, length: 21.5 },
+    cabras: { scale: 0.55, height: 16, back: 12.2, length: 22.5 },
+    cervos: { scale: 0.58, height: 17.7, back: 14.2, length: 23.8 },
+    vacas: { scale: 0.64, height: 19.2, back: 15.1, length: 30.7 },
+    cavalos: { scale: 0.62, height: 22.1, back: 15.5, length: 32.2 },
+  } as Record<AnimalKind, { scale: number; height: number; back: number; length: number }>,
+  // fora do rebanho, mesma régua: pato do lago, lobo da ameaça e a
+  // carroça (caixa+capota ~27 de comprimento, cavalo de tração na
+  // escala da espécie com opts.scale ~0,92–0,95, nunca número solto)
+  pato: { scale: 0.48, height: 6.4, length: 11.5 },
+  lobo: { scale: 0.55, height: 13.8, length: 23.6 },
+  carroca: { length: 27, height: 24 },
+} as const;
+export function animalWorldSize(kind: string, youngScale = 1) {
+  const t = WORLD_SCALE.animais[animalKindOf(kind)];
+  return {
+    scale: t.scale * youngScale,
+    height: t.height * youngScale,
+    back: t.back * youngScale,
+    length: t.length * youngScale,
+  };
+}
+// Raio da sombra de chão: metade do comprimento final (acompanha a
+// tabela em Canvas, Pixi e LOD, sem número solto por chamador).
+export function animalShadowRx(kind: string, youngScale = 1): number {
+  return animalWorldSize(kind, youngScale).length * 0.46;
+}
 export interface AnimalPalette {
   body: string;   // pelagem principal
   belly: string;  // barriga/focinho claro
@@ -3982,7 +4029,7 @@ export class Renderer {
         const a = duckAng - i * 0.16;
         const dx = LAKE.x + Math.cos(a) * LAKE.rx * 0.5, dy = LAKE.y + 6 + Math.sin(a) * LAKE.ry * 0.42;
         const dir = Math.cos(a + Math.PI / 2) > 0 ? 1 : -1;
-        const sc = i === 0 ? 1 : 0.55;
+        const sc = WORLD_SCALE.pato.scale * (i === 0 ? 1 : 0.55);
         ctx.save();
         ctx.translate(dx, dy + Math.sin(this.time * 2.6 + i * 2) * 0.9);
         ctx.scale(dir * sc, sc);
@@ -4725,7 +4772,7 @@ export class Renderer {
         ctx.fillStyle = "rgba(240,244,255,0.85)";
         ctx.font = "800 10px Nunito, system-ui, sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("z", a.x + 12, a.y - 16 + Math.sin(this.time * 1.6 + a.seed) * 1.6);
+        ctx.fillText("z", a.x + 9, a.y - 12 + Math.sin(this.time * 1.6 + a.seed) * 1.6);
       }
     }
   }
@@ -4751,8 +4798,8 @@ export class Renderer {
       // sem seed/pose — uma textura por espécie no cache do Pixi),
       // mas já com o sinal que identifica: crista, chifre, crina, lã…
       const c = animalPalette(k, 0);
-      const w = k === "galinhas" ? 8 : k === "cachorros" ? 12
-        : k === "vacas" || k === "cavalos" ? 17 : 13.5;
+      // marcador na mesma régua: largura = comprimento final da tabela
+      const w = WORLD_SCALE.animais[k].length / 1.5;
       ctx.save();
       ctx.translate(x, y);
       ctx.scale(dir, 1);
@@ -4809,16 +4856,19 @@ export class Renderer {
     }
     const pose = opts?.pose
       ?? animalPose(this.time, seed, graze ? 1 : 0, k);
-    const sc = opts?.scale ?? 1;
+    // opts.scale é RELATIVO à espécie (filhote 0,68, tração ~0,92):
+    // a escala absoluta vem sempre da tabela WORLD_SCALE
+    const rel = opts?.scale ?? 1;
+    const sc = rel * WORLD_SCALE.animais[k].scale;
     const detail = this.entityLod === 2;
     ctx.save();
     // pé no chão mesmo escalado (filhote/carroça): compensa a origem
-    ctx.translate(x, y + (1 - sc) * feet);
+    ctx.translate(x, y + feet * (WORLD_SCALE.animais[k].scale - sc));
     ctx.scale(dir * sc, sc);
     if (opts?.shadow ?? detail) {
-      const rx = k === "galinhas" ? 8 : k === "cachorros" ? 11
-        : k === "vacas" || k === "cavalos" ? 17 : 14;
-      this.shadow(0, feet + 1.6, rx, 3.6, 0.24);
+      // sombra dentro do desenho escalado: raio interno que, × sc,
+      // vira animalShadowRx no mundo
+      this.shadow(0, feet + 1.6, animalShadowRx(k, rel) / sc, 3.6, 0.24);
     }
     const ink = "rgba(58,40,24,0.38)";
     const ellF = (ex: number, ey: number, rx: number, ry: number,
@@ -5534,7 +5584,7 @@ export class Renderer {
         const dir = capX() >= def.from.x ? 1 : -1;
         ctx.save();
         ctx.translate(lx, ly);
-        ctx.scale(dir, 1);
+        ctx.scale(dir * WORLD_SCALE.lobo.scale, WORLD_SCALE.lobo.scale);
         this.shadow(0, 9, 13, 3.6, 0.26);
         ctx.strokeStyle = "#5d5d66";
         ctx.lineWidth = 3.2;
@@ -7850,28 +7900,29 @@ export class Renderer {
         for (let i = 0; i < 2; i++) {
           const dx = b.x - 17 + i * 38, dy = b.y + h / 2 + 30;
           const swing = Math.sin(this.time * 3.4 + i * 2.4);
-          this.shadow(dx, dy + 3, 8, 3, 0.26);
+          // mesma régua do humano adulto (~20 de altura, WORLD_SCALE)
+          this.shadow(dx, dy + 3, 7, 2.6, 0.26);
           ctx.fillStyle = "#a83232";
-          this.rr(dx - 5, dy - 13, 10, 12, 3);
+          this.rr(dx - 4, dy - 10.5, 8, 9.5, 2.4);
           ctx.fill();
           ctx.fillStyle = "#e8b88a";
-          this.circ(dx, dy - 18, 4.6);
+          this.circ(dx, dy - 14.5, 3.7);
           ctx.fill();
           ctx.fillStyle = "#b8bcc2";
-          ctx.fillRect(dx - 5, dy - 24, 10, 4.6);
+          ctx.fillRect(dx - 4, dy - 19.2, 8, 3.7);
           ctx.strokeStyle = "#8a6a45";
-          ctx.lineWidth = 2.8;
+          ctx.lineWidth = 2.4;
           ctx.beginPath();
-          ctx.moveTo(dx + 5, dy - 10);
-          ctx.lineTo(dx + 5 + Math.cos(swing * 0.9 - 0.4) * 13,
-            dy - 10 + Math.sin(swing * 0.9 - 0.4) * 13);
+          ctx.moveTo(dx + 4, dy - 8);
+          ctx.lineTo(dx + 4 + Math.cos(swing * 0.9 - 0.4) * 10.5,
+            dy - 8 + Math.sin(swing * 0.9 - 0.4) * 10.5);
           ctx.stroke();
           // escudo de treino no outro braço
           ctx.fillStyle = "#7d5a36";
-          this.rr(dx - 11, dy - 13, 6.4, 10, 2.4);
+          this.rr(dx - 9, dy - 10.5, 5.2, 8, 2);
           ctx.fill();
           ctx.fillStyle = "#d9a441";
-          this.circ(dx - 7.8, dy - 8, 1.8);
+          this.circ(dx - 6.4, dy - 6.5, 1.5);
           ctx.fill();
         }
         // placa com espadas cruzadas sobre a porta
@@ -8799,8 +8850,9 @@ export class Renderer {
     }
     const walking = a.mode === "walk";
     const working = a.mode === "work";
-    const scale = (a.role === "crianca" ? 0.66 : a.role === "soldado" ? 1.05
-      : a.ageKind === "velho" ? 0.94 : 1) * 0.46 * a.heightK;
+    const scale = (a.role === "crianca" ? WORLD_SCALE.humano.crianca
+      : a.role === "soldado" ? WORLD_SCALE.humano.soldado
+      : a.ageKind === "velho" ? WORLD_SCALE.humano.velho : 1) * 0.46 * a.heightK;
     const bob = walking
       ? Math.abs(Math.sin(a.phase)) * 2.6
       : working
@@ -10852,7 +10904,7 @@ export class Renderer {
       for (const [hx, hseed] of [[16, 34], [34, 18]] as const) {
         this.drawAnimal("cavalos", hx, -3.5, 1, false, hseed, {
           pose: animalPose(this.time * 3.2, hseed, 0, "cavalos"),
-          scale: 0.55, shadow: false, marker: false,
+          scale: 0.92, shadow: false, marker: false,
         });
       }
       // carroça coberta com carga e bandeirinha da coroa
@@ -10884,7 +10936,7 @@ export class Renderer {
         for (const [ex, eseed] of [[-52, 13], [-68, 31]] as const) {
           this.drawAnimal("cavalos", ex, -3, 1, false, eseed, {
             pose: animalPose(this.time * 3.4, eseed, 0, "cavalos"),
-            scale: 0.52, shadow: false, marker: false,
+            scale: 0.9, shadow: false, marker: false,
           });
           // manta, cavaleiro de elmo e espada
           ctx.fillStyle = "#a83232";
@@ -11309,7 +11361,7 @@ export class Renderer {
       // cavalo de tração: mesmo desenhista do rebanho, em trote
       this.drawAnimal("cavalos", 22, -3, 1, false, 22, {
         pose: animalPose(t * 3.2, 22, 0, "cavalos"),
-        scale: 0.58, shadow: false, marker: false,
+        scale: 0.95, shadow: false, marker: false,
       });
       // rédea do focinho até o cocheiro
       ctx.strokeStyle = "#5d422a";
@@ -11662,9 +11714,10 @@ export class Renderer {
     const out: EntSprite[] = [];
     for (const a of this.herdPlacements(s)) {
       if (lod === 0) {
+        const mw = WORLD_SCALE.animais[a.kind].length + 16;
         out.push({
           kind: `animal-marker:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
-          w: 44, h: 36, anchorFx: 0.5, anchorFy: 0.78,
+          w: mw, h: mw * 0.82, anchorFx: 0.5, anchorFy: 0.78,
           key: animalMarkerKey(a.kind),
           flipX: a.dir < 0,
           draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, false, a.seed,
@@ -11675,18 +11728,20 @@ export class Renderer {
       // chave = espécie + variante de pelagem + pastar + pose (2
       // quadros): teto de 16 texturas por espécie, sem seed na chave.
       // Filhote escala o sprite (mesma textura), com o pé compensado.
+      // Caixa do sprite e sombra derivam da tabela de escala.
       const sc = animalYoungScale(a.seed);
       const bucket = animalPoseBucket(this.time, a.seed, a.kind);
       out.push({
         kind: `animal:${a.kind}`,
-        x: a.x, y: a.y + ANIMAL_FEET_Y[a.kind] * (1 - sc), sortY: a.y + 4,
-        w: 76 * sc, h: 64 * sc, anchorFx: 0.5, anchorFy: 0.74,
+        x: a.x,
+        y: a.y + ANIMAL_FEET_Y[a.kind] * WORLD_SCALE.animais[a.kind].scale * (1 - sc),
+        sortY: a.y + 4,
+        w: (WORLD_SCALE.animais[a.kind].length + 26) * sc,
+        h: (WORLD_SCALE.animais[a.kind].height + 22) * sc, anchorFx: 0.5, anchorFy: 0.74,
         key: animalBakeKey(a.kind, a.seed, a.graze, this.time),
         flipX: a.dir < 0,
-        shadowRx: lod === 2
-          ? (a.kind === "galinhas" ? 8.5 : a.kind === "vacas" || a.kind === "cavalos" ? 17 : 14) * sc
-          : 0,
-        shadowRy: lod === 2 ? 4.6 * sc : 0,
+        shadowRx: lod === 2 ? animalShadowRx(a.kind, sc) : 0,
+        shadowRy: lod === 2 ? 3.2 * sc : 0,
         shadowAlpha: 0.24,
         draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, a.graze, a.seed, {
           pose: animalBakedPose(bucket, a.graze), scale: 1,
@@ -11763,9 +11818,10 @@ export class Renderer {
     const out: EntSprite[] = [];
     for (const a of this.ambientAnimalPlacements()) {
       if (lod === 0) {
+        const mw = WORLD_SCALE.animais[a.kind].length + 16;
         out.push({
           kind: `animal-marker:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
-          w: 44, h: 36, anchorFx: 0.5, anchorFy: 0.78,
+          w: mw, h: mw * 0.82, anchorFx: 0.5, anchorFy: 0.78,
           key: animalMarkerKey(a.kind),
           flipX: a.dir < 0,
           draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, false, a.seed,
@@ -11775,16 +11831,18 @@ export class Renderer {
       }
       const sc = animalYoungScale(a.seed);
       const bucket = animalPoseBucket(this.time, a.seed, a.kind);
-      const dog = a.kind === "cachorros";
       out.push({
         kind: `animal:${a.kind}`,
-        x: a.x, y: a.y + ANIMAL_FEET_Y[a.kind] * (1 - sc), sortY: a.y + 4,
-        w: (dog ? 62 : 76) * sc, h: (dog ? 50 : 64) * sc,
+        x: a.x,
+        y: a.y + ANIMAL_FEET_Y[a.kind] * WORLD_SCALE.animais[a.kind].scale * (1 - sc),
+        sortY: a.y + 4,
+        w: (WORLD_SCALE.animais[a.kind].length + 26) * sc,
+        h: (WORLD_SCALE.animais[a.kind].height + 22) * sc,
         anchorFx: 0.5, anchorFy: 0.74,
         key: animalBakeKey(a.kind, a.seed, a.graze, this.time),
         flipX: a.dir < 0,
-        shadowRx: lod === 2 ? (dog ? 11 : 15) * sc : 0,
-        shadowRy: lod === 2 ? 4.2 * sc : 0,
+        shadowRx: lod === 2 ? animalShadowRx(a.kind, sc) : 0,
+        shadowRy: lod === 2 ? 3.2 * sc : 0,
         shadowAlpha: 0.24,
         draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, a.graze, a.seed, {
           pose: animalBakedPose(bucket, a.graze), scale: 1,
@@ -11988,7 +12046,7 @@ export class Renderer {
     const bob = Math.abs(Math.sin(phase)) * 2.2;
     ctx.save();
     ctx.translate(x, y);
-    ctx.scale(dir * 0.52, 0.52);
+    ctx.scale(dir * 0.46, 0.46); // mesma régua do humano adulto
     this.shadow(0, 7, 9.4, 3.6, 0.3);
     const cloak = thief ? "#2c2c34" : "#3f6a42";
     const cloakDark = thief ? "#1c1c22" : "#2e5232";

@@ -1886,7 +1886,7 @@ function MenuScreen(props: {
                             <button type="button"
                               onClick={() => { props.onDelete(world.id); setConfirmDeleteId(null); }}
                               aria-label={`Confirmar exclusão do mundo ${world.name}`}
-                              className="btn-block shrink-0 px-3 py-2 text-[13px]">Excluir</button>
+                              className="btn-danger shrink-0 px-3 py-2 text-[13px]">Excluir</button>
                             <button type="button" onClick={() => setConfirmDeleteId(null)}
                               className="btn-block-ghost shrink-0 px-3 py-2 text-[13px]">Cancelar</button>
                           </div>
@@ -4751,13 +4751,13 @@ function GameScreen(props: GameScreenProps) {
                 atual abrindo o popover "Ritmo do reino" com Pausa,
                 1x, 2x, 4x, 12x e 30x. Sem fileira solta no HUD. */}
             <div className="speed-control relative">
-              <div className="flex items-center gap-0.5 rounded-full bg-black/30 p-0.5 md:gap-1 md:p-1" role="group" aria-label="Velocidade do tempo">
+              <div className="speed-plate-group flex items-center gap-1 p-1 md:gap-1.5" role="group" aria-label="Velocidade do tempo">
                 <button type="button"
                   aria-label={speed === 0 ? "Retomar o tempo na velocidade anterior (espaço)" : "Pausar o tempo (espaço)"}
                   title={speed === 0 ? "Retomar (espaço)" : "Pausar (espaço)"}
                   aria-pressed={speed === 0}
                   onClick={() => { if (speed === 0) props.resumeSpeed(); else props.setSpeed(0); setSpeedMenuOpen(false); }}
-                  className={`speed-btn grid h-10 min-w-10 place-items-center rounded-full px-1.5 md:h-11 md:min-w-11 ${speed === 0 ? "speed-btn-active" : ""}`}>
+                  className={`speed-btn btn-iron-round grid h-10 min-w-10 place-items-center rounded-full px-1.5 md:h-11 md:min-w-11 ${speed === 0 ? "speed-btn-active" : ""}`}>
                   {speed === 0 ? <Play className="h-4 w-4" aria-hidden /> : <Pause className="h-4 w-4" aria-hidden />}
                 </button>
                 <button ref={speedAnchorRef} type="button" aria-haspopup="true" aria-expanded={speedMenuOpen}
@@ -4767,7 +4767,7 @@ function GameScreen(props: GameScreenProps) {
                     if (speedMenuOpen) setSpeedMenuOpen(false);
                     else { closeFloating("speed"); setSpeedMenuOpen(true); }
                   }}
-                  className={`speed-btn flex h-10 min-w-14 items-center justify-center gap-0.5 rounded-full px-2 text-[12.5px] font-black md:h-11 md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
+                  className={`speed-btn btn-speed-plate flex h-10 min-w-14 items-center justify-center gap-0.5 px-2 text-[12.5px] font-black md:h-11 md:min-w-16 md:text-[13.5px] ${speed > 0 ? "speed-btn-active" : ""}`}>
                   {speed === 0 ? "Pausa" : `${speed}x`}
                   <ChevronDown className={`h-3.5 w-3.5 transition-transform ${speedMenuOpen ? "rotate-180" : ""}`} aria-hidden />
                 </button>
@@ -5397,7 +5397,7 @@ function GameScreen(props: GameScreenProps) {
         ))}
         <button type="button" onClick={openInbox}
           aria-label={`Central de cartas: ${props.unreadCount} não lidas`}
-          className="btn-ghost relative flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-0 px-0 py-2 text-[11px] font-bold">
+          className="btn-leather relative flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0 py-2 text-[11px] font-bold">
           <Bell className={`h-5 w-5 ${props.unreadCount > 0 ? "bell-wiggle text-[var(--accent-bright)]" : ""}`} aria-hidden />
           Cartas
           {props.unreadCount > 0 && (
@@ -6924,7 +6924,7 @@ function SelectionPanel(props: GameScreenProps & { snap: GameState; agentInfo?: 
                 doAction((g) => demolishBuilding(g, building.slotId));
                 setSelected(null);
               }}
-              className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${confirmDemolish ? "bg-[#b83a32] font-bold text-white" : "btn-ghost text-[#e8a37a]"}`}
+              className={`btn-danger flex items-center justify-center gap-2 px-3 py-2.5 text-sm ${confirmDemolish ? "btn-danger-confirm font-bold" : ""}`}
               aria-label={confirmDemolish
                 ? `Confirmar demolição de ${buildingById(building.type)?.name}`
                 : `Demolir ${buildingById(building.type)?.name}`}>
