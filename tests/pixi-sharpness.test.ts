@@ -157,12 +157,12 @@ describe("câmera e backdrop", () => {
 });
 
 describe("contrato de amostragem no fonte (sem blur, sem listra)", () => {
-  it("linear + mipmaps + anisotropia + clamp, nunca nearest/repeat", () => {
+  it("linear suave + nearest blocado Minecraft, mipmaps, clamp, nunca repeat", () => {
     expect(PIXI_TEXTURE_SCALE_MODE).toBe("linear");
     expect(PIXI_TEXTURE_MAX_ANISOTROPY).toBe(2); // mipmap basta; aniso 4 custava banda
     expect(pixiSource).toContain("autoGenerateMipmaps: true");
     expect(pixiSource).toContain('addressMode: "clamp-to-edge"');
-    expect(pixiSource).not.toContain('"nearest"');
+    expect(pixiSource).toContain('PIXI_BLOCK_SCALE_MODE = "nearest"');
     expect(pixiSource).not.toContain('"repeat"');
   });
 

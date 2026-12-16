@@ -25,6 +25,8 @@ import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIO
 import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, riverState as engineRiverState, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
 import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
 import { navSnapshotOf } from "./sim-core";
+import { keepByHash, tileHash, zoomOutPolicy } from "./chunk-world";
+export { zoomOutPolicy, DirtyChunks, ByteLru, TILE_KINDS, tilePixel, atlasUv } from "./chunk-world";
 import { requestRoutes } from "./sim-client";
 import {
 BUILD_GRID_STEP, ChunkStreamer, LOD_NAMES, ParticlePool,
@@ -4226,9 +4228,13 @@ export class Renderer {
             + Math.imul(cellY + 1, 668265263)) >>> 9) % 100 / 100;
           const blockShade = 0.93 + blockHash * 0.13
             + ((cellX + cellY) % 2 === 0 ? 0.012 : -0.012);
-          r = sr[co]! * blockShade;
-          g = sg[co]! * blockShade;
-          b = sb[co]! * blockShade;
+          // textura blocada Minecraft/Terraria: pixel de 2,5un com
+          // 4 tons determinísticos sobre a célula (atlas tilePixel)
+          const pxHash = tileHash(Math.floor(wx / 2.5), Math.floor(wy / 2.5), 41);
+          const pixShade = blockShade * (0.9 + Math.floor(pxHash * 4) * 0.055);
+          r = sr[co]! * pixShade;
+          g = sg[co]! * pixShade;
+          b = sb[co]! * pixShade;
         }
         const o = (j * pw + i) * 4;
         px[o] = Math.max(0, Math.min(255, r));
@@ -6856,6 +6862,7 @@ export class Renderer {
   collectEntities(s: GameState, pal: Palette, selected: string | null): EntSprite[] {
     const ents: EntSprite[] = [];
     const lod = this.entityLod;
+    const policy = zoomOutPolicy(this.scale, this.adaptiveQuality().detail);
     // contadores de culling: candidatas examinadas x desenhadas
     let considered = 0;
     let agentsDrawn = 0;
@@ -6911,6 +6918,7 @@ export class Renderer {
         continue;
       }
       if (t.inForest && t.v > forestKeep) continue;
+      if (!keepByHash(t.x, t.y, policy.treeKeep)) continue; // zoom out: resto lê no chunk
       if (nearClearings.some((r) => inRect(t.x, t.y, r, 4))) continue;
       if (nearFields.some((f) => inRect(t.x, t.y, f, 6))) continue;
       if (nearBuildings.some((b) => Math.hypot(b.x - t.x, b.y - t.y) < 36)) continue;
@@ -7079,6 +7087,7 @@ export class Renderer {
       considered += 1;
       if (a.inside) continue;
       if (!inView(a.x, a.y)) continue;
+      if (agentsDrawn >= policy.agentCap) continue;
       agentsDrawn += 1;
       if (lod === 0) {
         ents.push({
@@ -13849,8 +13858,10 @@ export class Renderer {
         bg: "rgba(46,34,22,0.9)", padX: 17, padY: 7,
       });
     }
-    this.drawStats.labelsDrawn = out.length;
-    return out;
+    // zoom out: teto de rótulos (capital/regiões primeiro na lista)
+    const capped = out.slice(0, zoomOutPolicy(this.scale).labelCap + 6);
+    this.drawStats.labelsDrawn = capped.length;
+    return capped;
   }
 
   // Pontos de tocha/lamparina (halo quente nos dois modos à noite):

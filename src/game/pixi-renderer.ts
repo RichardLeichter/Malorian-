@@ -69,6 +69,9 @@ export const PIXI_RESOLUTION_CAP = 2.5;
 export const PIXI_BACKING_PIXEL_BUDGET = 4_200_000;
 export const PIXI_PHOTO_PIXEL_BUDGET = 9_000_000;
 export const PIXI_TEXTURE_SCALE_MODE = "linear" as const;
+// Estética bloco Minecraft/Terraria: chunk/entidade em nearest (pixel
+// nítido, sem borrão); gradiente radial continua linear.
+export const PIXI_BLOCK_SCALE_MODE = "nearest" as const;
 export const PIXI_TEXTURE_MAX_ANISOTROPY = 2;
 export const PIXI_ENTITY_TEXTURE_MAX_PX = 896;
 export const PIXI_ENTITY_TEXTURE_BYTE_CAP = 48 * 1024 * 1024;
@@ -291,7 +294,7 @@ function parseCssColor(css: string): { color: number; alpha: number } {
   return { color: 0xffffff, alpha: 1 };
 }
 
-function canvasTexture(canvas: HTMLCanvasElement): Texture {
+function canvasTexture(canvas: HTMLCanvasElement, blocky = false): Texture {
   // Original é suave: linear (nearest seria outra identidade), com
   // mipmaps+anisotropia para minificar sem apagar detalhe nem
   // cintilar no arrasto — o padrão do Pixi é SEM mipmap. clamp-to-edge
@@ -300,9 +303,9 @@ function canvasTexture(canvas: HTMLCanvasElement): Texture {
   return new Texture({
     source: new CanvasSource({
       resource: canvas,
-      scaleMode: PIXI_TEXTURE_SCALE_MODE,
+      scaleMode: blocky ? PIXI_BLOCK_SCALE_MODE : PIXI_TEXTURE_SCALE_MODE,
       autoGenerateMipmaps: true,
-      maxAnisotropy: PIXI_TEXTURE_MAX_ANISOTROPY,
+      maxAnisotropy: blocky ? 1 : PIXI_TEXTURE_MAX_ANISOTROPY,
       addressMode: "clamp-to-edge",
       alphaMode: "premultiply-alpha-on-upload",
     }),
@@ -548,7 +551,7 @@ export class PixiRenderer {
       width: Math.max(2, renderer.viewW),
       height: Math.max(2, renderer.viewH),
       background: 0x241a10, // fora do mundo, como no original
-      preference: "webgl",
+      preference: (typeof location !== "undefined" && new URLSearchParams(location.search).get("gpu") === "webgpu" ? "webgpu" : "webgl") as "webgl" | "webgpu",
       powerPreference: "high-performance",
       // MSAA só compensa em resolução baixa: com backing em DPR a
       // borda já nasce no pixel físico e o antialias custaria banda
@@ -715,7 +718,7 @@ export class PixiRenderer {
     if (!priority && this.bakeSpentMs > q.bakeBudgetMs) return null;
     const t0 = performance.now();
     const canvas = this.renderer.bakeEnt(ent, ss);
-    const texture = canvasTexture(canvas);
+    const texture = canvasTexture(canvas, true);
     this.bakeSpentMs += performance.now() - t0;
     const bytes = Math.ceil(canvas.width * canvas.height * 4 * 1.34);
     this.textureCache.set(key, { texture, used: this.frameCount, bytes });
@@ -748,14 +751,14 @@ export class PixiRenderer {
       if (!entry) {
         if (!uploadRoom) continue;
         this.chunkUploads += 1;
-        const sprite = new Sprite(canvasTexture(chunk.canvas));
+        const sprite = new Sprite(canvasTexture(chunk.canvas, true));
         layer.addChild(sprite);
         entry = { sprite, canvas: chunk.canvas };
         map.set(chunk.id, entry);
       } else if (entry.canvas !== chunk.canvas && uploadRoom) {
         this.chunkUploads += 1;
         const old = entry.sprite.texture;
-        entry.sprite.texture = canvasTexture(chunk.canvas);
+        entry.sprite.texture = canvasTexture(chunk.canvas, true);
         entry.canvas = chunk.canvas;
         old.destroy(true);
       }
@@ -846,11 +849,11 @@ export class PixiRenderer {
       if (layer?.backdrop && layer.backdrop !== this.backdropCanvas) {
         this.backdropCanvas = layer.backdrop;
         if (!this.backdropSprite) {
-          this.backdropSprite = new Sprite(canvasTexture(layer.backdrop));
+          this.backdropSprite = new Sprite(canvasTexture(layer.backdrop, true));
           this.terrainLayer.addChildAt(this.backdropSprite, 0);
         } else {
           const old = this.backdropSprite.texture;
-          this.backdropSprite.texture = canvasTexture(layer.backdrop);
+          this.backdropSprite.texture = canvasTexture(layer.backdrop, true);
           old.destroy(true);
         }
       }
@@ -1115,7 +1118,7 @@ export class PixiRenderer {
       if (!cached || cached.bucket !== bucket
         || Math.abs(cached.ss - ss) > 0.35) {
         const canvas = r.bakeRegion(region, ss, scene.draw);
-        const texture = canvasTexture(canvas);
+        const texture = canvasTexture(canvas, true);
         if (cached) cached.texture.destroy(true);
         this.sceneCache.set(scene.key, { texture, bucket, ss });
         sprite.texture = texture;
