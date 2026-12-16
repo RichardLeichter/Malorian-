@@ -86,15 +86,34 @@ export const entityAwake = (
 // ---- Atlas blocado Minecraft/Terraria (desenhado em código) ----
 // Tiles 16x16 de pixels com ruído determinístico por pixel: mesma
 // textura em qualquer chunk, sem emenda, assada 1x no atlas.
+// Tiles aprovados pelo Richard (modelos-textura.png): 32x32, 4 tons +
+// estrutura, cores exatas do modelo. Trocar textura = trocar esta tabela.
 export type TileKind = "grama" | "terra" | "pedra" | "areia" | "neve"
-  | "agua" | "tabuas" | "tijolo" | "telhado" | "folhas" | "tronco" | "pedregulho";
-export const TILE_KINDS: TileKind[] = ["grama", "terra", "pedra", "areia", "neve", "agua", "tabuas", "tijolo", "telhado", "folhas", "tronco", "pedregulho"];
-export const TILE_BASE: Record<TileKind, [number, number, number]> = {
-  grama: [156, 196, 94], terra: [134, 96, 67], pedra: [128, 128, 128],
-  areia: [219, 207, 163], neve: [240, 248, 248], agua: [77, 163, 184],
-  tabuas: [168, 136, 82], tijolo: [150, 97, 83], telhado: [172, 74, 52],
-  folhas: [56, 118, 38], tronco: [106, 84, 50], pedregulho: [110, 110, 110],
+  | "agua" | "tabuas" | "tijolo" | "telhado" | "folhas" | "tronco" | "pedregulho"
+  | "ouro" | "esmeralda" | "pantano" | "deserto";
+export const TILE_KINDS: TileKind[] = ["grama", "terra", "pedra", "areia", "neve", "agua", "tabuas", "tijolo", "telhado", "folhas", "tronco", "pedregulho", "ouro", "esmeralda", "pantano", "deserto"];
+const hex = (h: string): [number, number, number] =>
+  [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+export const TILE_TONES: Record<TileKind, string[]> = {
+  grama: ["#7cbc58", "#5f9c42", "#8cc868", "#4e8a38"],
+  terra: ["#9a7044", "#7a5430", "#a87e52", "#5d4028"],
+  pedra: ["#9da2a8", "#7d8288", "#adb2b8", "#6a6f76"],
+  areia: ["#eedcae", "#d5be86", "#f6e8bc", "#c9ae74"],
+  neve: ["#ffffff", "#e2e8ee", "#f6f9fb", "#d2dae2"],
+  agua: ["#4fb0e0", "#2f8cbc", "#6ac2ec", "#bdeaf7"],
+  tabuas: ["#b98c5e", "#977046", "#c99a6a", "#6e5233"],
+  tijolo: ["#b86850", "#98503c", "#c4765c", "#7a4030"],
+  telhado: ["#c05a34", "#a84a2a", "#d06840", "#8a3a20"],
+  folhas: ["#5d9c44", "#3f7830", "#6fae4e", "#2f6428"],
+  tronco: ["#7d5f3c", "#5d4630", "#8a6a45", "#4a3826"],
+  pedregulho: ["#8d9299", "#6a6f76", "#9da2a8", "#565b62"],
+  ouro: ["#9da2a8", "#7d8288", "#adb2b8", "#f2c14e"],
+  esmeralda: ["#9da2a8", "#7d8288", "#adb2b8", "#2ecc71"],
+  pantano: ["#6a8a50", "#4e6a38", "#7a9a5c", "#3f5a30"],
+  deserto: ["#f2d69c", "#dcb878", "#f8e2ae", "#c9a86a"],
 };
+export const TILE_BASE: Record<TileKind, [number, number, number]> =
+  Object.fromEntries(TILE_KINDS.map((k) => [k, hex(TILE_TONES[k][0]!)])) as Record<TileKind, [number, number, number]>;
 export function tileHash(x: number, y: number, salt = 0): number {
   let h = Math.imul(x + 1, 374761393) + Math.imul(y + 1, 668265263)
     + Math.imul(salt + 1, 2246822519);
@@ -104,22 +123,22 @@ export function tileHash(x: number, y: number, salt = 0): number {
 // Cor de um pixel do tile: ruído em 4 tons + estrutura (tábua/tijolo/
 // telha têm fileiras; grama tem topo claro; folhas têm buracos escuros).
 export function tilePixel(kind: TileKind, px: number, py: number, seed = 0): [number, number, number] {
-  const [r, g, b] = TILE_BASE[kind];
+  const tones = TILE_TONES[kind];
   const n = tileHash(px, py, seed + kind.length * 31);
-  let k = 0.86 + Math.floor(n * 4) * 0.09; // 4 tons blocados
-  if (kind === "tabuas" && py % 4 === 3) k *= 0.72;
-  if (kind === "tabuas" && (px + (py >> 2) * 8) % 16 === 0) k *= 0.8;
-  if (kind === "tijolo" && (py % 4 === 3 || (px + ((py >> 2) % 2) * 4) % 8 === 7)) k *= 0.78;
-  if (kind === "telhado" && py % 5 === 4) k *= 0.7;
-  if (kind === "telhado" && px % 4 === 3) k *= 0.88;
-  if (kind === "folhas" && n > 0.82) k *= 0.55;
-  if (kind === "pedregulho" && (px % 5 === 0 || py % 5 === 0)) k *= 0.74;
-  if (kind === "tronco" && px % 4 === 0) k *= 0.74;
-  if (kind === "agua" && (py + ((px >> 2) % 2)) % 6 === 0) k *= 1.22;
-  return [Math.min(255, r * k), Math.min(255, g * k), Math.min(255, b * k)];
+  let tone = n < 0.45 ? tones[0]! : tones[Math.floor(tileHash(px, py, seed + 7) * 4)]!;
+  const dark = tones[3]!;
+  if ((kind === "tabuas" || kind === "tronco") && py % 8 === 0) tone = dark;
+  if (kind === "tabuas" && [8, 24, 12, 28].some((x, i) => px === x && Math.floor(py / 8) === i)) tone = dark;
+  if ((kind === "tijolo" || kind === "pedregulho") && py % 8 === 0) tone = dark;
+  if ((kind === "tijolo" || kind === "pedregulho") && (px + (Math.floor(py / 8) % 2) * 8) % 16 === 0) tone = dark;
+  if (kind === "telhado" && (py % 6 === 0 || (px + (Math.floor(py / 6) % 2) * 4) % 8 === 0)) tone = dark;
+  if (kind === "folhas" && tileHash(px >> 2, py >> 2, seed + 3) > 0.72) tone = tones[Math.floor(n * 4)]!;
+  if ((kind === "ouro" || kind === "esmeralda") && tileHash(px >> 2, py >> 2, seed + 5) > 0.86) tone = dark;
+  if ((kind === "agua" || kind === "pantano") && py % 8 === 4 && (px + (py % 16)) % 12 < 7) tone = tones[3]!;
+  return hex(tone);
 }
 // Atlas: grade de tiles; UV de cada kind (batching: 1 textura p/ tudo).
-export const ATLAS_TILE = 16;
+export const ATLAS_TILE = 32;
 export const atlasUv = (kind: TileKind) => {
   const i = TILE_KINDS.indexOf(kind);
   const cols = 4;

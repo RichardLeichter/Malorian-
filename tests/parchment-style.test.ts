@@ -74,7 +74,7 @@ describe("paleta original", () => {
 
 describe("catálogo auditado no estilo", () => {
   it("todas as construções têm telhado sincronizado com data.ts", () => {
-    expect(BUILDINGS.length).toBe(44);
+    expect(BUILDINGS.length).toBe(46); // +posto de fronteira e casa da moeda
     for (const b of BUILDINGS) {
       const entry = BUILDING_ROOF_PARCHMENT[b.id];
       expect(entry, b.id).toBeDefined();

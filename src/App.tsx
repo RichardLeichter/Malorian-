@@ -40,6 +40,7 @@ economySummary, fieldArea, jobCap, nextTierReqs, placeBuilding, renameField,
 storageCap, tierName,
 buyAnimals, buyGoods, continentBuyPrice, continentDiplomacy,
 continentSellPrice, defensePower, diplomacy, fertilizeField, fightThreat,
+buildBorderPost, foundDaughterCityAction, mintPlayerCoins, openKingdomTrade, playerTerritory, ensureGeo,
 foodCap, forecast, foundVillage, hasLaw, hasTech, herdCap,
 herdTotal, hireSpecialist, housingCap, idleWorkers, improveField,
 improveFieldCost, marketBuyPrice, marketPrice, migrateSave, newGame,
@@ -2525,6 +2526,21 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
     ctx.ellipse(ox + CAPITAL.x * sx, oy + CAPITAL.y * sy, territoryRadius(g) * sx, territoryRadius(g) * sy * 0.88, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
+    // território por chunk (geopolítica): cada claim pinta o chunk na
+    // cor do reino; borda onde o vizinho muda de dono
+    if (g.geo) {
+      for (const [key, claim] of Object.entries(g.geo.claims)) {
+        const [cx, cy] = key.split(",").map(Number);
+        if (cx === undefined || cy === undefined) continue;
+        const wx = cx * 320 - WORLD_OX, wy = cy * 320 - WORLD_OY;
+        const color = g.geo.kingdoms[claim.owner]?.color ?? "#4e9b3a";
+        ctx.fillStyle = color + "33";
+        ctx.fillRect(ox + wx * sx, oy + wy * sy, 320 * sx, 320 * sy);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = claim.owner === "coroa" ? 1.4 : 1;
+        ctx.strokeRect(ox + wx * sx, oy + wy * sy, 320 * sx, 320 * sy);
+      }
+    }
     for (const d of g.drawings ?? []) {
       if (d.kind === "praca") continue;
       const trace = () => {
@@ -8401,6 +8417,25 @@ function DiplomaciaPanel(props: GameScreenProps & { snap: GameState }) {
   return (
     <div className="space-y-3">
       <TierLock snap={snap} need={2} what="Diplomacia com os vizinhos" />
+      {(() => { const geo = ensureGeo(snap); const cur = geo.currencies.coroa; return (
+        <section className="rounded-xl border border-[var(--border)] bg-black/20 p-3" aria-label="Território e moeda">
+          <h3 className="font-display text-[15px] font-bold">Território, fronteira e moeda</h3>
+          <p className="mt-1 text-[13px] leading-snug text-[var(--dim)]">
+            Território: <strong className="text-[var(--text)]">{playerTerritory(snap).length} chunks</strong> ligados por estrada ·
+            postos: {geo.borderPosts.length} · cidades-filhas: {geo.daughterCities.length} ·
+            rotas: {geo.tradeRoutes.filter((r) => r.active).length}
+            {cur ? <> · moeda em circulação: {Math.round(cur.supply)} (lastro {Math.round(cur.backing)} ouro)</> : null}
+          </p>
+          <p className="mt-1 text-[12.5px] text-[var(--dim)]">O mundo nasce conforme a estrada avança: chunk novo gera bioma, recurso e às vezes vila, acampamento ou reino. Batedor revela sem reivindicar.</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button type="button" onClick={() => doAction((g) => buildBorderPost(g))} className="btn-ghost rounded-lg px-2.5 py-1.5 text-[13px] font-semibold">Posto de fronteira · 40 madeira, 30 pedra, 25 ouro</button>
+            <button type="button" onClick={() => doAction((g) => foundDaughterCityAction(g))} className="btn-ghost rounded-lg px-2.5 py-1.5 text-[13px] font-semibold">Fundar cidade-filha · 120 ouro</button>
+            <button type="button" onClick={() => doAction((g) => mintPlayerCoins(g, 20))} className="btn-ghost rounded-lg px-2.5 py-1.5 text-[13px] font-semibold">Cunhar moedas · 20 ouro de lastro</button>
+          </div>
+          {geo.daughterCities.map((c) => (
+            <p key={c.id} className="mt-1 text-[12.5px] text-[var(--dim)]">🏙️ {c.name} — {c.population} habitantes, {c.mayor.toLowerCase()}, imposto {Math.round(c.taxRate * 100)}%</p>
+          ))}
+        </section> ); })()}
       <p className="text-sm text-[var(--dim)]">
         Sua força de defesa: <strong className="text-[var(--text)]">{defensePower(snap)}</strong> ({snap.soldiers} soldados
         {Math.floor(snap.herds.cavalos ?? 0) > 0 ? ` + ${Math.floor(snap.herds.cavalos ?? 0)} cavalos de guerra` : ""}).
@@ -8447,6 +8482,11 @@ function DiplomaciaPanel(props: GameScreenProps & { snap: GameState }) {
                 {!n.trade && (
                   <button type="button" onClick={() => doAction((g) => diplomacy(g, def.id, "comercio"))} className="btn-ghost rounded-lg px-2.5 py-1.5 text-[13px] font-semibold">
                     Abrir comércio
+                  </button>
+                )}
+                {n.trade && (
+                  <button type="button" onClick={() => doAction((g) => openKingdomTrade(g, def.id))} className="btn-ghost rounded-lg px-2.5 py-1.5 text-[13px] font-semibold">
+                    Rota de moedas
                   </button>
                 )}
                 {!n.allied && (

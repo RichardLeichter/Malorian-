@@ -239,6 +239,7 @@ const ORIGINAL_ROOF: Record<string, string> = {
   "fazenda-galpao": "#8a4a3a", joalheria: "#7a4a72", estabulo: "#6e4f30",
   fundicao: "#4a4a52", "centro-treinamento": "#6e4a3a",
   "praca-fonte": "#4a7a8a", escola: "#4a5d8a", "portao-muralha": "#6e6258",
+  "posto-fronteira": "#8a6844", "casa-moeda": "#b08d4a",
 };
 export const originalRoofOf = (type: string, fallback = "#a85b3a"): string =>
   ORIGINAL_ROOF[type] ?? fallback;
@@ -1139,6 +1140,10 @@ export function animalMarkerKey(kind: string): string {
 // Pose especial do aldeão que muda o desenho (dança da festa,
 // treino com espada de madeira): entra na chave de bake como token,
 // senão a textura assada dançando/treinando vazaria para o idle.
+// NPC simples e quadrado (Minecraft/Terraria): cabeça+tronco+pernas em
+// blocos, 2 frames de passo, cor por profissão. Frame alterna por fase.
+export const squareNpcFrame = (phase: number, walking: boolean): 0 | 1 =>
+  walking && Math.sin(phase) > 0 ? 1 : 0;
 export function agentPoseToken(taskLabel: string): string {
   if (taskLabel.includes("dançando")) return "danca";
   if (taskLabel.includes("treinando")) return "treino";

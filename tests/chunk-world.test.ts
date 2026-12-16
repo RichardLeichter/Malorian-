@@ -59,14 +59,14 @@ describe("política de zoom out", () => {
 });
 
 describe("atlas blocado", () => {
-  it("12 tiles com UV único e pixel determinístico em 4 tons", () => {
-    expect(TILE_KINDS.length).toBe(12);
+  it("16 tiles aprovados 32x32 com UV único e pixel determinístico em 4 tons", () => {
+    expect(TILE_KINDS.length).toBe(16); // 12 + ouro/esmeralda/pantano/deserto aprovados
     const uvs = new Set(TILE_KINDS.map((k) => `${atlasUv(k).x},${atlasUv(k).y}`));
-    expect(uvs.size).toBe(12);
+    expect(uvs.size).toBe(16);
     for (const kind of TILE_KINDS) {
       expect(tilePixel(kind, 3, 5)).toEqual(tilePixel(kind, 3, 5));
       const tones = new Set<string>();
-      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++)
+      for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++)
         tones.add(tilePixel(kind, x, y).join(","));
       expect(tones.size).toBeGreaterThan(2); // textura, não cor chapada
     }

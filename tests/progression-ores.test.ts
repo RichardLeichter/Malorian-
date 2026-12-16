@@ -151,7 +151,7 @@ describe("migração de save antigo", () => {
     expect(migrated.goods.gemas).toBe(5);
     expect(migrated.cavesFound).toEqual([]);
     expect(migrated.bars.bronze).toBe(0);
-    expect(migrated.version).toBe(19);
+    expect(migrated.version).toBe(20);
   });
 
   test("tier alto gravado nunca rebaixa, mesmo sem cumprir requisito novo", () => {

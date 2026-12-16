@@ -205,6 +205,8 @@ export const BUILDING_ROOF_PARCHMENT: Record<string, { roof: string; style: Roof
   "praca-fonte": { roof: "#5f8a94", style: "cobre" },
   escola: { roof: "#5d6a8a", style: "ardosia" },
   "portao-muralha": { roof: "#6e6258", style: "pedra" },
+  "posto-fronteira": { roof: "#8a6844", style: "palha" },
+  "casa-moeda": { roof: "#b08d4a", style: "cobre" },
 };
 
 export const roofStyleOf = (buildingType: string): RoofStyle =>
@@ -363,6 +365,8 @@ export const BUILDING_SPRITE_AUDIT: Record<string, readonly string[]> = {
   "praca-fonte": ["fonte-pedra", "jatos-agua", "bancos", "lamparinas", "calcamento"],
   escola: ["telha-ardosia-azul", "quadro", "sino", "janelas"],
   "portao-muralha": ["duas-torres", "portao-arco", "grade-ferro", "estandartes"],
+  "posto-fronteira": ["torre-vigia", "cancela", "estandarte", "balanca-pedagio"],
+  "casa-moeda": ["telha-dourada", "moeda-gigante", "forno-cunhagem", "cofre"],
 };
 export const NPC_SPRITE_AUDIT: Record<string, readonly string[]> = {
   agricultor: ["chapeu-palha", "enxada", "camisa-clara", "cesta"],

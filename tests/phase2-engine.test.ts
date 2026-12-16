@@ -186,7 +186,7 @@ describe("rio vivo: nível, cheia fértil, moinho e pesca", () => {
 describe("famílias nomeadas sincronizadas com o pop", () => {
   test("novo jogo tem gente com família, parceiro, humor e ofício", () => {
     const s = fresh("familias-novo");
-    expect(s.version).toBe(19);
+    expect(s.version).toBe(20);
     expect(s.people).toHaveLength(s.pop);
     const withPartner = s.people.find((p) => p.partnerId);
     expect(withPartner).toBeTruthy();
@@ -211,7 +211,7 @@ describe("famílias nomeadas sincronizadas com o pop", () => {
     delete raw.thiefEvent; delete raw.caveState; delete raw.seasonSummary;
     delete raw.seasonCounters; delete raw.poisDiscovered;
     const migrated = migrateSave(raw as unknown as GameState);
-    expect(migrated.version).toBe(19);
+    expect(migrated.version).toBe(20);
     expect(migrated.gold).toBe(777);
     expect(migrated.people).toHaveLength(80);
     const ranks = migrated.soldierRanks;

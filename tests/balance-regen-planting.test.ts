@@ -371,7 +371,7 @@ describe("migração de save antigo (v17 -> v18)", () => {
     delete rawField.lastCropId;
     expect(f.id).toBeTruthy();
     const migrated = migrateSave(raw as GameState);
-    expect(migrated.version).toBe(19);
+    expect(migrated.version).toBe(20);
     expect(migrated.tier).toBe(2);
     expect(migrated.gold).toBe(777);
     expect(migrated.nodeStock).toEqual({});

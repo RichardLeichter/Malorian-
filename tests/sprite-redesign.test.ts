@@ -79,7 +79,7 @@ describe("paleta original naturalista (sem neon)", () => {
 
 describe("auditoria de sprites item a item", () => {
   it("44 construções com traços reconhecíveis", () => {
-    expect(BUILDINGS.length).toBe(44);
+    expect(BUILDINGS.length).toBe(46); // +posto de fronteira e casa da moeda
     expect(Object.keys(BUILDING_SPRITE_AUDIT).sort())
       .toEqual(BUILDINGS.map((b) => b.id).sort());
     for (const b of BUILDINGS) {

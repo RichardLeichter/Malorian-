@@ -17,6 +17,15 @@ type OreId, type OreDef, type Cave,
 type Effects, type StartMode, type TerrainId, type WorldSizeId
 } from "./data";
 import { ExploredBitset } from "./engine-core";
+import { generateChunk, biomeAt as genBiomeAt } from "./worldgen";
+import {
+  emptyGeo, addKingdom, addCurrency, claimChunk, territoryOf, borderChunks,
+  expandKingdom, frontierTension, mintCoins, exchangeRate, openTradeRoute,
+  tradeTick, daughterTaxTick, foundDaughterCity, addBorderPost,
+  type GeoState,
+} from "./geopolitics";
+import { chunkOf, chunkKey } from "./chunk-world";
+export type { GeoState };
 
 // Contrato progressão/minérios: a UI e o render importam daqui ou de
 // data.ts — os nomes são os mesmos nos dois lugares.
@@ -397,6 +406,10 @@ export interface GameState {
   lastFloodWarnDay?: number;
   soldierTraining?: number; // fração acumulada de promoção de patente
   demographicCarry?: { births: number; deaths: number }; // amostra > teto
+  // Mundo infinito + geopolítica (v20, formato limpo): só chunks
+  // explorados/reivindicados entram no save; o resto é regerado da seed.
+  geo?: GeoState;
+  exploredChunks?: Record<string, { biome: string; day: number; settlement?: string }>;
   rng: number;
 }
 
@@ -2499,7 +2512,7 @@ export function newGame(opts: {
   // poucas famílias, quase nada no estoque e nenhum campo demarcado.
   // Tudo — casas, celeiro, mercado, leis, porto — é construído pelo jogador.
   const s: GameState = {
-    version: 19,
+    version: 20,
     kingdomName: opts.kingdomName.trim() || suggestKingdomName(worldSeed),
     kingName: opts.kingName.trim() || suggestKingName(`${worldSeed}-coroa`),
     kingAge: 34, heirName: "Princesa Lia", heirAge: 12,
@@ -2587,6 +2600,7 @@ export function newGame(opts: {
   spawnForage(s);
   generateRequest(s);
   ensurePhase2(s); // famílias nomeadas derivadas dos 26 aldeões
+  ensureGeo(s);
   return s;
 }
 
@@ -2885,7 +2899,8 @@ export function migrateSave(raw: GameState): GameState {
       `Os vaqueiros recolheram ${Math.floor(herdMoved)} cabeças que viviam sem cercado: ficam aguardando — levante um curral ou feche uma cerca e elas entram aos poucos, sem se perder nenhuma.`,
       "reino");
   }
-  s.version = 19;
+  ensureGeo(s as GameState);
+  s.version = 20;
   return s;
 }
 
@@ -4173,10 +4188,201 @@ function tickPhase2Daily(s: GameState, msgs: string[]): void {
   tickPeople(s, msgs);
   tickSoldiers(s, msgs);
   tickScouts(s, msgs);
+  tickGeo(s, msgs);
   tickThieves(s, msgs);
 }
 
 // ------------------------------------------------------------------ tick dia
+
+// ------------------------------------------------ mundo infinito + geopolítica (v20)
+// Chunk não visitado não existe: nasce da seed quando estrada/batedor/
+// construção chega. Save guarda só claims + chunks explorados (diferenças).
+export const PLAYER_KINGDOM = "coroa";
+const chunkKeyAt = (x: number, y: number) => {
+  const c = chunkOf(x, y, WORLD_OX, WORLD_OY);
+  return chunkKey(c.cx, c.cy);
+};
+export function ensureGeo(s: GameState): GeoState {
+  if (!s.geo || typeof s.geo !== "object") s.geo = emptyGeo();
+  const geo = s.geo;
+  if (!s.exploredChunks || typeof s.exploredChunks !== "object") s.exploredChunks = {};
+  if (!geo.currencies[PLAYER_KINGDOM]) {
+    addCurrency(geo, { id: PLAYER_KINGDOM, name: `Moeda de ${s.kingdomName}`, symbol: "◉", supply: 1000, backing: 100 });
+  }
+  if (!geo.kingdoms[PLAYER_KINGDOM]) {
+    addKingdom(geo, {
+      id: PLAYER_KINGDOM, name: s.kingdomName, color: "#4e9b3a",
+      capitalChunk: chunkKeyAt(s.homeX ?? CAPITAL.x, s.homeY ?? CAPITAL.y),
+      relation: 100, treasury: 0, currencyId: PLAYER_KINGDOM, tradeOpen: true, expansion: 0,
+    }, s.totalDays ?? 0);
+  }
+  for (const def of activeNeighbors()) {
+    if (!geo.currencies[def.id]) {
+      addCurrency(geo, { id: def.id, name: `Moeda de ${def.name}`, symbol: "◉", supply: 800 + def.strength * 10, backing: 60 + def.strength });
+    }
+    if (!geo.kingdoms[def.id]) {
+      const n = s.neighbors.find((x) => x.id === def.id);
+      addKingdom(geo, {
+        id: def.id, name: def.name, color: def.color,
+        capitalChunk: chunkKeyAt(def.x, def.y),
+        relation: n?.relation ?? def.baseRelation, treasury: 200 + def.strength * 4,
+        currencyId: def.id, tradeOpen: !!n?.trade, expansion: def.personality === "Expansionista" || def.personality === "Ambicioso" ? 0.8 : 0.35,
+      }, s.totalDays ?? 0);
+    }
+  }
+  // território inicial: entorno da capital + estradas já ligadas
+  claimAround(s, s.homeX ?? CAPITAL.x, s.homeY ?? CAPITAL.y, 0);
+  expandTerritoryFromRoads(s);
+  return geo;
+}
+function discoverChunk(s: GameState, cx: number, cy: number): string[] {
+  const key = chunkKey(cx, cy);
+  if (s.exploredChunks![key]) return [];
+  const gen = generateChunk(s.worldSeed, cx, cy);
+  s.exploredChunks![key] = {
+    biome: gen.biome, day: s.totalDays,
+    ...(gen.settlement ? { settlement: `${gen.settlement.type}:${gen.settlement.name}` } : {}),
+  };
+  const msgs: string[] = [];
+  if (gen.settlement) {
+    const label = gen.settlement.type === "reino" ? "Reino" : gen.settlement.type === "vila" ? "Vila" : "Acampamento";
+    msgs.push(`🗺️ ${label} descoberto na fronteira: ${gen.settlement.name} (${gen.settlement.population} habitantes, bioma ${gen.biome}).`);
+    chronicle(s, `${label} ${gen.settlement.name} avistado além da fronteira conhecida, em terras de ${gen.biome}. O mundo é maior que o mapa.`, "reino");
+    if (gen.settlement.type === "reino") {
+      const id = `gen-${key}`;
+      if (!s.geo!.kingdoms[id]) {
+        addCurrency(s.geo!, { id, name: `Moeda de ${gen.settlement.name}`, symbol: "◉", supply: 600, backing: 50 });
+        addKingdom(s.geo!, {
+          id, name: gen.settlement.name, color: "#7d5a72", capitalChunk: key,
+          relation: 0, treasury: 300, currencyId: id, tradeOpen: false, expansion: 0.4,
+        }, s.totalDays);
+      }
+    }
+  }
+  return msgs;
+}
+function claimAround(s: GameState, x: number, y: number, radius: number): string[] {
+  const msgs: string[] = [];
+  const c = chunkOf(x, y, WORLD_OX, WORLD_OY);
+  for (let cy = c.cy - radius; cy <= c.cy + radius; cy++)
+    for (let cx = c.cx - radius; cx <= c.cx + radius; cx++) {
+      msgs.push(...discoverChunk(s, cx, cy));
+      claimChunk(s.geo!, chunkKey(cx, cy), PLAYER_KINGDOM, s.totalDays,
+        { biome: s.exploredChunks![chunkKey(cx, cy)]?.biome });
+    }
+  return msgs;
+}
+// Estrada conectada é a chave: chunk que a rede toca vira território e
+// o anel ao redor é gerado/revelado. Estrada solta não reivindica nada.
+export function expandTerritoryFromRoads(s: GameState): string[] {
+  if (!s.geo) return [];
+  const msgs: string[] = [];
+  const connected = connectedRoadIds(s);
+  for (const d of s.drawings ?? []) {
+    if (d.kind !== "estrada" || !connected.has(d.id)) continue;
+    for (let i = 0; i + 1 < d.points.length; i++) {
+      const [ax, ay] = d.points[i]!, [bx, by] = d.points[i + 1]!;
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 80));
+      for (let t = 0; t <= steps; t++)
+        msgs.push(...claimAround(s, ax + (bx - ax) * t / steps, ay + (by - ay) * t / steps, 0));
+    }
+    // revela (gera) o anel ao redor da ponta da estrada
+    const end = d.points[d.points.length - 1];
+    if (end) {
+      const c = chunkOf(end[0], end[1], WORLD_OX, WORLD_OY);
+      for (let cy = c.cy - 1; cy <= c.cy + 1; cy++)
+        for (let cx = c.cx - 1; cx <= c.cx + 1; cx++) msgs.push(...discoverChunk(s, cx, cy));
+    }
+  }
+  return msgs;
+}
+export const playerTerritory = (s: GameState) => territoryOf(ensureGeo(s), PLAYER_KINGDOM);
+export const playerBorder = (s: GameState) => borderChunks(ensureGeo(s), PLAYER_KINGDOM);
+export const biomeAtWorld = (s: GameState, x: number, y: number) => genBiomeAt(s.worldSeed, x + WORLD_OX, y + WORLD_OY);
+
+export function buildBorderPost(s: GameState): string {
+  const geo = ensureGeo(s);
+  const border = borderChunks(geo, PLAYER_KINGDOM)
+    .filter((k) => !geo.borderPosts.some((p) => p.chunk === k));
+  if (!border.length) return "Nenhum chunk de fronteira livre: expanda com estradas primeiro.";
+  if (s.wood < 40 || s.stone < 30 || s.gold < 25) return "Posto de fronteira pede 40 madeira, 30 pedra e 25 ouro.";
+  s.wood -= 40; s.stone -= 30; s.gold -= 25;
+  const post = addBorderPost(geo, { chunk: border[0]!, owner: PLAYER_KINGDOM, toll: 0.08 });
+  return post
+    ? `🛃 Posto de fronteira levantado no chunk ${post.chunk}: cobra pedágio das rotas comerciais e vigia a divisa.`
+    : "Não foi possível levantar o posto aqui.";
+}
+export function foundDaughterCityAction(s: GameState): string {
+  const geo = ensureGeo(s);
+  if ((s.tier ?? 0) < 2) return "Cidade-filha pede um reino de verdade (Vila ou acima).";
+  const candidates = territoryOf(geo, PLAYER_KINGDOM)
+    .filter((k) => k !== geo.kingdoms[PLAYER_KINGDOM]!.capitalChunk
+      && !geo.daughterCities.some((c) => c.chunk === k));
+  if (!candidates.length) return "Sem território longe da capital: expanda com estradas antes de fundar cidade-filha.";
+  if (s.gold < 120 || s.food < 80 || s.pop < 60) return "Fundar cidade-filha pede 120 ouro, 80 comida e 60 aldeões.";
+  s.gold -= 120; s.food -= 80; s.pop -= 20;
+  const chunk = candidates[candidates.length - 1]!;
+  const name = `${s.kingdomName} do ${["Norte", "Sul", "Leste", "Oeste"][geo.daughterCities.length % 4]}`;
+  const city = foundDaughterCity(geo, {
+    id: `filha-${chunk}`, name, chunk, parentId: PLAYER_KINGDOM,
+    mayor: "Prefeito nomeado pela coroa", taxRate: 0.2, population: 20, day: s.totalDays,
+  });
+  return city
+    ? `🏙️ ${name} fundada no chunk ${chunk} com 20 aldeões e prefeito próprio: manda imposto toda semana e pede ajuda quando aperta.`
+    : "Não foi possível fundar a cidade-filha aqui.";
+}
+export function mintPlayerCoins(s: GameState, goldIn = 20): string {
+  const geo = ensureGeo(s);
+  if (s.gold < goldIn) return `Cunhar pede ${goldIn} ouro de lastro (você tem ${Math.floor(s.gold)}).`;
+  s.gold -= goldIn;
+  const minted = mintCoins(geo, PLAYER_KINGDOM, goldIn);
+  const cur = geo.currencies[PLAYER_KINGDOM]!;
+  return `🪙 Casa da moeda: ${goldIn} ouro viraram ${Math.round(minted)} moedas de ${s.kingdomName} (circulação ${Math.round(cur.supply)}, lastro ${Math.round(cur.backing)} ouro).`;
+}
+export function openKingdomTrade(s: GameState, neighborId: string): string {
+  const geo = ensureGeo(s);
+  const n = s.neighbors.find((x) => x.id === neighborId);
+  const k = geo.kingdoms[neighborId];
+  if (!n || !k) return "Reino desconhecido.";
+  if (!n.trade) return `Abra o comércio com ${k.name} na diplomacia antes da rota de moedas.`;
+  k.tradeOpen = true; k.relation = n.relation;
+  const route = openTradeRoute(geo, PLAYER_KINGDOM, neighborId, { volume: 60, day: s.totalDays });
+  if (!route) return `${k.name} recusou a rota: relação baixa demais.`;
+  const rate = exchangeRate(geo, PLAYER_KINGDOM, neighborId);
+  return `🚚 Rota comercial aberta com ${k.name}. Câmbio: 1 moeda sua = ${rate.toFixed(2)} deles. Lucro e pedágio caem toda semana.`;
+}
+// Tick semanal da geopolítica: vizinhos expandem, fronteira tensiona,
+// comércio e imposto pingam. Barato: roda 1x a cada 7 dias.
+export function tickGeo(s: GameState, msgs: string[]): void {
+  if (s.totalDays % 7 !== 0) return;
+  const geo = ensureGeo(s);
+  msgs.push(...expandTerritoryFromRoads(s));
+  for (const n of s.neighbors) {
+    const k = geo.kingdoms[n.id];
+    if (!k || n.conquered) continue;
+    k.relation = n.relation; k.tradeOpen = n.trade;
+    if (rand(s) < k.expansion * 0.5) {
+      const claimed = expandKingdom(geo, n.id, () => rand(s), s.totalDays);
+      if (claimed && frontierTension(geo, PLAYER_KINGDOM, n.id) > 0 && rand(s) < 0.4) {
+        msgs.push(`⚔️ ${k.name} expandiu até encostar na sua fronteira (chunk ${claimed}). Tensão na divisa: posto de fronteira e soldados ajudam.`);
+        n.relation = clamp(n.relation - 2, -100, 100);
+      }
+    }
+    if (n.trade && !geo.tradeRoutes.some((r) => r.to === n.id || r.from === n.id)) {
+      openTradeRoute(geo, PLAYER_KINGDOM, n.id, { volume: 60, day: s.totalDays });
+    }
+  }
+  const trade = tradeTick(geo, () => rand(s));
+  const profit = (trade.profitByKingdom[PLAYER_KINGDOM] ?? 0) + (trade.tollByKingdom[PLAYER_KINGDOM] ?? 0);
+  if (profit >= 1) {
+    s.gold += profit * 0.1; // lucro em moeda convertido p/ ouro do tesouro
+    if (rand(s) < 0.5) msgs.push(`🚚 Comércio entre reinos rendeu ${Math.round(profit)} em moedas (pedágio incluído).`);
+  }
+  const tax = daughterTaxTick(geo, () => rand(s));
+  const taxGold = tax.taxByParent[PLAYER_KINGDOM] ?? 0;
+  if (taxGold >= 1) s.gold += taxGold * 0.1;
+}
+
 export function tickDay(s: GameState): string[] {
   const msgs: string[] = [];
   if (s.gameOver && !s.continueSandbox) return msgs;
@@ -6187,8 +6393,9 @@ export function addDrawing(s: GameState, kind: Drawing["kind"], points: [number,
   // estrada é exploração: o corredor dela entra no mapa da coroa, e
   // reino/região avistado no caminho vira descoberta na hora
   revealPath(s, points, kind === "estrada" ? 175 : 105);
+  const geoMsgs = kind === "estrada" ? expandTerritoryFromRoads(s) : [];
   const found = refreshDiscovery(s);
-  const foundNote = found.length ? ` 🗺️ Descoberto: ${found.join(", ")}! Veja no mapa.` : "";
+  const foundNote = (found.length ? ` 🗺️ Descoberto: ${found.join(", ")}! Veja no mapa.` : "") + (geoMsgs.length ? ` ${geoMsgs.join(" ")}` : "");
   if (kind === "estrada" && cost.bridges > 0) {
     s.stats.bridgesBuilt = (s.stats.bridgesBuilt ?? 0) + cost.bridges;
     chronicle(s, `Levantou ${cost.bridges} mini ponte(s) de madeira sobre a água: as duas margens agora são um reino só.`, "reino");
