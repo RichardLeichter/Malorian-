@@ -1429,7 +1429,7 @@ function paintWorldMap(
   if (!octx) return false;
   octx.putImageData(new ImageData(raster.data as Uint8ClampedArray<ArrayBuffer>, raster.width, raster.height), 0, 0);
   const W = canvas.width, H = canvas.height;
-  ctx.fillStyle = "#22331e";
+  ctx.fillStyle = "#e3cf9f"; // pergaminho fora do mundo desenhado
   ctx.fillRect(0, 0, W, H);
   const k = opts.cover
     ? Math.max(W / raster.width, H / raster.height) * 1.24 // zoom p/ enquadrar a vila
@@ -1450,16 +1450,16 @@ function paintWorldMap(
     const mx = dx + ((world.start.x + world.ox) / world.width) * dw;
     const my = dy + ((world.start.y + world.oy) / world.height) * dh;
     const glow = ctx.createRadialGradient(mx, my, 2, mx, my, 26);
-    glow.addColorStop(0, "rgba(255,217,122,0.85)");
-    glow.addColorStop(1, "rgba(255,217,122,0)");
+    glow.addColorStop(0, "rgba(199,154,63,0.8)");
+    glow.addColorStop(1, "rgba(199,154,63,0)");
     ctx.fillStyle = glow;
     ctx.beginPath(); ctx.arc(mx, my, 26, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = "#fff3d6";
+    ctx.strokeStyle = "#f7ecd2";
     ctx.lineWidth = 2.6;
     ctx.beginPath(); ctx.arc(mx, my, 9, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = "#d9a441";
+    ctx.fillStyle = "#c79a3f"; // dourado envelhecido
     ctx.beginPath(); ctx.arc(mx, my, 5.2, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = "#5d3d1e";
+    ctx.strokeStyle = "#4a3220"; // tinta marrom
     ctx.lineWidth = 1.4;
     ctx.stroke();
   }
@@ -1475,68 +1475,309 @@ function useDebounced<T>(value: T, ms: number): T {
   return debounced;
 }
 
-// Fundo da tela inicial sem foto de mundo: um mapa Pequeno sorteado,
-// gerado na hora — nunca uma imagem fixa, e sem mostrar seed nenhuma.
-function WorldBackdrop(props: {
-  seed: string; startPos: GameState["startPos"]; worldSize: WorldSizeId;
-  home?: { x: number; y: number };
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const homeX = props.home?.x, homeY = props.home?.y;
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const world = generateWorld(props.seed.trim() || "classico", props.startPos,
-      homeX !== undefined && homeY !== undefined ? { x: homeX, y: homeY } : undefined,
-      props.worldSize);
-    paintWorldMap(canvas, world, { scale: 2, marker: true, cover: true });
-  }, [props.seed, props.startPos, props.worldSize, homeX, homeY]);
+// Fundo da tela inicial — Pergaminho Ilustrado: mapa antigo pintado à
+// mão em SVG inline leve e determinístico (sem imagem externa, sem
+// canvas, sem custo por quadro): papel envelhecido, rio turquesa com
+// correnteza contínua (dashoffset em loop exato, sem salto), vila de
+// telhados terracota, montanhas de atlas com hachura, campos retalhos,
+// florestas, castelo na colina e rosa dos ventos a tinta marrom.
+// Fixo na viewport: o menu rola por cima e a composição (celular,
+// tablet e PC) não muda com o tamanho da lista de mundos.
+const HOME_FIELDS: Array<[string, string]> = [
+  ["0,640 300,600 360,760 60,820 0,780", "#c9cf8e"],
+  ["60,820 360,760 430,920 120,1000 0,1000 0,900", "#a9bd76"],
+  ["300,600 520,640 560,780 360,760", "#e0d193"],
+  ["1180,700 1420,660 1600,720 1600,900 1300,880", "#b7c47e"],
+  ["1300,880 1600,900 1600,1000 1180,1000 1160,920", "#d8c98d"],
+  ["0,430 210,470 250,600 0,640", "#b9c98b"],
+  ["1420,430 1600,400 1600,560 1460,600 1380,520", "#c4cd8f"],
+];
+const HOME_MOUNTAINS: Array<[number, number, number, number]> = [
+  // x da base, y da base, largura, altura
+  [40, 300, 300, 250], [250, 320, 240, 190], [470, 300, 190, 140],
+  [1120, 290, 220, 165], [1440, 300, 260, 210],
+];
+const HOME_HOUSES: Array<[number, number, number, number, string]> = [
+  // x, y (base), largura, altura da parede, cor do telhado
+  [596, 512, 74, 52, "#c65f33"], [678, 536, 86, 58, "#b5502a"],
+  [632, 452, 66, 46, "#cf6c3a"], [706, 470, 60, 44, "#c65f33"],
+  [560, 566, 92, 60, "#b5502a"], [664, 596, 78, 52, "#cf6c3a"],
+  [756, 548, 70, 48, "#c65f33"], [540, 486, 54, 40, "#cf6c3a"],
+];
+// Florestas determinísticas (sem sorteio): pinheiros e copas redondas
+// espalhados pelas bordas e colinas, longe do centro do menu.
+const HOME_PINES: Array<[number, number, number]> = Array.from({ length: 64 }, (_, i) => {
+  const t = i / 63;
+  const side = i % 3;
+  const x = side === 0 ? 30 + ((i * 67) % 330) : side === 1 ? 1210 + ((i * 83) % 350) : 420 + ((i * 97) % 760);
+  const y = side === 2 ? 640 + ((i * 53) % 300) : 300 + t * 640 + ((i * 29) % 40);
+  return [x, y, 0.75 + ((i * 37) % 50) / 80];
+});
+const HOME_TREES: Array<[number, number, number]> = Array.from({ length: 42 }, (_, i) => {
+  const side = i % 2;
+  const x = side === 0 ? 60 + ((i * 89) % 430) : 1090 + ((i * 71) % 450);
+  const y = 360 + ((i * 61) % 560);
+  return [x, y, 0.8 + ((i * 43) % 45) / 70];
+});
+
+function HomePine({ x, y, s }: { x: number; y: number; s: number }) {
   return (
-    <canvas
-      key={`${props.seed}|${props.startPos}|${props.worldSize}`}
-      ref={canvasRef}
-      width={920}
-      height={644}
-      role="img"
-      aria-label="Mapa de um mundo de Maloria: biomas, rios, costa e o ponto dourado onde a vila nasce"
-      className="backdrop-drift backdrop-in absolute inset-0 h-full w-full object-cover"
-    />
+    <g transform={`translate(${x} ${y}) scale(${s})`}>
+      <rect x="-3" y="-14" width="6" height="16" fill="#6b4a2e" />
+      <path d="M0 -78 L22 -34 L10 -34 L28 -6 L-28 -6 L-10 -34 L-22 -34 Z"
+        fill="#3f6b35" stroke="#4a3220" strokeWidth="2.4" strokeLinejoin="round" />
+      <path d="M0 -78 L22 -34 L10 -34 L28 -6 L0 -6 Z" fill="#527f3e" opacity="0.75" />
+    </g>
   );
 }
 
-// Logotipo do jogo: MALORIA em fonte quadrada de blocos, com um mini
-// ciclo diurno atrás do nome — sol quadrado nascendo, atravessando por
-// trás das letras e se pondo; lua quadrada no caminho oposto, céu
-// mudando de cor e estrelas à noite (animação em theme.css).
-const LOGO_STARS: Array<[number, number, number, number]> = [
-  [8, 18, 3, 0], [15, 34, 2, 0.6], [22, 12, 3, 1.1], [31, 26, 2, 0.3],
-  [38, 10, 3, 0.9], [45, 30, 2, 1.4], [52, 14, 3, 0.5], [59, 28, 2, 1.7],
-  [66, 11, 3, 0.2], [73, 24, 2, 1.2], [80, 15, 3, 0.8], [87, 32, 2, 0.4],
-  [92, 20, 3, 1.5], [12, 48, 2, 1.0], [88, 46, 2, 0.7], [50, 38, 2, 1.9],
-];
+function HomeTree({ x, y, s }: { x: number; y: number; s: number }) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`}>
+      <path d="M-3 0 C-2 -18 -6 -26 -14 -36 M3 0 C2 -20 7 -28 15 -38 M0 0 L0 -30"
+        fill="none" stroke="#6b4a2e" strokeWidth="5" strokeLinecap="round" />
+      <circle cx="-17" cy="-42" r="21" fill="#6d9a4a" stroke="#4a3220" strokeWidth="2.2" />
+      <circle cx="17" cy="-44" r="23" fill="#7fa653" stroke="#4a3220" strokeWidth="2.2" />
+      <circle cx="0" cy="-60" r="25" fill="#86ad57" stroke="#4a3220" strokeWidth="2.2" />
+      <circle cx="-8" cy="-66" r="9" fill="#a9c47a" opacity="0.8" />
+    </g>
+  );
+}
 
+function HomeHouse({ x, y, w, h, roof }: { x: number; y: number; w: number; h: number; roof: string }) {
+  return (
+    <g stroke="#4a3220" strokeWidth="2.4" strokeLinejoin="round">
+      <rect x={x} y={y - h} width={w} height={h} fill="#f3e2bc" />
+      <path d={`M${x - 8} ${y - h} L${x + w / 2} ${y - h - w * 0.42} L${x + w + 8} ${y - h} Z`} fill={roof} />
+      <path d={`M${x + w / 2} ${y - h - w * 0.42} L${x + w + 8} ${y - h} L${x + w / 2} ${y - h} Z`} fill="#00000022" stroke="none" />
+      <rect x={x + w * 0.4} y={y - h * 0.52} width={w * 0.2} height={h * 0.52} fill="#6b4a2e" />
+      <rect x={x + w * 0.12} y={y - h * 0.72} width={w * 0.16} height={h * 0.24} fill="#7a5c38" />
+      <rect x={x + w * 0.72} y={y - h * 0.72} width={w * 0.16} height={h * 0.24} fill="#7a5c38" />
+    </g>
+  );
+}
+
+function IllustratedMapBackdrop() {
+  const ink = "#6b4a2e";
+  return (
+    <div className="home-map" aria-hidden="true">
+      <svg className="home-map-svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" focusable="false">
+        <defs>
+          <radialGradient id="home-paper" cx="50%" cy="38%" r="85%">
+            <stop offset="0%" stopColor="#f6e8c4" />
+            <stop offset="55%" stopColor="#eed9ab" />
+            <stop offset="100%" stopColor="#dfc28d" />
+          </radialGradient>
+          <linearGradient id="home-river" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#2ea8a4" />
+            <stop offset="50%" stopColor="#4fc6bd" />
+            <stop offset="100%" stopColor="#2b9a9e" />
+          </linearGradient>
+        </defs>
+
+        <rect width="1600" height="1000" fill="url(#home-paper)" />
+        {/* envelhecimento do papel: manchas únicas e contínuas, sem
+            textura repetida nem emenda em nenhum breakpoint */}
+        <ellipse cx="180" cy="90" rx="340" ry="150" fill="#d9b978" opacity="0.22" />
+        <ellipse cx="1430" cy="130" rx="300" ry="170" fill="#d9b978" opacity="0.2" />
+        <ellipse cx="820" cy="960" rx="560" ry="170" fill="#cfa963" opacity="0.18" />
+        <ellipse cx="90" cy="900" rx="260" ry="190" fill="#d9b978" opacity="0.2" />
+        <ellipse cx="1540" cy="880" rx="280" ry="200" fill="#cfa963" opacity="0.16" />
+        {/* colinas aquareladas */}
+        <ellipse cx="300" cy="560" rx="430" ry="250" fill="#b5c47e" opacity="0.55" />
+        <ellipse cx="1280" cy="540" rx="470" ry="270" fill="#a9bd76" opacity="0.5" />
+        <ellipse cx="800" cy="900" rx="720" ry="240" fill="#c2c98a" opacity="0.45" />
+        <ellipse cx="800" cy="180" rx="760" ry="210" fill="#e9dcb4" opacity="0.6" />
+
+        {/* campos retalhos com linhas de plantio */}
+        {HOME_FIELDS.map(([points, fill], i) => (
+          <g key={i}>
+            <polygon points={points} fill={fill} stroke={ink} strokeWidth="2" strokeDasharray="7 5" opacity="0.92" />
+          </g>
+        ))}
+
+        {/* montanhas de atlas: contorno de tinta, neve e hachura */}
+        {HOME_MOUNTAINS.map(([x, y, w, h], i) => (
+          <g key={i} stroke={ink} strokeWidth="2.6" strokeLinejoin="round">
+            <path d={`M${x} ${y} L${x + w * 0.38} ${y - h} L${x + w * 0.58} ${y - h * 0.62} L${x + w * 0.74} ${y - h * 0.8} L${x + w} ${y} Z`}
+              fill={i % 2 ? "#aebfc6" : "#9db2bd"} />
+            <path d={`M${x + w * 0.38} ${y - h} L${x + w * 0.58} ${y - h * 0.62} L${x + w * 0.74} ${y - h * 0.8} L${x + w} ${y} L${x + w * 0.52} ${y} Z`}
+              fill="#879fae" opacity="0.8" />
+            <path d={`M${x + w * 0.3} ${y - h * 0.82} L${x + w * 0.38} ${y - h} L${x + w * 0.47} ${y - h * 0.8} L${x + w * 0.42} ${y - h * 0.72} L${x + w * 0.36} ${y - h * 0.78} Z`}
+              fill="#fdf6e0" />
+            <path d={`M${x + w * 0.2} ${y - h * 0.3} l26 -14 M${x + w * 0.26} ${y - h * 0.18} l26 -14 M${x + w * 0.62} ${y - h * 0.34} l24 -12`}
+              fill="none" strokeWidth="2" opacity="0.55" />
+          </g>
+        ))}
+
+        {/* nuvens de atlas e pássaros */}
+        <g className="home-clouds" fill="#fdf3d8" stroke={ink} strokeWidth="2" opacity="0.85">
+          <path d="M150 120 q34 -30 74 -14 q16 -26 52 -18 q34 7 36 30 q22 8 12 24 q-10 15 -44 12 l-108 0 q-34 -4 -32 -20 q2 -12 10 -14 Z" />
+          <path d="M1180 96 q28 -24 62 -12 q14 -22 44 -15 q29 6 30 25 q19 7 10 20 q-9 13 -37 10 l-90 0 q-29 -3 -27 -17 q2 -10 8 -11 Z" />
+        </g>
+        <g className="home-birds" fill="none" stroke="#4a3220" strokeWidth="3" strokeLinecap="round" opacity="0.75">
+          <path d="M1046 150 q10 -10 20 0 q10 -10 20 0" />
+          <path d="M1108 182 q8 -8 16 0 q8 -8 16 0" />
+          <path d="M430 132 q8 -8 16 0 q8 -8 16 0" />
+        </g>
+
+        {/* castelo na colina (tablet/PC) com cachoeira para o rio */}
+        <g stroke={ink} strokeWidth="2.6" strokeLinejoin="round">
+          <path d="M1240 470 L1330 330 L1500 330 L1560 470 Z" fill="#8fae6a" />
+          <rect x="1336" y="252" width="128" height="92" fill="#e8dcc0" />
+          <rect x="1318" y="196" width="42" height="148" fill="#efe3c6" />
+          <rect x="1440" y="182" width="46" height="162" fill="#efe3c6" />
+          <rect x="1382" y="168" width="40" height="96" fill="#f3e8cc" />
+          <path d="M1310 198 L1339 140 L1368 198 Z" fill="#5d7186" />
+          <path d="M1432 184 L1463 118 L1494 184 Z" fill="#5d7186" />
+          <path d="M1376 170 L1402 116 L1428 170 Z" fill="#6b8098" />
+          <path d="M1402 116 l0 -22 l24 7 l-24 7" fill="#c65f33" />
+          <path d="M1388 344 v-38 a12 12 0 0 1 24 0 v38 Z" fill="#6b4a2e" />
+          <rect x="1332" y="228" width="12" height="20" fill="#7a5c38" />
+          <rect x="1456" y="216" width="12" height="20" fill="#7a5c38" />
+          <rect x="1396" y="196" width="11" height="18" fill="#7a5c38" />
+        </g>
+        <path d="M1286 356 C1260 430 1180 470 1110 520" fill="none" stroke="#7fd4cc" strokeWidth="13" strokeLinecap="round" opacity="0.9" />
+        <path className="home-river-flow home-river-flow--thin" d="M1286 356 C1260 430 1180 470 1110 520"
+          fill="none" stroke="#eafaf2" strokeWidth="3.5" strokeLinecap="round" />
+
+        {/* rio turquesa serpenteando pelo centro-direita */}
+        <path d="M1015 -40 C940 120 1090 220 1018 372 C950 516 1112 612 1036 772 C982 886 1076 960 1018 1040"
+          fill="none" stroke="#8a6a42" strokeWidth="86" strokeLinecap="round" opacity="0.35" />
+        <path d="M1015 -40 C940 120 1090 220 1018 372 C950 516 1112 612 1036 772 C982 886 1076 960 1018 1040"
+          fill="none" stroke="url(#home-river)" strokeWidth="72" strokeLinecap="round" />
+        <path d="M1015 -40 C940 120 1090 220 1018 372 C950 516 1112 612 1036 772 C982 886 1076 960 1018 1040"
+          fill="none" stroke="#8fe0d4" strokeWidth="34" strokeLinecap="round" opacity="0.55" />
+        <path className="home-river-flow" d="M1002 -40 C928 120 1076 220 1006 372 C940 516 1098 612 1024 772 C972 886 1062 960 1006 1040"
+          fill="none" stroke="#eafaf2" strokeWidth="5" strokeLinecap="round" opacity="0.85" />
+        <path className="home-river-flow home-river-flow--slow" d="M1032 -40 C958 120 1106 220 1034 372 C968 516 1128 612 1052 772 C1000 886 1092 960 1034 1040"
+          fill="none" stroke="#d9f4ea" strokeWidth="3.5" strokeLinecap="round" opacity="0.7" />
+
+        {/* ponte de pedra sobre o rio */}
+        <g fill="none" strokeLinecap="round">
+          <path d="M918 636 Q1018 574 1118 640" stroke="#6b4a2e" strokeWidth="26" />
+          <path d="M918 636 Q1018 574 1118 640" stroke="#c9b896" strokeWidth="18" />
+          <path d="M918 630 Q1018 568 1118 634" stroke="#8a6a42" strokeWidth="3" strokeDasharray="10 8" />
+        </g>
+
+        {/* trilhas pontilhadas de mapa antigo */}
+        <path d="M700 620 C640 730 520 800 380 880 C300 926 220 950 130 972"
+          fill="none" stroke="#8a6a42" strokeWidth="5" strokeLinecap="round" strokeDasharray="1 16" opacity="0.8" />
+        <path d="M760 560 C840 600 880 616 930 628" fill="none" stroke="#8a6a42" strokeWidth="5"
+          strokeLinecap="round" strokeDasharray="1 16" opacity="0.8" />
+        <path d="M420 300 C480 380 540 430 610 470" fill="none" stroke="#8a6a42" strokeWidth="5"
+          strokeLinecap="round" strokeDasharray="1 16" opacity="0.65" />
+
+        {/* vila de telhados terracota + torre da igreja */}
+        <ellipse cx="668" cy="590" rx="215" ry="118" fill="#9fba72" opacity="0.65" />
+        {HOME_HOUSES.map(([x, y, w, h, roof], i) => (
+          <HomeHouse key={i} x={x} y={y} w={w} h={h} roof={roof} />
+        ))}
+        <g stroke={ink} strokeWidth="2.6" strokeLinejoin="round">
+          <rect x="722" y="352" width="52" height="168" fill="#f0e0ba" />
+          <path d="M714 354 L748 258 L782 354 Z" fill="#5d7186" />
+          <path d="M748 258 l0 -26 M736 244 h24" fill="none" stroke="#8a6a42" strokeWidth="4" />
+          <path d="M738 420 v-30 a10 10 0 0 1 20 0 v30 Z" fill="#7a5c38" />
+          <circle cx="748" cy="372" r="11" fill="#fdf3d8" />
+          <path d="M748 372 l0 -8 M748 372 l6 4" fill="none" strokeWidth="2.4" />
+        </g>
+
+        {/* florestas */}
+        {HOME_TREES.map(([x, y, s], i) => <HomeTree key={`t${i}`} x={x} y={y} s={s} />)}
+        {HOME_PINES.map(([x, y, s], i) => <HomePine key={`p${i}`} x={x} y={y} s={s} />)}
+
+        {/* rosa dos ventos a tinta marrom e dourado envelhecido */}
+        <g className="home-compass home-compass--wide" transform="translate(1218 742)" stroke={ink} fill="none">
+          <circle r="104" fill="#f3e2bc" opacity="0.55" stroke="none" />
+          <circle r="104" strokeWidth="2" strokeDasharray="4 7" opacity="0.7" />
+          <circle r="82" strokeWidth="2.4" opacity="0.85" />
+          <circle r="58" strokeWidth="1.6" opacity="0.6" />
+          <g className="home-compass-star">
+            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+              <path key={deg} transform={`rotate(${deg})`}
+                d={deg % 90 === 0 ? "M0 -96 L13 0 L0 22 L-13 0 Z" : "M0 -64 L9 0 L0 16 L-9 0 Z"}
+                fill={deg % 90 === 0 ? "#c9973f" : "#8a6a42"} strokeWidth="2" strokeLinejoin="round" />
+            ))}
+          </g>
+          <circle r="15" fill="#e8c476" strokeWidth="2.4" />
+          <circle r="5" fill="#6b4a2e" stroke="none" />
+          <text y="-116" textAnchor="middle" fontFamily="Cinzel, Georgia, serif" fontSize="30"
+            fontWeight="700" fill="#4a3220" stroke="none">N</text>
+        </g>
+        <g className="home-compass home-compass--narrow" transform="translate(912 228)" stroke={ink} fill="none">
+          <circle r="66" fill="#f3e2bc" opacity="0.72" stroke="none" />
+          <circle r="64" strokeWidth="2" strokeDasharray="4 7" opacity="0.75" />
+          <circle r="50" strokeWidth="2.2" opacity="0.9" />
+          <g className="home-compass-star">
+            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+              <path key={deg} transform={`rotate(${deg})`}
+                d={deg % 90 === 0 ? "M0 -58 L8 0 L0 14 L-8 0 Z" : "M0 -40 L6 0 L0 10 L-6 0 Z"}
+                fill={deg % 90 === 0 ? "#c9973f" : "#8a6a42"} strokeWidth="1.8" strokeLinejoin="round" />
+            ))}
+          </g>
+          <circle r="10" fill="#e8c476" strokeWidth="2.2" />
+          <circle r="3.6" fill="#6b4a2e" stroke="none" />
+          <text y="-72" textAnchor="middle" fontFamily="Cinzel, Georgia, serif" fontSize="24"
+            fontWeight="700" fill="#4a3220" stroke="none">N</text>
+        </g>
+        <g transform="translate(238 214)" stroke={ink} fill="none" opacity="0.55">
+          <circle r="56" strokeWidth="2" strokeDasharray="4 7" />
+          {[0, 90, 180, 270].map((deg) => (
+            <path key={deg} transform={`rotate(${deg})`} d="M0 -52 L8 0 L0 13 L-8 0 Z"
+              fill="#8a6a42" strokeWidth="1.8" strokeLinejoin="round" />
+          ))}
+          <circle r="8" fill="#c9973f" strokeWidth="2" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
+// Logotipo do jogo: placa de madeira em arco (celular) / banner largo
+// (tablet e PC) com coroa dourada, louros e MALORIA em fonte de blocos
+// dourada — como nos mockups aprovados da tela inicial.
 function MaloriaLogo() {
+  const laurel = (side: "left" | "right") => (
+    <svg className={`maloria-laurel maloria-laurel-${side}`} viewBox="0 0 44 96" aria-hidden="true" focusable="false">
+      <path d="M34 92 C16 70 10 42 16 8" fill="none" stroke="#c9973f" strokeWidth="3" strokeLinecap="round" />
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <ellipse key={i} cx={26 - i * 2.4} cy={80 - i * 13} rx="13" ry="5.5"
+          transform={`rotate(${-38 - i * 7} ${26 - i * 2.4} ${80 - i * 13})`}
+          fill={i % 2 ? "#a8842f" : "#c9973f"} stroke="#6e4a1e" strokeWidth="1.4" />
+      ))}
+    </svg>
+  );
   return (
     <div className="maloria-logo">
-      <div className="maloria-sky" aria-hidden="true">
-        <div className="maloria-stars">
-          {LOGO_STARS.map(([left, top, size, delay], i) => (
-            <span
-              key={i}
-              className="maloria-star"
-              style={{ left: `${left}%`, top: `${top}%`, width: size, height: size, animationDelay: `${delay}s` }}
-            />
-          ))}
+      <span className="maloria-crown" aria-hidden="true">
+        <svg viewBox="0 0 72 46" focusable="false">
+          <defs>
+            <linearGradient id="maloria-crown-gold" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#ffe9a8" />
+              <stop offset="55%" stopColor="#e8b64c" />
+              <stop offset="100%" stopColor="#a6762f" />
+            </linearGradient>
+          </defs>
+          <path d="M8 38 L12 12 L26 26 L36 6 L46 26 L60 12 L64 38 Z"
+            fill="url(#maloria-crown-gold)" stroke="#6e4a1e" strokeWidth="2.4" strokeLinejoin="round" />
+          <rect x="8" y="36" width="56" height="7" rx="2.5"
+            fill="url(#maloria-crown-gold)" stroke="#6e4a1e" strokeWidth="2.4" />
+          <circle cx="12" cy="10" r="4" fill="#e8c476" stroke="#6e4a1e" strokeWidth="1.8" />
+          <circle cx="36" cy="5" r="4.6" fill="#e8c476" stroke="#6e4a1e" strokeWidth="1.8" />
+          <circle cx="60" cy="10" r="4" fill="#e8c476" stroke="#6e4a1e" strokeWidth="1.8" />
+          <circle cx="36" cy="29" r="4.4" fill="#b03a2e" stroke="#6e4a1e" strokeWidth="1.6" />
+          <circle cx="21" cy="32" r="3.2" fill="#3a6ea8" stroke="#6e4a1e" strokeWidth="1.4" />
+          <circle cx="51" cy="32" r="3.2" fill="#3a6ea8" stroke="#6e4a1e" strokeWidth="1.4" />
+        </svg>
+      </span>
+      <div className="maloria-plaque">
+        {laurel("left")}
+        <div className="maloria-plaque-text">
+          <h1 className="maloria-name">MALORIA</h1>
+          <p className="maloria-tagline">Um reino, quatro estações</p>
         </div>
-        <div className="maloria-sun" />
-        <div className="maloria-moon" />
-        <div className="maloria-cloud maloria-cloud-1" />
-        <div className="maloria-cloud maloria-cloud-2" />
-        <div className="maloria-hill maloria-hill-left" />
-        <div className="maloria-hill maloria-hill-right" />
-        <div className="maloria-ground" />
+        {laurel("right")}
       </div>
-      <h1 className="maloria-name">MALORIA</h1>
     </div>
   );
 }
@@ -1564,13 +1805,13 @@ function BackupsList(props: {
   }
   if (backups.length === 0) {
     return (
-      <p className="mt-2 rounded-lg bg-black/30 p-2 text-[12.5px] font-medium leading-snug text-[var(--parchment-dim)]">
+      <p className="home-backups-box mt-2 rounded-lg bg-black/30 p-2 text-[12.5px] font-medium leading-snug text-[var(--parchment-dim)]">
         Ainda sem backups de {props.worldName}: eles nascem sozinhos conforme você joga e o mundo salva.
       </p>
     );
   }
   return (
-    <div className="mt-2 space-y-1.5 rounded-lg bg-black/30 p-2">
+    <div className="home-backups-box mt-2 space-y-1.5 rounded-lg bg-black/30 p-2">
       <p className="text-[12px] font-black uppercase tracking-wide text-[var(--dim)]">
         Backups automáticos
       </p>
@@ -1578,7 +1819,7 @@ function BackupsList(props: {
         <div key={b.id} className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 text-[12.5px] font-semibold leading-snug">
             {new Date(b.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
-            <span className="block truncate font-medium text-[var(--parchment-dim)]">{b.summary}</span>
+            <span className="block break-words font-medium text-[var(--parchment-dim)]">{b.summary}</span>
           </span>
           {confirmId === b.id ? (
             <>
@@ -1669,11 +1910,12 @@ function AboutMaloriaCard() {
     [CalendarDays, "O ano gira", "primavera planta, verão cresce, outono colhe, inverno cobra. E o reino segue, estação após estação."],
   ];
   return (
-    <section aria-label="Como o mundo de Maloria funciona" className="menu-card about-card p-4">
+    <section aria-label="Como o mundo de Maloria funciona" className="menu-card about-card home-card p-4">
       <h2 className="flex items-center gap-2 px-0.5 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
-        <Sparkles className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+        <BookOpen className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
         Como Maloria funciona
       </h2>
+      <div className="home-card-rule" aria-hidden="true"><span /></div>
       <ul className="mt-2.5 space-y-2">
         {rows.map(([Icon, title, text]) => (
           <li key={title} className="flex items-start gap-2.5">
@@ -1688,9 +1930,10 @@ function AboutMaloriaCard() {
   );
 }
 
-// Tela inicial limpa estilo Minecraft: logotipo, continuar o mundo mais
-// recente, a lista de mundos salvos (miniatura, nome, resumo e última
-// vez jogado) e criar mundo novo. Sem seed à vista: seed mora nas
+// Tela inicial Pergaminho Ilustrado: placa/banner MALORIA sobre o mapa
+// antigo ilustrado, continuar o mundo mais recente, criar, importar, a
+// lista de mundos salvos (miniatura, nome, resumo e última vez jogado)
+// e o card Como Maloria funciona. Sem seed à vista: seed mora nas
 // configurações do mundo já criado (aba Menu) e, na criação, só dentro
 // das opções avançadas recolhidas.
 function MenuScreen(props: {
@@ -1733,9 +1976,8 @@ function MenuScreen(props: {
     if (!world) return localCopy;
     return localCopy.savedAt > new Date(world.updatedAt).getTime() + 4000 ? localCopy : null;
   })();
-  // fundo: foto do mundo mais recente; sem foto/mundo, um mapa Pequeno
-  // sorteado (gerar o Grande inteiro só para abrir o menu, nunca)
-  const [bgSeed] = useState(() => randomSeedText());
+  // fundo: mapa ilustrado fixo (IllustratedMapBackdrop), igual para
+  // todos — sem foto de mundo, sem seed e sem gerar mundo só p/ abrir
   const debouncedSeed = useDebounced(seed, 480);
   const latest = props.worlds[0] ?? null;
   const fs = useFullscreenState();
@@ -1759,38 +2001,32 @@ function MenuScreen(props: {
     });
 
   return (
-    <div className="relative flex min-h-dvh flex-col overflow-x-hidden bg-[#1d2a1a]">
-      <div className="absolute inset-0 overflow-hidden">
-        {latest?.thumbnail ? (
-          <img src={latest.thumbnail} alt="" aria-hidden
-            className="backdrop-drift backdrop-in absolute inset-0 h-full w-full object-cover" />
-        ) : (
-          <WorldBackdrop seed={bgSeed} startPos="aleatorio" worldSize="pequeno" />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/5 to-black/80" />
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_52%,rgba(10,16,8,0.55)_100%)]" />
-      </div>
+    <div className="home-screen relative flex min-h-dvh flex-col overflow-x-hidden">
+      <IllustratedMapBackdrop />
       <button type="button"
         onClick={() => (fs ? exitFullscreen() : enterFullscreen())}
         aria-label={fs ? "Sair da tela cheia" : "Jogar em tela cheia imersiva, escondendo as barras do navegador"}
         aria-pressed={fs}
-        className="btn-block-ghost absolute right-3 top-safe z-10 mt-3 flex w-fit items-center gap-2 self-end px-3 py-2 text-[12px]">
+        className="btn-block-ghost home-fullscreen-btn flex w-fit items-center gap-2 px-3 py-2 text-[12px]">
         {fs ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize className="h-4 w-4" aria-hidden />}
         {fs ? "Sair" : "Tela cheia"}
       </button>
-      <div className="menu-column relative mx-auto flex flex-1 flex-col justify-end px-3 pb-safe pt-safe sm:px-4">
-        <div className="pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-10 md:pb-10">
-          <MaloriaLogo />
+      <header className="home-header relative z-10">
+        <MaloriaLogo />
+      </header>
+      <div className="menu-column relative z-10 mx-auto flex w-full flex-1 flex-col px-3 sm:px-4">
+        <div className="home-menu-inner">
+          <div className={`home-scene-spacer${showNew ? " home-scene-spacer--compact" : ""}`} aria-hidden="true" />
 
           {props.loading && (
-            <p className="mt-6 text-center font-semibold text-[#e8d9b0]">Carregando seus mundos…</p>
+            <p className="home-loading mx-auto mt-2 w-fit px-4 py-2.5 text-center font-semibold">Carregando seus mundos…</p>
           )}
 
           {!showNew && !props.loading && (
-            <div className="relative mt-7 space-y-3">
+            <div className="relative space-y-3">
               {localNewer && (
                 <section aria-label="Recuperar progresso deste aparelho"
-                  className="glass-panel rounded-2xl border border-[rgba(232,196,118,0.75)] p-3">
+                  className="menu-card home-card p-3.5">
                   <p className="flex items-center gap-2 text-[14px] font-black">
                     <ArchiveRestore className="h-5 w-5 text-[var(--accent-bright)]" aria-hidden />
                     Progresso guardado neste aparelho
@@ -1820,7 +2056,7 @@ function MenuScreen(props: {
                   aria-label={`Continuar o reinado de ${latest.name}: ${latest.summary.replace(/\balmas\b/g, "aldeões")}`}>
                   <span className="btn-block-icon" aria-hidden><Play className="h-5 w-5" /></span>
                   <span className="min-w-0 flex-1">
-                    <span className="block uppercase leading-tight tracking-wide">{props.openingId === latest.id ? "Abrindo…" : `Continuar · ${latest.name}`}</span>
+                    <span className="block break-words uppercase leading-tight tracking-wide">{props.openingId === latest.id ? "Abrindo…" : `Continuar · ${latest.name}`}</span>
                     <span className="btn-block-sub mt-0.5 block text-[13px] font-semibold leading-snug opacity-90">
                       {latest.summary.replace(/\balmas\b/g, "aldeões")}
                     </span>
@@ -1831,11 +2067,29 @@ function MenuScreen(props: {
                 </button>
               )}
 
+              <button type="button" onClick={() => setShowNew(true)}
+                className={`${latest ? "btn-block-ghost" : "btn-block"} flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] uppercase leading-tight tracking-wide sm:text-[17px]`}>
+                <span className="btn-block-icon" aria-hidden><Pickaxe className="h-5 w-5" /></span>
+                <span className="min-w-0 flex-1 break-words">{latest ? "Criar mundo novo" : "Começar a governar"}</span>
+              </button>
+              <label className="btn-leather font-block flex min-h-[56px] w-full cursor-pointer items-center justify-center gap-3 py-3.5 pl-14 pr-4 text-center text-[14px] font-bold uppercase leading-tight tracking-wide sm:text-[15px]">
+                <span className="btn-block-icon" aria-hidden><Download className="h-5 w-5" /></span>
+                <span className="min-w-0">Importar mundo</span>
+                <input type="file" accept="application/json,.json" className="sr-only"
+                  aria-label="Importar mundo de arquivo JSON para a lista"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) props.onImport(f);
+                    e.target.value = "";
+                  }} />
+              </label>
               {props.worlds.length > 0 && (
-                <section aria-label="Seus mundos salvos" className="menu-card p-3.5">
-                  <h2 className="px-1 pb-2.5 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
+                <section aria-label="Seus mundos salvos" className="menu-card home-card p-3.5">
+                  <h2 className="flex items-center gap-2 px-1 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
+                    <Landmark className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
                     Seus mundos <span className="text-[var(--dim)]">({props.worlds.length})</span>
                   </h2>
+                  <div className="home-card-rule" aria-hidden="true"><span /></div>
                   <ul className="scroll-thin max-h-[42dvh] space-y-2 overflow-y-auto pr-0.5 sm:max-h-[36dvh]">
                     {props.worlds.map((world) => (
                       <li key={world.id} className="world-row p-2.5">
@@ -1844,12 +2098,12 @@ function MenuScreen(props: {
                             <img src={world.thumbnail} alt={`Foto do mundo ${world.name}`}
                               className="world-thumb h-20 w-[124px] shrink-0 object-cover sm:h-[72px] sm:w-[116px]" />
                           ) : (
-                            <span aria-hidden className="world-thumb grid h-20 w-[124px] shrink-0 place-items-center bg-[linear-gradient(160deg,#3f5a34,#2a3d24)] sm:h-[72px] sm:w-[116px]">
-                              <Globe2 className="h-6 w-6 text-[#a8d86a]" />
+                            <span aria-hidden className="world-thumb grid h-20 w-[124px] shrink-0 place-items-center bg-[linear-gradient(160deg,#a8b87a,#5f7a3a_55%,#e3cf9f)] sm:h-[72px] sm:w-[116px]">
+                              <Globe2 className="h-6 w-6 text-[#f7ecd2]" />
                             </span>
                           )}
                           <span className="min-w-[150px] flex-1 basis-[150px]">
-                            <span className="block truncate text-[16px] font-black leading-tight">{world.name}</span>
+                            <span className="block break-words text-[16px] font-black leading-tight">{world.name}</span>
                             <span className="mt-0.5 block text-[13px] font-semibold leading-snug text-[var(--parchment-dim)]">{world.summary.replace(/\balmas\b/g, "aldeões")}</span>
                             <span className="mt-0.5 block text-[12px] font-medium leading-snug text-[var(--dim)]">
                               Última vez jogado: {lastPlayed(world.updatedAt)}
@@ -1879,7 +2133,7 @@ function MenuScreen(props: {
                               className="btn-block-ghost shrink-0 px-3 py-2 text-[13px]">Cancelar</button>
                           </form>
                         ) : confirmDeleteId === world.id ? (
-                          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--danger)]/60 bg-black/40 p-2">
+                          <div className="home-confirm mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--danger)]/60 bg-black/40 p-2">
                             <span className="min-w-0 flex-1 text-[13px] font-semibold">
                               Excluir {world.name} para sempre?
                             </span>
@@ -1936,28 +2190,12 @@ function MenuScreen(props: {
                 </section>
               )}
 
-              <button type="button" onClick={() => setShowNew(true)}
-                className={`${latest ? "btn-block-ghost" : "btn-block"} flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] uppercase leading-tight tracking-wide sm:text-[17px]`}>
-                <span className="btn-block-icon" aria-hidden><Crown className="h-5 w-5" /></span>
-                <span className="min-w-0 flex-1">{latest ? "Criar mundo novo" : "Começar a governar"}</span>
-              </button>
-              <label className="btn-block-ghost flex w-full cursor-pointer items-center justify-center gap-3 px-4 py-3.5 text-center text-[14px] uppercase leading-tight tracking-wide sm:text-[15px]">
-                <span className="btn-block-icon" aria-hidden><Upload className="h-5 w-5" /></span>
-                <span className="min-w-0">Importar mundo</span>
-                <input type="file" accept="application/json,.json" className="sr-only"
-                  aria-label="Importar mundo de arquivo JSON para a lista"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) props.onImport(f);
-                    e.target.value = "";
-                  }} />
-              </label>
               <AboutMaloriaCard />
             </div>
           )}
 
           {showNew && (
-            <section className="panel-leather modal-in mt-7 p-4" aria-label="Novo reino">
+            <section className="panel-leather modal-in home-create p-4" aria-label="Novo reino">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="font-display text-lg font-bold">Criar mundo novo</h2>
                 <button type="button" aria-label="Voltar" onClick={() => setShowNew(false)}
@@ -2445,6 +2683,61 @@ interface GameScreenProps {
   onOpenSeasonSummary?: () => void;
 }
 
+// Identidade PERGAMINHO ILUSTRADO dos mapas (frente C): papel creme,
+// tinta marrom, musgo aquarelado, terracota, dourado envelhecido e rio
+// turquesa. Bioma/relevo/rio do raster vêm de data.ts (outra frente);
+// aqui moram véu de papel, névoa como papel envelhecido, marcadores de
+// tinta, filete duplo e rosa dos ventos — sem custo novo por quadro
+// (névoa/tiles continuam em cache; o resto é traço em canvas 2D).
+const MAP_INK = "#4a3220";
+const MAP_CREAM = "#f7ecd2";
+const MAP_GOLD = "#c79a3f";
+const MAP_MOSS = "#5f7a3a";
+const MAP_TERRACOTTA = "#b85c38";
+const MAP_TURQUOISE = "#2e7d8c";
+// papel envelhecido da névoa: dois tons quentes alternados (nunca o
+// azul-noite de antes) — o não explorado é folha ainda em branco
+const MAP_FOG_A = "#d8c094";
+const MAP_FOG_B = "#c9ae7e";
+function parchmentWash(ctx: CanvasRenderingContext2D, W: number, H: number) {
+  // véu de aquarela sobre o raster: puxa qualquer bioma p/ o papel
+  ctx.fillStyle = "rgba(243,227,188,0.14)";
+  ctx.fillRect(0, 0, W, H);
+}
+function parchmentFrame(ctx: CanvasRenderingContext2D, W: number, H: number) {
+  // filete duplo de tinta dos mapas antigos
+  ctx.strokeStyle = "rgba(74,50,32,0.75)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(2, 2, W - 4, H - 4);
+  ctx.strokeStyle = "rgba(74,50,32,0.4)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(6.5, 6.5, W - 13, H - 13);
+}
+function compassRose(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+  // rosa dos ventos discreta: estrela de tinta/dourado/musgo + N
+  ctx.save();
+  ctx.globalAlpha = 0.85;
+  ctx.strokeStyle = "rgba(74,50,32,0.55)";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 - Math.PI / 2;
+    const len = i % 2 === 0 ? r : r * 0.55;
+    const wdt = r * 0.16;
+    const pxv = Math.cos(a + Math.PI / 2) * wdt, pyv = Math.sin(a + Math.PI / 2) * wdt;
+    ctx.fillStyle = i % 2 === 0 ? MAP_GOLD : MAP_MOSS;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+    ctx.lineTo(cx + pxv, cy + pyv);
+    ctx.lineTo(cx - pxv, cy - pyv);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = MAP_INK;
+  ctx.font = `700 ${Math.max(8, r * 0.62)}px Cinzel, Georgia, serif`;
+  ctx.textAlign = "center";
+  ctx.fillText("N", cx, cy - r - 3);
+  ctx.restore();
+}
 let minimapCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 let minimapFogCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: GameState | null) {
@@ -2471,6 +2764,7 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
   }
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(minimapCache.canvas, 0, 0, W, H);
+  parchmentWash(ctx, W, H);
   if (g) {
     // névoa de exploração em canvas próprio, reconstruída só quando a
     // exploração muda (hash do bitset): o minimapa redesenha a ~5fps
@@ -2487,44 +2781,63 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
         for (let cy = 0; cy < rows; cy++) {
           for (let cx = 0; cx < cols; cx++) {
             if (bits.get(cx, cy)) continue;
-            fctx.fillStyle = (cx + cy) % 2 === 0 ? "rgba(16,19,31,0.95)" : "rgba(25,29,45,0.95)";
+            fctx.fillStyle = (cx + cy) % 2 === 0 ? MAP_FOG_A : MAP_FOG_B;
             fctx.fillRect(cx * cw, cy * ch, cw + 0.6, ch + 0.6);
+            // manchinha de papel envelhecido (determinística, no cache)
+            if ((cx * 31 + cy * 17) % 7 === 0) {
+              fctx.fillStyle = "rgba(122,90,54,0.18)";
+              fctx.beginPath();
+              fctx.arc(cx * cw + cw * 0.5, cy * ch + ch * 0.5, Math.max(1, cw * 0.32), 0, Math.PI * 2);
+              fctx.fill();
+            }
           }
         }
         minimapFogCache = { key: fogKey, canvas: fog };
       }
     }
     if (minimapFogCache) ctx.drawImage(minimapFogCache.canvas, 0, 0);
-    // território, estradas (pontes em dourado), obras e aldeias do jogador
-    ctx.strokeStyle = "rgba(183,121,31,0.8)";
+    // território (tracejado de tinta dourada), estradas com contorno de
+    // tinta (pontes em dourado), obras e aldeias do jogador
+    ctx.strokeStyle = "rgba(160,116,44,0.9)";
     ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
     ctx.beginPath();
     ctx.ellipse(ox + CAPITAL.x * sx, oy + CAPITAL.y * sy, territoryRadius(g) * sx, territoryRadius(g) * sy * 0.88, 0, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.setLineDash([]);
     for (const d of g.drawings ?? []) {
       if (d.kind === "praca") continue;
-      ctx.strokeStyle = d.kind === "estrada" ? ((d.bridges ?? 0) > 0 ? "#ffe9b8" : "#e9d4a2") : "rgba(122,90,54,0.9)";
+      const trace = () => {
+        ctx.beginPath();
+        d.points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(ox + x * sx, oy + y * sy) : ctx.lineTo(ox + x * sx, oy + y * sy)));
+        ctx.stroke();
+      };
+      if (d.kind === "estrada") {
+        ctx.strokeStyle = "rgba(74,50,32,0.55)";
+        ctx.lineWidth = 2.6;
+        trace();
+      }
+      ctx.strokeStyle = d.kind === "estrada" ? ((d.bridges ?? 0) > 0 ? MAP_GOLD : "#e9d4a2") : "rgba(122,90,54,0.9)";
       ctx.lineWidth = d.kind === "estrada" ? 1.6 : 1;
-      ctx.beginPath();
-      d.points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(ox + x * sx, oy + y * sy) : ctx.lineTo(ox + x * sx, oy + y * sy)));
-      ctx.stroke();
+      trace();
     }
-    ctx.fillStyle = "#f0e4c8";
+    ctx.fillStyle = MAP_TERRACOTTA; // telhadinhos de terracota
     for (const b of g.buildings) {
       ctx.fillRect(ox + b.x * sx - 1.1, oy + b.y * sy - 1.1, 2.2, 2.2);
     }
     for (const regionId of g.villages) {
       const def = REGIONS.find((r) => r.id === regionId);
       if (!def) continue;
-      ctx.fillStyle = "#8fbf5a";
+      ctx.fillStyle = MAP_MOSS;
       ctx.beginPath(); ctx.arc(ox + def.x * sx, oy + def.y * sy, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = MAP_INK; ctx.lineWidth = 0.8; ctx.stroke();
     }
-    ctx.fillStyle = "#ffd97a";
+    ctx.fillStyle = MAP_GOLD;
     for (const f of g.forage ?? []) {
       if (!exploredAt(g, f.x, f.y)) continue;
       ctx.beginPath(); ctx.arc(ox + f.x * sx, oy + f.y * sy, 1.9, 0, Math.PI * 2); ctx.fill();
     }
-    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.strokeStyle = MAP_TURQUOISE; // argolas de pesca no rio turquesa
     ctx.lineWidth = 1.1;
     for (const spot of FISHING_SPOTS) {
       if (!exploredAt(g, spot.x, spot.y)) continue;
@@ -2533,25 +2846,28 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
     // só lugares descobertos ganham marcador
     for (const r of activeRegions()) {
       if (g.villages.includes(r.id) || !isDiscovered(g, r.id)) continue;
-      ctx.fillStyle = "rgba(246,234,208,0.85)";
+      ctx.fillStyle = MAP_CREAM;
       ctx.beginPath(); ctx.arc(ox + r.x * sx, oy + r.y * sy, 2, 0, Math.PI * 2); ctx.fill();
     }
     for (const n of activeNeighbors()) {
       if (!isDiscovered(g, n.id)) continue;
-      ctx.fillStyle = n.island ? "#e8c476" : "#d98a6a";
+      ctx.fillStyle = n.island ? MAP_GOLD : MAP_TERRACOTTA;
       ctx.fillRect(ox + n.x * sx - 2.2, oy + n.y * sy - 2.2, 4.4, 4.4);
+      ctx.strokeStyle = MAP_INK; ctx.lineWidth = 0.8;
+      ctx.strokeRect(ox + n.x * sx - 2.2, oy + n.y * sy - 2.2, 4.4, 4.4);
     }
     // ruínas/lugares antigos já explorados: losango dourado (apagado
     // quando o tesouro já foi recolhido)
     for (const poi of WORLD.pois ?? []) {
       if (!exploredAt(g, poi.x, poi.y)) continue;
       const claimed = (g.poisClaimed ?? []).includes(poi.id);
-      ctx.fillStyle = claimed ? "rgba(232,196,118,0.45)" : "#e8c476";
+      ctx.fillStyle = claimed ? "rgba(199,154,63,0.45)" : MAP_GOLD;
       const cxp = ox + poi.x * sx, cyp = oy + poi.y * sy;
       ctx.beginPath();
       ctx.moveTo(cxp, cyp - 3.4); ctx.lineTo(cxp + 2.8, cyp);
       ctx.lineTo(cxp, cyp + 3.4); ctx.lineTo(cxp - 2.8, cyp);
       ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = MAP_INK; ctx.lineWidth = 0.8; ctx.stroke();
     }
     for (const wp of g.waypoints ?? []) {
       ctx.fillStyle = wp.color;
@@ -2560,6 +2876,7 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
       ctx.lineTo(ox + wp.x * sx + 3, oy + wp.y * sy + 2.4);
       ctx.lineTo(ox + wp.x * sx - 3, oy + wp.y * sy + 2.4);
       ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = MAP_INK; ctx.lineWidth = 0.8; ctx.stroke();
     }
     // cavernas: só as descobertas (cavesFound) ganham marcador discreto —
     // caverna/diamante não descoberto não vaza para mapa nenhum
@@ -2570,8 +2887,8 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
         if (!(g.cavesFound ?? []).includes(node.caveId)) continue;
         seenCaves.add(node.caveId);
         const cxp = ox + node.x * sx, cyp = oy + node.y * sy;
-        ctx.fillStyle = "#241a2e";
-        ctx.strokeStyle = "rgba(232,196,118,0.85)";
+        ctx.fillStyle = "#3a2a1c"; // boca da caverna a tinta
+        ctx.strokeStyle = "rgba(199,154,63,0.9)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(cxp, cyp + 1.6, 3.2, Math.PI, 0);
@@ -2579,22 +2896,32 @@ function drawMinimap(canvas: HTMLCanvasElement | null, renderer: Renderer, g?: G
       }
     }
     if (g.disaster) {
-      ctx.fillStyle = "#e06a4a";
+      ctx.fillStyle = "#c14e32";
       ctx.beginPath(); ctx.arc(ox + g.disaster.x * sx, oy + g.disaster.y * sy, 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = MAP_INK; ctx.lineWidth = 0.8; ctx.stroke();
     }
   }
-  ctx.fillStyle = "#d9a441";
+  ctx.fillStyle = MAP_GOLD;
   ctx.beginPath(); ctx.arc(ox + CAPITAL.x * sx, oy + CAPITAL.y * sy, 3.4, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = "#2b2118";
+  ctx.strokeStyle = MAP_INK;
   ctx.lineWidth = 1;
   ctx.stroke();
   const view = renderer.viewportWorld();
-  ctx.strokeStyle = "#ffe9b8";
-  ctx.lineWidth = 1.8;
+  // janela da câmera: tinta por fora, creme por dentro
+  ctx.strokeStyle = MAP_INK;
+  ctx.lineWidth = 2.6;
   ctx.strokeRect(
     Math.max(0, view.x * sx), Math.max(0, view.y * sy),
     Math.min(W, view.w * sx), Math.min(H, view.h * sy),
   );
+  ctx.strokeStyle = MAP_CREAM;
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(
+    Math.max(0, view.x * sx), Math.max(0, view.y * sy),
+    Math.min(W, view.w * sx), Math.min(H, view.h * sy),
+  );
+  compassRose(ctx, W - 16, 20, 9);
+  parchmentFrame(ctx, W, H);
 }
 
 
@@ -2646,12 +2973,23 @@ function buildJourneyFogTile(
   for (let cy = cy0; cy < cy1; cy++) {
     for (let cx = cx0; cx < cx1; cx++) {
       if (bits.get(cx, cy)) continue;
-      cctx.fillStyle = (cx + cy) % 2 === 0 ? "#141828" : "#1b2036";
+      // névoa = papel envelhecido ainda em branco, com manchinhas
+      cctx.fillStyle = (cx + cy) % 2 === 0 ? MAP_FOG_A : MAP_FOG_B;
       cctx.fillRect(
         (cx * EXPLORE_CELL - tx * tw) * pxPerUnit,
         (cy * EXPLORE_CELL - ty * tw) * pxPerUnit,
         cellPx + 0.7, cellPx + 0.7,
       );
+      if ((cx * 31 + cy * 17) % 7 === 0) {
+        cctx.fillStyle = "rgba(122,90,54,0.16)";
+        cctx.beginPath();
+        cctx.arc(
+          (cx * EXPLORE_CELL - tx * tw) * pxPerUnit + cellPx * 0.5,
+          (cy * EXPLORE_CELL - ty * tw) * pxPerUnit + cellPx * 0.5,
+          Math.max(1, cellPx * 0.3), 0, Math.PI * 2,
+        );
+        cctx.fill();
+      }
     }
   }
   return c;
@@ -2724,7 +3062,7 @@ function JourneyMap(props: {
     const { scale } = cam;
     const px = (x: number) => (x - cam.cx) * scale + size.w / 2;
     const py = (y: number) => (y - cam.cy) * scale + size.h / 2;
-    ctx.fillStyle = "#10131f";
+    ctx.fillStyle = "#dcc491"; // folha de pergaminho fora do mundo
     ctx.fillRect(0, 0, size.w, size.h);
     // tiles visíveis no nível certo (pirâmide LOD): pede os que faltam,
     // constrói com orçamento e desenha o que já existe; tile que ainda
@@ -2770,21 +3108,24 @@ function JourneyMap(props: {
       const drawn = tw * scale;
       if (tile) ctx.drawImage(tile, x, y, drawn + 0.7, drawn + 0.7);
     }
-    // névoa quadriculada em tiles sobre o não explorado
+    parchmentWash(ctx, size.w, size.h);
+    // névoa de papel envelhecido em tiles sobre o não explorado
     for (const t of tiles) {
       const fog = journeyFogTiles.get(`${WORLD.sizeId}|${fogHash}|${t.id}`);
       const x = px(t.tx * tw - WORLD_OX), y = py(t.ty * tw - WORLD_OY);
       const drawn = tw * scale;
       if (fog) ctx.drawImage(fog, x, y, drawn + 0.7, drawn + 0.7);
-      else { ctx.fillStyle = "#141828"; ctx.fillRect(x, y, drawn + 0.7, drawn + 0.7); }
+      else { ctx.fillStyle = MAP_FOG_A; ctx.fillRect(x, y, drawn + 0.7, drawn + 0.7); }
     }
-    // borda luminosa da fronteira: segmentos pré-calculados, só os da tela
+    // fronteira do conhecido a tinta tracejada: segmentos
+    // pré-calculados, só os da tela
     const frontierKey = `${WORLD.sizeId}|${fogHash}`;
     if (!journeyFrontierCache || journeyFrontierCache.key !== frontierKey) {
       journeyFrontierCache = { key: frontierKey, segs: bits.frontier() };
     }
-    ctx.strokeStyle = "rgba(232,196,118,0.35)";
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(107,74,44,0.6)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 4]);
     ctx.beginPath();
     for (const seg of journeyFrontierCache.segs) {
       const x0 = seg.x0 * EXPLORE_CELL - WORLD_OX, y0 = seg.y0 * EXPLORE_CELL - WORLD_OY;
@@ -2795,6 +3136,7 @@ function JourneyMap(props: {
       ctx.lineTo(px(x1), py(y1));
     }
     ctx.stroke();
+    ctx.setLineDash([]);
     // grade de coordenadas (de 200 em 200, forte de 1000 em 1000)
     if (showGrid) {
       const step = scale < 0.16 ? 400 : 200;
@@ -2803,63 +3145,73 @@ function JourneyMap(props: {
       ctx.lineWidth = 1;
       for (let gx = Math.ceil((x0 - CAPITAL.x) / step) * step + CAPITAL.x; gx <= x1; gx += step) {
         const major = Math.round(gx - CAPITAL.x) % 1000 === 0;
-        ctx.strokeStyle = major ? "rgba(246,234,208,0.4)" : "rgba(246,234,208,0.16)";
+        ctx.strokeStyle = major ? "rgba(74,50,32,0.38)" : "rgba(74,50,32,0.16)";
         ctx.beginPath(); ctx.moveTo(px(gx), 0); ctx.lineTo(px(gx), size.h); ctx.stroke();
       }
       for (let gy = Math.ceil((y0 - CAPITAL.y) / step) * step + CAPITAL.y; gy <= y1; gy += step) {
         const major = Math.round(gy - CAPITAL.y) % 1000 === 0;
-        ctx.strokeStyle = major ? "rgba(246,234,208,0.4)" : "rgba(246,234,208,0.16)";
+        ctx.strokeStyle = major ? "rgba(74,50,32,0.38)" : "rgba(74,50,32,0.16)";
         ctx.beginPath(); ctx.moveTo(0, py(gy)); ctx.lineTo(size.w, py(gy)); ctx.stroke();
       }
     }
     if (showMarkers) {
-      // estradas do jogador
+      // estradas do jogador: caminho de areia com contorno de tinta
       for (const d of snap.drawings ?? []) {
         if (d.kind !== "estrada") continue;
-        ctx.strokeStyle = (d.bridges ?? 0) > 0 ? "#ffe9b8" : "#e9d4a2";
-        ctx.lineWidth = Math.max(1.4, scale * 7);
         ctx.lineJoin = "round";
-        ctx.beginPath();
-        d.points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(px(x), py(y)) : ctx.lineTo(px(x), py(y))));
-        ctx.stroke();
+        const trace = () => {
+          ctx.beginPath();
+          d.points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(px(x), py(y)) : ctx.lineTo(px(x), py(y))));
+          ctx.stroke();
+        };
+        ctx.strokeStyle = "rgba(74,50,32,0.5)";
+        ctx.lineWidth = Math.max(2.6, scale * 10);
+        trace();
+        ctx.strokeStyle = (d.bridges ?? 0) > 0 ? MAP_GOLD : "#e9d4a2";
+        ctx.lineWidth = Math.max(1.4, scale * 7);
+        trace();
       }
       const label = (x: number, y: number, text: string, color: string) => {
         if (scale < 0.2) return;
-        ctx.font = "700 11px Nunito, sans-serif";
+        ctx.font = "700 11px Cinzel, Georgia, serif";
         ctx.textAlign = "center";
-        ctx.fillStyle = "rgba(16,19,31,0.72)";
-        const wText = ctx.measureText(text).width + 8;
+        // plaquinha de pergaminho com filete de tinta
+        ctx.fillStyle = "rgba(247,236,210,0.92)";
+        const wText = ctx.measureText(text).width + 10;
         ctx.fillRect(px(x) - wText / 2, py(y) + 7, wText, 15);
+        ctx.strokeStyle = "rgba(74,50,32,0.55)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(px(x) - wText / 2, py(y) + 7, wText, 15);
         ctx.fillStyle = color;
         ctx.fillText(text, px(x), py(y) + 18.5);
       };
       for (const r of activeRegions()) {
         const founded = snap.villages.includes(r.id);
         if (!founded && !isDiscovered(snap, r.id)) continue;
-        ctx.fillStyle = founded ? "#8fbf5a" : "#f6ead0";
+        ctx.fillStyle = founded ? MAP_MOSS : MAP_CREAM;
         ctx.beginPath(); ctx.arc(px(r.x), py(r.y), founded ? 5 : 4, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#141828"; ctx.lineWidth = 1.4; ctx.stroke();
-        label(r.x, r.y, founded ? `${r.name} (aldeia)` : r.name, "#f6ead0");
+        ctx.strokeStyle = MAP_INK; ctx.lineWidth = 1.4; ctx.stroke();
+        label(r.x, r.y, founded ? `${r.name} (aldeia)` : r.name, MAP_INK);
       }
       for (const n of activeNeighbors()) {
         if (!isDiscovered(snap, n.id)) continue;
-        ctx.fillStyle = n.island ? "#e8c476" : "#d98a6a";
+        ctx.fillStyle = n.island ? MAP_GOLD : MAP_TERRACOTTA;
         ctx.fillRect(px(n.x) - 5, py(n.y) - 5, 10, 10);
-        ctx.strokeStyle = "#141828"; ctx.lineWidth = 1.4;
+        ctx.strokeStyle = MAP_INK; ctx.lineWidth = 1.4;
         ctx.strokeRect(px(n.x) - 5, py(n.y) - 5, 10, 10);
-        label(n.x, n.y, n.name, "#f2c9a8");
+        label(n.x, n.y, n.name, "#8a4a2a");
       }
       for (const poi of WORLD.pois ?? []) {
         if (!exploredAt(snap, poi.x, poi.y)) continue;
         const claimed = (snap.poisClaimed ?? []).includes(poi.id);
-        ctx.fillStyle = claimed ? "rgba(232,196,118,0.5)" : "#e8c476";
+        ctx.fillStyle = claimed ? "rgba(199,154,63,0.5)" : MAP_GOLD;
         const cxp = px(poi.x), cyp = py(poi.y);
         ctx.beginPath();
         ctx.moveTo(cxp, cyp - 7); ctx.lineTo(cxp + 5.5, cyp);
         ctx.lineTo(cxp, cyp + 7); ctx.lineTo(cxp - 5.5, cyp);
         ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = "#141828"; ctx.lineWidth = 1.2; ctx.stroke();
-        label(poi.x, poi.y, `${poi.name} · ${POI_LABELS[poi.kind].toLowerCase()}`, "#f2d894");
+        ctx.strokeStyle = MAP_INK; ctx.lineWidth = 1.2; ctx.stroke();
+        label(poi.x, poi.y, `${poi.name} · ${POI_LABELS[poi.kind].toLowerCase()}`, "#7a5c1e");
       }
       for (const wp of snap.waypoints ?? []) {
         ctx.fillStyle = wp.color;
@@ -2868,14 +3220,14 @@ function JourneyMap(props: {
         ctx.lineTo(px(wp.x) + 6, py(wp.y) + 5);
         ctx.lineTo(px(wp.x) - 6, py(wp.y) + 5);
         ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = "#141828"; ctx.lineWidth = 1.2; ctx.stroke();
-        label(wp.x, wp.y, wp.name, "#ffffff");
+        ctx.strokeStyle = MAP_INK; ctx.lineWidth = 1.2; ctx.stroke();
+        label(wp.x, wp.y, wp.name, MAP_INK);
       }
       // capital
-      ctx.fillStyle = "#ffd166";
+      ctx.fillStyle = MAP_GOLD;
       ctx.beginPath(); ctx.arc(px(CAPITAL.x), py(CAPITAL.y), 6, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = "#2b2118"; ctx.lineWidth = 2; ctx.stroke();
-      label(CAPITAL.x, CAPITAL.y, snap.kingdomName, "#ffd166");
+      ctx.strokeStyle = MAP_INK; ctx.lineWidth = 2; ctx.stroke();
+      label(CAPITAL.x, CAPITAL.y, snap.kingdomName, "#7a5c1e");
       // recursos só do explorado: rocha/veio/mata como quadradinhos
       if (showResources) {
         for (const node of resourceNodes()) {
@@ -2886,7 +3238,7 @@ function JourneyMap(props: {
           ctx.fillStyle = RESOURCE_NODE_LABELS[node.kind].color;
           const r = node.kind.startsWith("veio-") ? 4.6 : 3.8;
           ctx.fillRect(px(node.x) - r, py(node.y) - r, r * 2, r * 2);
-          ctx.strokeStyle = "rgba(16,19,31,0.8)";
+          ctx.strokeStyle = "rgba(74,50,32,0.8)";
           ctx.lineWidth = 1;
           ctx.strokeRect(px(node.x) - r, py(node.y) - r, r * 2, r * 2);
           ctx.globalAlpha = 1;
@@ -2894,8 +3246,14 @@ function JourneyMap(props: {
       }
       // onde a câmera do jogo está agora
       if (props.view) {
-        ctx.strokeStyle = "rgba(255,233,184,0.9)";
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = MAP_INK;
+        ctx.lineWidth = 2.6;
+        ctx.strokeRect(
+          px(props.view.x - WORLD_OX), py(props.view.y - WORLD_OY),
+          props.view.w * scale, props.view.h * scale,
+        );
+        ctx.strokeStyle = MAP_CREAM;
+        ctx.lineWidth = 1.2;
         ctx.strokeRect(
           px(props.view.x - WORLD_OX), py(props.view.y - WORLD_OY),
           props.view.w * scale, props.view.h * scale,
@@ -2903,7 +3261,7 @@ function JourneyMap(props: {
       }
     }
     if (selected) {
-      ctx.strokeStyle = "#ffffff";
+      ctx.strokeStyle = "#c14e32"; // mira de terracota a tinta
       ctx.lineWidth = 2;
       const sxp = px(selected.x), syp = py(selected.y);
       ctx.beginPath();
@@ -2912,6 +3270,8 @@ function JourneyMap(props: {
       ctx.stroke();
       ctx.beginPath(); ctx.arc(sxp, syp, 6, 0, Math.PI * 2); ctx.stroke();
     }
+    compassRose(ctx, size.w - 34, 40, 20);
+    parchmentFrame(ctx, size.w, size.h);
   }, [snap, cam, size, showGrid, showMarkers, showResources, selected, props.view]);
 
   const toWorld = (clientX: number, clientY: number) => {
@@ -2947,13 +3307,13 @@ function JourneyMap(props: {
     `X ${Math.round(x - CAPITAL.x)} · Z ${Math.round(y - CAPITAL.y)}`;
 
   return (
-    <div className="fixed inset-0 z-[55] flex flex-col bg-[#10131f] pt-safe pb-safe" role="dialog" aria-label="Mapa do mundo">
+    <div className="fixed inset-0 z-[55] flex flex-col bg-[linear-gradient(180deg,#e6d3a3,#d9c08e)] pt-safe pb-safe" role="dialog" aria-label="Mapa do mundo">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
         <MapIcon className="h-5 w-5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
         <div className="min-w-[150px] flex-1 leading-tight">
-          <p className="font-block truncate text-[14px] text-[#f6ead0]">Mapa do mundo</p>
-          <p className="text-[11.5px] font-semibold text-[#a8b0cc]">
-            {share}% explorado · estradas, caravanas e expedições abrem o escuro
+          <p className="font-block truncate text-[14px] text-[#4a3220]">Mapa do mundo</p>
+          <p className="text-[11.5px] font-semibold text-[#7a5c38]">
+            {share}% explorado · estradas, caravanas e expedições abrem o papel em branco
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 max-sm:w-full max-sm:justify-between" role="toolbar" aria-label="Ferramentas do mapa">
@@ -3002,12 +3362,12 @@ function JourneyMap(props: {
       {listOpen && (
         <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto px-3 pb-2 scroll-thin" aria-label="Seus marcos">
           {(snap.waypoints ?? []).length === 0 && (
-            <p className="text-[12.5px] font-semibold text-[#a8b0cc]">
+            <p className="text-[12.5px] font-semibold text-[#7a5c38]">
               Nenhum marco ainda. Toque na bandeira e depois num lugar explorado.
             </p>
           )}
           {(snap.waypoints ?? []).map((wp) => (
-            <span key={wp.id} className="flex items-center gap-1 rounded-md border border-[rgba(232,196,118,0.4)] bg-black/40 py-0.5 pl-2.5 pr-0.5 text-[12.5px] font-bold text-[#f6ead0]">
+            <span key={wp.id} className="flex items-center gap-1 rounded-md border border-[rgba(74,50,32,0.45)] bg-[#f7ecd2]/80 py-0.5 pl-2.5 pr-0.5 text-[12.5px] font-bold text-[#4a3220]">
               <Flag className="h-3.5 w-3.5" style={{ color: wp.color }} aria-hidden />
               {wp.name}
               <button type="button" className="min-h-11 rounded-lg px-3 py-2 text-[12px] font-black text-[var(--accent-bright)]"
@@ -3015,7 +3375,7 @@ function JourneyMap(props: {
                 onClick={() => props.onGo(wp.x, wp.y)}>
                 Ir
               </button>
-              <button type="button" className="grid min-h-11 min-w-11 place-items-center rounded-lg px-2 py-2 text-[#e08a6a]"
+              <button type="button" className="grid min-h-11 min-w-11 place-items-center rounded-lg px-2 py-2 text-[#b85c38]"
                 aria-label={`Apagar o marco ${wp.name}`}
                 onClick={() => props.doAction((g) => removeWaypoint(g, wp.id))}>
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
@@ -3028,7 +3388,7 @@ function JourneyMap(props: {
         <canvas
           ref={canvasRef}
           className="absolute inset-0 h-full w-full touch-none"
-          aria-label="Mapa do mundo com névoa de exploração. Arraste para mover, pinça ou rolagem para aproximar, toque para marcar um ponto."
+          aria-label="Mapa do mundo em pergaminho, com o não explorado em papel envelhecido. Arraste para mover, pinça ou rolagem para aproximar, toque para marcar um ponto."
           onWheel={(e) => zoomBy(e.deltaY < 0 ? 1.18 : 1 / 1.18)}
           onPointerDown={(e) => {
             (e.target as HTMLElement).setPointerCapture(e.pointerId);
@@ -3074,7 +3434,7 @@ function JourneyMap(props: {
           }}
         />
         {addMode && (
-          <p className="pointer-events-none absolute left-1/2 top-2 w-max max-w-[calc(100%-16px)] -translate-x-1/2 rounded-md bg-black/70 px-3 py-2 text-center text-[12.5px] font-bold leading-snug text-[#ffe9b8]">
+          <p className="pointer-events-none absolute left-1/2 top-2 w-max max-w-[calc(100%-16px)] -translate-x-1/2 rounded-md border border-[rgba(74,50,32,0.5)] bg-[#f7ecd2]/95 px-3 py-2 text-center text-[12.5px] font-bold leading-snug text-[#4a3220]">
             Toque num lugar explorado para fincar o marco
           </p>
         )}
@@ -3082,10 +3442,10 @@ function JourneyMap(props: {
       <div className="flex min-h-[52px] items-center gap-2 px-3 py-2">
         {selected ? (
           <>
-            <p className="font-block min-w-0 flex-1 text-[13px] text-[#f6ead0]">
+            <p className="font-block min-w-0 flex-1 text-[13px] text-[#4a3220]">
               {coords(selected.x, selected.y)}
-              <span className="ml-2 font-sans text-[12px] font-semibold text-[#a8b0cc]">
-                {selKnown ? "terra conhecida" : "ainda no escuro — construa uma estrada até lá"}
+              <span className="ml-2 font-sans text-[12px] font-semibold text-[#7a5c38]">
+                {selKnown ? "terra conhecida" : "ainda em branco no papel — construa uma estrada até lá"}
               </span>
             </p>
             <button type="button" disabled={!selKnown}
@@ -3102,9 +3462,9 @@ function JourneyMap(props: {
             </button>
           </>
         ) : (
-          <p className="text-[12.5px] font-semibold text-[#a8b0cc]">
+          <p className="text-[12.5px] font-semibold text-[#7a5c38]">
             Arraste para explorar o mapa, toque num ponto conhecido para ir até lá.
-            O escuro só abre com estradas, caravanas, expedições e navios.
+            O papel em branco só ganha desenho com estradas, caravanas, expedições e navios.
           </p>
         )}
       </div>
@@ -5176,7 +5536,7 @@ function GameScreen(props: GameScreenProps) {
                 {minimapOpen && (
                   <button
                     type="button"
-                    aria-label="Minimapa com névoa de exploração: toque para abrir o mapa do mundo em tela cheia"
+                    aria-label="Minimapa em pergaminho, com o não explorado em papel envelhecido: toque para abrir o mapa do mundo em tela cheia"
                     title="Mapa do mundo (J)"
                     className="minimap-btn glass relative overflow-hidden rounded-2xl p-0.5"
                     onClick={() => { closeFloating(); setJourneyOpen(true); }}
@@ -5321,7 +5681,7 @@ function GameScreen(props: GameScreenProps) {
           )}
           {photo && (
             <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-2 px-3 pb-safe pt-2">
-              <div className="mb-3 flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-center gap-2 rounded-2xl bg-black/60 p-2 backdrop-blur-md">
+              <div className="mb-3 flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-center gap-2 rounded-2xl border border-[rgba(199,154,63,0.5)] bg-[#2e2114]/70 p-2 backdrop-blur-md">
                 {photoNote && (
                   <span className="w-full text-center text-[12px] font-bold text-[#ffe9b8]" role="status">{photoNote}</span>
                 )}
@@ -5877,7 +6237,7 @@ function CaveInterior(props: {
   return (
     <div className="fixed inset-0 z-[58] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={`Interior de ${cave.name}`}>
       <button type="button" aria-label="Sair da caverna" onClick={props.onClose}
-        className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-[2px]" />
+        className="absolute inset-0 cursor-default bg-[#1c120a]/70 backdrop-blur-[2px]" />
       <section className="cave-panel panel-leather modal-in relative flex max-h-[calc(100dvh-1rem)] w-[min(560px,calc(100vw-1rem))] flex-col overflow-hidden">
         <div className="cave-scene" aria-hidden>
           <span className="cave-stalactite" style={{ left: "6%", height: 54 }} />
@@ -5899,7 +6259,7 @@ function CaveInterior(props: {
           {[0, 1, 2].map((i) => (
             <svg key={i} className="cave-bat" style={{ animationDelay: `${i * 2.7}s`, top: `${14 + i * 13}%` }}
               viewBox="0 0 30 16" aria-hidden>
-              <path d={batPath} fill="#0d0a14" />
+              <path d={batPath} fill="#2a1c12" />
             </svg>
           ))}
           <span className="cave-floor" />

@@ -12,6 +12,15 @@
 // - cenas episódicas (ameaça, caravanas, frotas, desastre, festival):
 //   assadas em sprite a ~6 fps enquanto duram o evento.
 //
+// Identidade PERGAMINHO ILUSTRADO (frente C): tudo que o Pixi pinta por
+// conta própria — partículas, clima, luz/noite, marcadores, seleção,
+// rótulos e floaters — usa a paleta do mapa antigo pintado à mão:
+// tinta marrom, pergaminho/creme, verde-musgo aquarelado, terracota,
+// dourado envelhecido e rio turquesa. Só cor/traço: pools, culling,
+// LOD e tetos de textura/entidade são os mesmos de antes; terreno e
+// entidades assadas vêm do Canvas (frente do render.ts) e a paridade
+// de entidades não muda.
+//
 // Animais (rebanho do cercado, cervos e cachorros ambientes) assam do
 // mesmo desenhista do Canvas (drawAnimal), com chave quantizada
 // espécie+variante+pastar+pose — teto de texturas conhecido, sem seed.
@@ -41,15 +50,32 @@ const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
 
 // Constantes do caminho quente (nada de tupla/array novo por quadro)
-const WATER_PASSES: [number, number, number, number][] = [
-  [46, 0.5, 2.6, 13], [30, 0.34, 2, 9], [34, 0.38, 2, 10],
+// Correnteza: MESMAS três faixas do Canvas (drawWaterMotion em
+// render.ts) — [deslocamento lateral, velocidade, alpha, largura,
+// traço]; período do padrão = traço + (traço + 9), igual ao
+// setLineDash([dash, dash + 9]) de lá.
+const WATER_PASSES: [number, number, number, number, number][] = [
+  [0, 46, 0.5, 2.6, 13], [-6.4, 30, 0.34, 2, 9], [6.4, 34, 0.38, 2, 10],
 ];
 const CLOUD_LOBES: [number, number][] = [[0, 1], [-0.45, 0.62], [0.48, 0.7]];
 const FOG_LOBES: [number, number][] = [[0, 1], [-52, 0.66], [54, 0.72]];
-const BUTTERFLY_COLORS = [0xe8a8bf, 0xf2c53a, 0xa8c8e8, 0xf6efdc];
+// Paleta Pergaminho Ilustrado do Pixi (tinta/aquarela)
+const INK = 0x4a3220; // tinta marrom dos contornos
+const PARCHMENT = 0xf3e3bc; // papel creme
+const CREAM = 0xf7ecd2;
+const GOLD_AGED = 0xc79a3f; // dourado envelhecido (seleção/marcadores)
+const MOSS = 0x5f7a3a;
+const MOSS_LIGHT = 0x7d9a4e;
+const TERRACOTTA = 0xb85c38;
+const TERRACOTTA_RED = 0xc14e32; // inválido/ameaça, sem vermelho neon
+const TURQUOISE = 0x4fa8b4;
+const TURQUOISE_DEEP = 0x245e66;
+const BUTTERFLY_COLORS = [0xd9a08a, 0xd9a441, 0x7fb3b8, 0xf3e3bc];
+// por kind: chuva turquesa-acinzentada, folha terracota, neve creme,
+// pétala rosa terroso, calor/faísca dourados, poeira de pergaminho
 const PARTICLE_COLORS = [
-  0x82b4d2, 0xcf6e30, 0xffffff, 0xf0b8cc,
-  0xffcd82, 0xffc454, 0xd6c096, 0xffd97a,
+  0x7fb3b8, TERRACOTTA, CREAM, 0xd9a08a,
+  0xe8c476, 0xd9a441, 0xd8bc8e, GOLD_AGED,
 ];
 
 const cssColorCache = new Map<string, { color: number; alpha: number }>();
@@ -97,9 +123,9 @@ function ellipseTexture(): Texture {
   const ctx = c.getContext("2d");
   if (ctx) {
     const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    g.addColorStop(0, "rgba(46,34,24,0.85)");
-    g.addColorStop(0.7, "rgba(46,34,24,0.45)");
-    g.addColorStop(1, "rgba(46,34,24,0)");
+    g.addColorStop(0, "rgba(58,40,24,0.85)");
+    g.addColorStop(0.7, "rgba(58,40,24,0.45)");
+    g.addColorStop(1, "rgba(58,40,24,0)");
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.ellipse(64, 64, 62, 62, 0, 0, Math.PI * 2);
@@ -185,6 +211,11 @@ export class PixiRenderer {
   private glowTexture: Texture;
   private dotTexture: Texture;
   private frameCount = 0;
+  // Fase integrada da correnteza por faixa (ver drawWater): nasce na
+  // fase do Canvas e avança por dt*speed*speedK, sem salto quando
+  // cheia/gelo/clima mudam o speedK.
+  private riverPhase = [0, 0, 0];
+  private riverPhaseTime: number | null = null;
   private destroyed = false;
   private photoProviderFn: (() => HTMLCanvasElement | null) | null = null;
   private contextLostHandler: ((event: Event) => void) | null = null;
@@ -218,10 +249,11 @@ export class PixiRenderer {
       this.nightGfx,
       this.borderGfx,
     );
+    // bordas do papel envelhecido, sem escurecer a cena
     this.vignette = new Sprite(radialTexture(
-      "rgba(60,40,20,0)", "rgba(60,40,20,0.30)", 256,
+      "rgba(74,50,32,0)", "rgba(74,50,32,0.26)", 256,
     ));
-    this.vignette.alpha = 0.85;
+    this.vignette.alpha = 0.8;
     app.stage.addChild(this.world, this.vignette);
     this.entityPool = new SpritePool(this.entityLayer);
     this.shadowPool = new SpritePool(this.entityLayer);
@@ -238,7 +270,7 @@ export class PixiRenderer {
     this.cloudPool = new SpritePool(cloudLayer);
     this.shadowTexture = ellipseTexture();
     this.glowTexture = radialTexture(
-      "rgba(255,214,130,0.85)", "rgba(255,150,60,0)",
+      "rgba(255,196,110,0.8)", "rgba(217,122,54,0)",
     );
     this.dotTexture = radialTexture(
       "rgba(255,255,255,1)", "rgba(255,255,255,0)", 64,
@@ -266,7 +298,7 @@ export class PixiRenderer {
     await app.init({
       width: Math.max(2, renderer.viewW),
       height: Math.max(2, renderer.viewH),
-      background: 0x241a10,
+      background: 0x33241a, // madeira/papel escuro fora do mundo
       preference: "webgl",
       powerPreference: "high-performance",
       // MSAA só compensa em DPR baixo: em tela retina a resolução
@@ -523,9 +555,13 @@ export class PixiRenderer {
       this.borderGfx
         .rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
         .fill({ color: veil.color, alpha: veil.alpha });
+      // moldura de mapa antigo: filete duplo de tinta + fio dourado
       this.borderGfx
         .rect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3)
-        .stroke({ width: 3, color: 0x5a4026, alpha: 0.65 });
+        .stroke({ width: 3, color: INK, alpha: 0.8 });
+      this.borderGfx
+        .rect(-WORLD_OX + 7, -WORLD_OY + 7, WORLD_W - 14, WORLD_H - 14)
+        .stroke({ width: 1.2, color: GOLD_AGED, alpha: 0.5 });
     }
 
     this.spritesDrawn =
@@ -601,9 +637,9 @@ export class PixiRenderer {
     g.clear();
     // um traço em lote por classe: miúdas, mestras (200), eixos
     for (const [cls, color, alpha, width] of [
-      [0, 0xfff4d2, 0.17, 1],
-      [1, 0xfff0c8, 0.42, 1.7],
-      [2, 0xe8b84a, 0.75, 1.7],
+      [0, PARCHMENT, 0.16, 1],
+      [1, 0xe6cf9a, 0.4, 1.7],
+      [2, GOLD_AGED, 0.75, 1.7],
     ] as [number, number, number, number][]) {
       for (let i = 0; i < xs.count; i++) {
         const x = xs.first + i * STEP;
@@ -629,7 +665,7 @@ export class PixiRenderer {
         g.rect(mx.first + i * MAJOR - dotR / 2, my.first + j * MAJOR - dotR / 2, dotR, dotR);
       }
     }
-    g.fill({ color: 0xfff0c8, alpha: 0.55 });
+    g.fill({ color: 0xe6cf9a, alpha: 0.55 });
   }
 
   private drawEntities(s: GameState, pal: ReturnType<Renderer["paletteFor"]>, selected: string | null) {
@@ -735,6 +771,30 @@ export class PixiRenderer {
     // cruzamentos de ponte (tabuleiro assado no overlay, embaixo
     // desta camada) para nunca cobrir a ponte.
     const rv = r.riverVisual();
+    // Fase contínua da correnteza, na mesma fonte de tempo do Canvas
+    // (renderer.timeNow, o relógio que o drawWaterMotion usa com
+    // lineDashOffset = -time*speed*speedK): a fase nasce igual à do
+    // Canvas (time*speed*speedK) e depois INTEGRA dt*speed*speedK por
+    // quadro. Com speedK constante as duas fases são idênticas; quando
+    // cheia/gelo/clima mudam o speedK, a integrada só acelera/freia a
+    // partir da posição atual — sem o salto que time*speedKNovo daria
+    // (teleporte/piscada). Nada aqui depende de chunk, sprite, câmera
+    // ou LOD: rio fora da tela continua fluindo na mesma fase e volta
+    // sem costura; o wrap do padrão é por um período inteiro
+    // (traço+vão), então também não pisca.
+    const phaseDt = this.riverPhaseTime === null
+      ? null
+      : time - this.riverPhaseTime;
+    this.riverPhaseTime = time;
+    for (let i = 0; i < WATER_PASSES.length; i++) {
+      const speed = WATER_PASSES[i]![1];
+      if (phaseDt === null || phaseDt < 0) {
+        // primeiro quadro (ou relógio reiniciado): ancora na fase Canvas
+        this.riverPhase[i] = time * speed * rv.speedK;
+      } else {
+        this.riverPhase[i]! += phaseDt * speed * rv.speedK;
+      }
+    }
     const bridges = rv.flood > 0.04 ? r.bridgeCrossings(s) : [];
     const nearBridge = (x: number, y: number) =>
       bridges.some((b) => Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 30);
@@ -751,7 +811,7 @@ export class PixiRenderer {
           g.lineTo(x2, y2);
         }
         g.stroke({
-          width: 36 + rv.flood * 22, color: 0x6ea5aa,
+          width: 36 + rv.flood * 22, color: TURQUOISE,
           alpha: 0.14 + rv.flood * 0.18, cap: "round", join: "round",
         });
       }
@@ -764,31 +824,42 @@ export class PixiRenderer {
           g.lineTo(x2, y2);
         }
         g.stroke({
-          width: 17, color: 0xe6f2f8, alpha: 0.5,
+          width: 17, color: 0xe9e4d2, alpha: 0.5, // gelo cor de papel
           cap: "round", join: "round",
         });
       }
-      for (const [speed, alpha, width, dash] of WATER_PASSES) {
-        // correnteza tracejada andando rio abaixo
-        let dist = -((time * speed * rv.speedK) % (dash * 2 + 9));
+      for (let pass = 0; pass < WATER_PASSES.length; pass++) {
+        const [offset, , alpha, width, dash] = WATER_PASSES[pass]!;
+        // Traços rio ABAIXO: intervalos [fase, fase+traço] módulo
+        // período — a mesma conta do lineDashOffset negativo do
+        // Canvas. (Antes o sinal era invertido e a correnteza do Pixi
+        // andava rio acima.) A fase é carregada de segmento em
+        // segmento (dist), então não há costura nas junções do rio.
+        const period = dash * 2 + 9;
+        let dist = (this.riverPhase[pass]! % period) - period;
         for (let i = 0; i + 1 < river.length; i++) {
           const [x1, y1] = river[i]!;
           const [x2, y2] = river[i + 1]!;
           const seg = Math.hypot(x2 - x1, y2 - y1);
+          if (seg === 0) continue;
+          // faixa lateral deslocada pela normal do trecho, como o
+          // samplePath+offset do Canvas (centro rápido, margens lentas)
+          const nx = (-(y2 - y1) / seg) * offset;
+          const ny = ((x2 - x1) / seg) * offset;
           let d = dist;
           while (d < seg) {
             const a = Math.max(0, d);
             const b = Math.min(seg, d + dash);
             if (b > a) {
-              g.moveTo(x1 + ((x2 - x1) * a) / seg, y1 + ((y2 - y1) * a) / seg);
-              g.lineTo(x1 + ((x2 - x1) * b) / seg, y1 + ((y2 - y1) * b) / seg);
+              g.moveTo(x1 + nx + ((x2 - x1) * a) / seg, y1 + ny + ((y2 - y1) * a) / seg);
+              g.lineTo(x1 + nx + ((x2 - x1) * b) / seg, y1 + ny + ((y2 - y1) * b) / seg);
             }
-            d += dash * 2 + 9;
+            d += period;
           }
           dist = d - seg;
         }
         g.stroke({
-          width: width * (0.85 + rv.foam * 0.45), color: 0xffffff,
+          width: width * (0.85 + rv.foam * 0.45), color: CREAM, // espuma aquarelada
           alpha: alpha * (rv.frozen ? 0.35 : 0.65 + rv.foam * 0.6),
           cap: "round",
         });
@@ -810,28 +881,28 @@ export class PixiRenderer {
         for (let i = 0; i < 3; i++) {
           const rr = ((time * 13 + i * 9) % 27) + 4;
           g.ellipse(spot.x, spot.y, rr, rr * 0.5)
-            .stroke({ width: 2, color: 0xffffff, alpha: Math.max(0, 0.62 - rr / 44) });
+            .stroke({ width: 2, color: CREAM, alpha: Math.max(0, 0.62 - rr / 44) });
         }
         const fa = time * 0.9 + spot.x;
         const fx = spot.x + Math.cos(fa) * 13;
         const fy = spot.y + Math.sin(fa) * 6.4;
-        g.ellipse(fx, fy, 7.6, 3.2).fill({ color: 0x265466, alpha: 0.55 });
+        g.ellipse(fx, fy, 7.6, 3.2).fill({ color: TURQUOISE_DEEP, alpha: 0.55 });
       }
     }
     for (const f of s.forage ?? []) {
       if (!inView(f.x, f.y, 70)) continue;
       const pulse = 0.5 + Math.sin(time * 3.2 + f.x) * 0.5;
       g.ellipse(f.x, f.y + 6, 15 + pulse * 3.4, 6.4 + pulse * 1.4)
-        .stroke({ width: 2.2, color: 0xffd97a, alpha: 0.34 + pulse * 0.4 });
+        .stroke({ width: 2.2, color: GOLD_AGED, alpha: 0.34 + pulse * 0.4 });
       const bob = Math.sin(time * 2.6 + f.x * 0.11 + f.y * 0.07) * 1.7;
       const colors: Record<string, number> = {
-        cogumelos: 0xc94f3d, frutas: 0xd94f6a, ervas: 0x4c9436,
-        conchas: 0xf2c8a8, castanhas: 0xa86a34,
+        cogumelos: TERRACOTTA, frutas: 0xc65a4a, ervas: MOSS,
+        conchas: 0xe8d0a8, castanhas: 0x8a5c30,
       };
       g.circle(f.x, f.y - 4 + bob, 7)
-        .fill({ color: colors[f.kind] ?? 0xffd97a, alpha: 0.95 });
+        .fill({ color: colors[f.kind] ?? GOLD_AGED, alpha: 0.95 });
       g.circle(f.x - 2.4, f.y - 6.4 + bob, 2)
-        .fill({ color: 0xfff3d6, alpha: 0.9 });
+        .fill({ color: CREAM, alpha: 0.9 });
     }
   }
 
@@ -849,7 +920,8 @@ export class PixiRenderer {
     // sombras de nuvem deslizando
     this.cloudPool.begin();
     for (let i = 0; i < 5; i++) {
-      const cx = ((t * (7 + i * 1.6) + i * 379) % (WORLD_W + 560)) - 280 - WORLD_OX;
+      // wrap bem fora do mundo: a sombra entra/sai sem teleporte visível
+      const cx = ((t * (7 + i * 1.6) + i * 379) % (WORLD_W + 840)) - 420 - WORLD_OX;
       const cy = 90 + i * 168 + Math.sin(t * 0.07 + i * 2.1) * 34;
       const rx = 150 + i * 26;
       if (!pointInView(cx, cy, viewRect, rx)) continue;
@@ -859,8 +931,8 @@ export class PixiRenderer {
         cloud.position.set(cx + fx * rx, cy + (fx === 0 ? 0 : fx < 0 ? 12 : 9));
         cloud.width = rx * k * 2;
         cloud.height = rx * 0.68 * k;
-        cloud.tint = 0x2e3a28;
-        cloud.alpha = 0.16;
+        cloud.tint = 0x4a3b26; // sombra de nuvem sépia sobre o pergaminho
+        cloud.alpha = 0.14;
       }
     }
     this.cloudPool.end();
@@ -881,7 +953,7 @@ export class PixiRenderer {
     // bandos de pássaros (com sombra no chão)
     for (let flock = 0; flock < 2; flock++) {
       const speed = flock === 0 ? 26 : 19;
-      const fx = ((t * speed + flock * 820) % (WORLD_W + 420)) - 210 - WORLD_OX;
+      const fx = ((t * speed + flock * 820) % (WORLD_W + 600)) - 300 - WORLD_OX;
       const fy = (flock === 0 ? 150 : 620) + Math.sin(t * 0.3 + flock * 3) * 42;
       for (let i = 0; i < 7; i++) {
         const row = Math.ceil(i / 2);
@@ -892,11 +964,11 @@ export class PixiRenderer {
         const flap = Math.sin(t * 9 + i * 1.4) * 3.6;
         g.moveTo(bx + 20, by + 44 + flap * 0.4);
         g.quadraticCurveTo(bx + 26, by + 40, bx + 32, by + 44 + flap * 0.4);
-        g.stroke({ width: 1.8, color: 0x3c3228, alpha: 0.28 });
+        g.stroke({ width: 1.8, color: INK, alpha: 0.28 });
         g.moveTo(bx - 6.4, by + flap);
         g.quadraticCurveTo(bx - 2, by - 2.4, bx, by);
         g.quadraticCurveTo(bx + 2, by - 2.4, bx + 6.4, by + flap);
-        g.stroke({ width: 2.1, color: 0x2c2622, alpha: 0.85, cap: "round" });
+        g.stroke({ width: 2.1, color: INK, alpha: 0.85, cap: "round" });
       }
     }
     // vaga-lumes ao cair da noite (somem no LOD longe)
@@ -907,25 +979,27 @@ export class PixiRenderer {
         if (!pointInView(x, y, viewRect, 20)) continue;
         const pulse = Math.max(0, Math.sin(t * 2.2 + i * 2.9));
         if (pulse < 0.25) continue;
-        g.circle(x, y, 1.9).fill({ color: 0xf0e68c, alpha: pulse * 0.9 });
+        g.circle(x, y, 1.9).fill({ color: 0xe8c476, alpha: pulse * 0.9 });
       }
     }
   }
 
   private dashedEllipse(
     g: Graphics, x: number, y: number, rx: number, ry: number,
-    color: number, width: number, dashPhase: number,
+    color: number, width: number, dashPhase: number, alpha = 0.95,
   ) {
     const steps = 40;
-    for (let i = 0; i < steps; i++) {
-      if ((i + Math.floor(dashPhase)) % 2 === 1) continue;
-      const a0 = (i / steps) * Math.PI * 2;
-      const a1 = ((i + 1) / steps) * Math.PI * 2;
+    // marcha contínua: o ângulo desliza com a fase fracionária e o
+    // wrap é de 2 passos (um período do tracejado) — sem flip/piscada
+    const shift = ((dashPhase % 2) + 2) % 2;
+    for (let i = 0; i < steps; i += 2) {
+      const a0 = ((i + shift) / steps) * Math.PI * 2;
+      const a1 = ((i + 1 + shift) / steps) * Math.PI * 2;
       g.moveTo(x + Math.cos(a0) * rx, y + Math.sin(a0) * ry);
       g.lineTo(x + Math.cos(a1) * rx, y + Math.sin(a1) * ry);
     }
     const k = Math.min(1, 2.2 / Math.max(0.2, this.renderer.scale));
-    g.stroke({ width: width * k, color, alpha: 0.95 });
+    g.stroke({ width: width * k, color, alpha });
   }
 
   private drawDynamic(s: GameState, selected: string | null) {
@@ -940,10 +1014,10 @@ export class PixiRenderer {
     const pv = r.preview;
     if (pv && pv.points.length > 1) {
       const colors: Record<string, number> = {
-        estrada: 0xd8bc8a, cerca: 0xa87e52, campo: 0x8fbf5a, praca: 0xc9a86a,
-        desmatar: 0xe06a4a, reflorestar: 0x57a047,
+        estrada: 0xd8bc8a, cerca: 0xa87e52, campo: MOSS_LIGHT, praca: 0xc9a86a,
+        desmatar: TERRACOTTA, reflorestar: MOSS,
       };
-      const color = colors[pv.kind] ?? 0xe8b84a;
+      const color = colors[pv.kind] ?? GOLD_AGED;
       const pts = pv.points;
       const isRect = pv.kind === "campo" || pv.kind === "praca"
         || pv.kind === "desmatar" || pv.kind === "reflorestar"
@@ -964,33 +1038,33 @@ export class PixiRenderer {
           g.moveTo(x1, y1); g.lineTo(x2, y2);
           g.stroke({
             width: pv.kind === "estrada" ? 13 : 5,
-            color: invalid ? 0xe05a3c : color,
+            color: invalid ? TERRACOTTA_RED : color,
             alpha: invalid ? 0.9 : 0.55, cap: "round", join: "round",
           });
         }
         g.moveTo(pts[0]![0], pts[0]![1]);
         for (let i = 1; i < pts.length; i++) g.lineTo(pts[i]![0], pts[i]![1]);
-        g.stroke({ width: 2.4, color: 0xfff3d6, alpha: 0.9, cap: "round", join: "round" });
+        g.stroke({ width: 2.4, color: CREAM, alpha: 0.9, cap: "round", join: "round" });
       }
       for (const [x, y] of pts) {
         const px = r.buildGrid ? snapToBuildGrid(x, y, CAPITAL.x, CAPITAL.y).x : x;
         const py = r.buildGrid ? snapToBuildGrid(x, y, CAPITAL.x, CAPITAL.y).y : y;
-        g.circle(px, py, 4).fill({ color: 0xfff3d6, alpha: 0.95 });
+        g.circle(px, py, 4).fill({ color: CREAM, alpha: 0.95 });
       }
     }
     // fantasma da obra + raios de abastecimento
     const ghost = r.ghost;
     if (ghost) {
       for (const src of supplySources(s)) {
-        this.dashedEllipse(g, src.x, src.y, src.r, src.r, 0xf5d68c, 2.2, t * 2);
+        this.dashedEllipse(g, src.x, src.y, src.r, src.r, 0xe0c184, 2.2, t * 2);
       }
       const depotR = ghost.type === "patio" ? 310 : ghost.type === "armazem" ? 280 : 0;
       if (depotR > 0) {
         g.circle(ghost.x, ghost.y, depotR)
-          .fill({ color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.13 });
+          .fill({ color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.13 });
         this.dashedEllipse(
           g, ghost.x, ghost.y, depotR, depotR,
-          ghost.valid ? 0x8fbf5a : 0xe06a4a, 2.4, t * 2,
+          ghost.valid ? MOSS_LIGHT : TERRACOTTA, 2.4, t * 2,
         );
       }
       const ent: EntSprite = {
@@ -1011,60 +1085,66 @@ export class PixiRenderer {
         g.lineTo(ghost.x + 10, ghost.y + 10);
         g.moveTo(ghost.x + 10, ghost.y - 10);
         g.lineTo(ghost.x - 10, ghost.y + 10);
-        g.stroke({ width: 4 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: 0xe05a3c, alpha: 0.95, cap: "round" });
+        g.stroke({ width: 4 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: TERRACOTTA_RED, alpha: 0.95, cap: "round" });
       }
       g.roundRect(ghost.x - 32, ghost.y - 26, 64, 55, 8)
-        .fill({ color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.16 })
-        .stroke({ width: 3 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95 });
+        .fill({ color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.16 })
+        .stroke({ width: 3 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.95 });
       // mira no cruzamento de snap (válido verde / inválido vermelho)
       if (r.buildGrid) {
         const snapped = snapToBuildGrid(ghost.x, ghost.y, CAPITAL.x, CAPITAL.y);
         g.moveTo(snapped.x - 11, snapped.y); g.lineTo(snapped.x + 11, snapped.y);
         g.moveTo(snapped.x, snapped.y - 11); g.lineTo(snapped.x, snapped.y + 11);
-        g.stroke({ width: 2.2 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95, cap: "round" });
-        g.circle(snapped.x, snapped.y, 3.4).fill({ color: 0xfff3d6, alpha: 0.95 });
+        g.stroke({ width: 2.2 * Math.min(1, 2.2 / Math.max(0.2, r.scale)), color: ghost.valid ? MOSS_LIGHT : TERRACOTTA, alpha: 0.95, cap: "round" });
+        g.circle(snapped.x, snapped.y, 3.4).fill({ color: CREAM, alpha: 0.95 });
       }
     }
-    // seleção: pessoa, ponto de recurso, Casa Central, obra, região
+    // seleção: elipse tracejada de dourado envelhecido sobre contorno
+    // de tinta marrom (legível em qualquer bioma do pergaminho)
+    const selectionEllipse = (x: number, y: number, rx: number, ry: number, width: number) => {
+      this.dashedEllipse(g, x, y, rx, ry, INK, width + 1.6, t * 5, 0.55);
+      this.dashedEllipse(g, x, y, rx, ry, GOLD_AGED, width, t * 5);
+    };
     if (selected?.startsWith("npc:")) {
       const info = r.agentInfoById(selected.slice(4));
       if (info) {
-        this.dashedEllipse(
-          g, info.x, info.y + 3,
-          15 + Math.sin(t * 4) * 1.6, 7.5, 0xe8b84a, 2.6, t * 5,
+        selectionEllipse(
+          info.x, info.y + 3,
+          15 + Math.sin(t * 4) * 1.6, 7.5, 2.6,
         );
         const bob = Math.sin(t * 4) * 2.4;
         g.poly([
           info.x - 5, info.y - 30 + bob,
           info.x + 5, info.y - 30 + bob,
           info.x, info.y - 21 + bob,
-        ]).fill({ color: 0xe8b84a, alpha: 1 });
+        ]).fill({ color: GOLD_AGED, alpha: 1 })
+          .stroke({ width: 1.4, color: INK, alpha: 0.8 });
       }
     } else if (selected?.startsWith("node:")) {
       const node = resourceNodes().find((n) => n.id === selected.slice(5));
       if (node && (!node.caveId || (s.cavesFound ?? []).includes(node.caveId))) {
-        this.dashedEllipse(
-          g, node.x, node.y + 4,
-          24 + Math.sin(t * 4) * 1.8, 13, 0xe8b84a, 2.8, t * 5,
+        selectionEllipse(
+          node.x, node.y + 4,
+          24 + Math.sin(t * 4) * 1.8, 13, 2.8,
         );
       }
     } else if (selected?.startsWith("cave:")) {
       const cave = caves().find((c) => c.id === selected.slice(5));
       if (cave && (s.cavesFound ?? []).includes(cave.id)) {
-        this.dashedEllipse(
-          g, cave.x, cave.y + 6,
-          40 + Math.sin(t * 4) * 2, 20, 0xe8b84a, 3, t * 5,
+        selectionEllipse(
+          cave.x, cave.y + 6,
+          40 + Math.sin(t * 4) * 2, 20, 3,
         );
       }
     } else if (selected === "central") {
       const rr = [52, 59, 67, 77, 87, 96][s.tier ?? 0] ?? 67;
-      this.dashedEllipse(
-        g, CAPITAL.x, CAPITAL.y + 6, rr + 8, (rr + 8) * 0.9, 0xe8b84a, 3.4, t * 5,
+      selectionEllipse(
+        CAPITAL.x, CAPITAL.y + 6, rr + 8, (rr + 8) * 0.9, 3.4,
       );
     } else if (selected && !selected.startsWith("region:")) {
       const b = s.buildings.find((x) => x.slotId === selected);
       if (b) {
-        this.dashedEllipse(g, b.x, b.y + 8, 40, 22, 0xe8b84a, 3, t * 5);
+        selectionEllipse(b.x, b.y + 8, 40, 22, 3);
       }
     }
   }
@@ -1086,7 +1166,7 @@ export class PixiRenderer {
         const bg = new Graphics();
         const text = new Text({
           text: "",
-          style: { fontFamily: "Cinzel, Georgia, serif", fontSize: 13, fill: 0x4a3826 },
+          style: { fontFamily: "Cinzel, Georgia, serif", fontSize: 13, fill: INK },
         });
         text.anchor.set(0.5);
         this.labelLayer.addChild(bg, text);
@@ -1108,7 +1188,7 @@ export class PixiRenderer {
         if (label.bg) {
           item.text.style.stroke = { color: 0x000000, width: 0 };
         } else {
-          item.text.style.stroke = { color: 0xf3e6c4, width: 4 * k, alpha: 0.85 };
+          item.text.style.stroke = { color: PARCHMENT, width: 4 * k, alpha: 0.9 }; // halo de papel
         }
       }
       item.text.position.set(label.x, label.y);
@@ -1157,8 +1237,8 @@ export class PixiRenderer {
           text: "",
           style: {
             fontFamily: "Nunito, system-ui, sans-serif",
-            fontSize: 15, fontWeight: "800", fill: 0xfff3d6,
-            stroke: { color: 0x3a2614, width: 4.4, alpha: 0.85 },
+            fontSize: 15, fontWeight: "800", fill: CREAM,
+            stroke: { color: INK, width: 4.4, alpha: 0.85 },
           },
         });
         text.anchor.set(0.5);
@@ -1198,18 +1278,18 @@ export class PixiRenderer {
     for (const spot of r.groundWeatherSpots(s)) {
       if (spot.kind === "poca") {
         g.ellipse(spot.x, spot.y, spot.rx, spot.ry)
-          .fill({ color: 0x608ca5, alpha: 0.5 });
+          .fill({ color: TURQUOISE, alpha: 0.45 });
         g.ellipse(spot.x - spot.rx * 0.28, spot.y - spot.ry * 0.3,
           spot.rx * 0.42, spot.ry * 0.4)
-          .fill({ color: 0xdcf0fa, alpha: 0.55 });
+          .fill({ color: CREAM, alpha: 0.5 });
         if (r.weatherVisual() === "chuva") {
           const rr = ((t * 9 + spot.seed * 7) % 1) * spot.rx * 0.8 + 2;
           g.ellipse(spot.x, spot.y, rr, rr * 0.38)
-            .stroke({ width: 1.3, color: 0xebf8ff, alpha: 0.6 });
+            .stroke({ width: 1.3, color: CREAM, alpha: 0.6 });
         }
       } else {
         g.ellipse(spot.x, spot.y, spot.rx * 0.8, spot.ry * 0.7)
-          .fill({ color: 0xd6b680, alpha: 0.35 });
+          .fill({ color: 0xd8bc8e, alpha: 0.35 });
         for (let branch = 0; branch < 3; branch++) {
           const baseAng = spot.seed * 1.7 + branch * 2.1;
           let x = spot.x, y = spot.y;
@@ -1221,18 +1301,20 @@ export class PixiRenderer {
             g.lineTo(x, y);
           }
         }
-        g.stroke({ width: 1.7, color: 0x604428, alpha: 0.72, cap: "round" });
+        g.stroke({ width: 1.7, color: INK, alpha: 0.72, cap: "round" }); // rachadura a tinta
       }
     }
     // véu do clima sobre a viewport (no LOD longe conta a chuva/neve
     // sem partícula; perto só tinge) — mesmos valores do Canvas
     const lod = r.lodNow();
+    // véus de aquarela sobre o papel (sem azul de tela): chuva
+    // turquesa-acinzentada, neve/neblina cor de pergaminho claro
     const veils: Record<string, { color: number; alpha: number }> = {
-      chuva: { color: 0x466078, alpha: lod === 0 ? 0.2 : 0.1 },
-      neve: { color: 0xe2ecf4, alpha: lod === 0 ? 0.22 : 0.1 },
-      nevasca: { color: 0xe8f0f8, alpha: lod === 0 ? 0.34 : 0.2 },
-      neblina: { color: 0xdce4e0, alpha: 0.14 },
-      areia: { color: 0xdeb268, alpha: 0.12 },
+      chuva: { color: 0x5a7a7c, alpha: lod === 0 ? 0.18 : 0.09 },
+      neve: { color: 0xf0e6cc, alpha: lod === 0 ? 0.2 : 0.09 },
+      nevasca: { color: 0xf3ead2, alpha: lod === 0 ? 0.3 : 0.18 },
+      neblina: { color: 0xe8e0c8, alpha: 0.13 },
+      areia: { color: 0xd9a86a, alpha: 0.12 },
     };
     const veil = veils[r.weatherVisual()];
     if (veil) {
@@ -1248,7 +1330,7 @@ export class PixiRenderer {
         g.moveTo(x, y);
         g.lineTo(x - 34, y + 13);
       }
-      g.stroke({ width: 2, color: 0xffffff, alpha: 0.55, cap: "round" });
+      g.stroke({ width: 2, color: CREAM, alpha: 0.55, cap: "round" }); // risco de tinta clara
     }
     if (r.weatherVisual() === "neblina") {
       for (let i = 0; i < 10; i++) {
@@ -1258,7 +1340,7 @@ export class PixiRenderer {
           + Math.sin(t * 0.22 + i * 1.9) * 12;
         for (const [ox, k] of FOG_LOBES) {
           g.ellipse(fx + ox * 1.08, fy, 82 * k, 18 * k)
-            .fill({ color: 0xeef2ee, alpha: 0.15 });
+            .fill({ color: 0xf3ead2, alpha: 0.14 });
         }
       }
     }
@@ -1269,12 +1351,12 @@ export class PixiRenderer {
         if (!pointInView(fx, fy, viewRect, 140)) continue;
         for (const [ox, k] of FOG_LOBES) {
           g.ellipse(fx + ox, fy, 74 * k, 17 * k)
-            .fill({ color: 0xeef2ee, alpha: 0.16 });
+            .fill({ color: 0xf3ead2, alpha: 0.15 });
         }
       }
     }
     if (s.weather === "tempestade-areia") {
-      g.rect(880, 430, WORLD_W, 450).fill({ color: 0xdeb268, alpha: 0.2 });
+      g.rect(880, 430, WORLD_W, 450).fill({ color: 0xd9a86a, alpha: 0.2 });
       for (let i = 0; i < 34; i++) {
         const x = 920 + ((i * 137 + t * 330) % 520);
         const y = 470 + ((i * 89) % 380) + Math.sin(t * 3 + i) * 7;
@@ -1282,17 +1364,17 @@ export class PixiRenderer {
         g.moveTo(x, y);
         g.lineTo(x + 34 + (i % 4) * 9, y - 3);
       }
-      g.stroke({ width: 2.2, color: 0xecc882, alpha: 0.65, cap: "round" });
+      g.stroke({ width: 2.2, color: 0xe0c184, alpha: 0.65, cap: "round" });
     }
     if (s.weather === "vento") {
       for (let i = 0; i < 16; i++) {
-        const x = ((i * 211 + t * 190) % (WORLD_W + 160)) - 80 - WORLD_OX;
+        const x = ((i * 211 + t * 190) % (WORLD_W + 280)) - 140 - WORLD_OX;
         const y = 70 + ((i * 149) % 720);
         if (!pointInView(x, y, viewRect, 70)) continue;
         g.moveTo(x, y);
         g.quadraticCurveTo(x + 26, y - 6, x + 52, y);
       }
-      g.stroke({ width: 2, color: 0xf6f2e2, alpha: 0.4, cap: "round" });
+      g.stroke({ width: 2, color: CREAM, alpha: 0.4, cap: "round" });
     }
   }
 
@@ -1325,11 +1407,11 @@ export class PixiRenderer {
       sprite.anchor.set(0.5);
       sprite.position.set(px, py);
       sprite.tint = kind === 7 && pool.color[i] ? pool.color[i]! : (colors[kind] ?? 0xffffff);
-      if (kind === 0) { // chuva: risco inclinado
-        sprite.width = 2.4;
-        sprite.height = 17;
+      if (kind === 0) { // chuva: risco fino de tinta turquesa
+        sprite.width = 2;
+        sprite.height = 15;
         sprite.rotation = 0.28;
-        sprite.alpha = 0.65;
+        sprite.alpha = 0.55;
       } else if (kind === 4) { // calor
         sprite.width = size * 4.8;
         sprite.height = size * 2;
@@ -1373,11 +1455,13 @@ export class PixiRenderer {
     );
     if (warm > 0.03) {
       g.rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
-        .fill({ color: 0xee8a3e, alpha: warm * 0.17 });
+        .fill({ color: 0xd98a4a, alpha: warm * 0.15 }); // entardecer terracota
     }
     if (darkness > 0.02) {
+      // noite quente sobre o pergaminho: índigo-marrom, sem apagar o
+      // desenho (antes azul-noite a 0.46 escurecia demais)
       g.rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
-        .fill({ color: 0x0e1636, alpha: darkness * 0.46 });
+        .fill({ color: 0x33283e, alpha: darkness * 0.4 });
     }
     if (darkness > 0.45) {
       const view = r.viewportWorld();
@@ -1389,7 +1473,7 @@ export class PixiRenderer {
         const tw = 0.55 + 0.45 * Math.sin(t * 2.4 + i * 1.7);
         const sz = (i % 5 === 0 ? 3 : 2) / Math.max(0.5, r.scale);
         g.rect(vx0 + hx * view.w, vy0 + hy * view.h * 0.72, sz, sz)
-          .fill({ color: 0xfff8dc, alpha: alpha * tw });
+          .fill({ color: CREAM, alpha: alpha * tw });
       }
     }
     this.glowPool.begin();
@@ -1403,16 +1487,16 @@ export class PixiRenderer {
         glow.position.set(pt.x, pt.y);
         glow.width = pt.r * flick * 2;
         glow.height = pt.r * flick * 2;
-        glow.alpha = 0.75 * k;
+        glow.alpha = 0.7 * k;
         glow.blendMode = "add";
         g.moveTo(pt.x, pt.y + 12);
         g.lineTo(pt.x, pt.y + 1);
-        g.stroke({ width: 2.4, color: 0x4a3826, alpha: 1 });
+        g.stroke({ width: 2.4, color: INK, alpha: 1 });
         const fw = 5.4 * flick;
         g.rect(pt.x - fw / 2, pt.y - 8 * flick, fw, 8.6 * flick)
-          .fill({ color: 0xff9a3c, alpha: 1 });
+          .fill({ color: 0xd97a36, alpha: 1 }); // chama aquarelada
         g.rect(pt.x - fw / 4, pt.y - 5.4 * flick, fw / 2, 5 * flick)
-          .fill({ color: 0xffe9a8, alpha: 1 });
+          .fill({ color: 0xffe3a3, alpha: 1 });
       });
       // janelas acesas (teto por LOD; fonte/portão não têm janela)
       const view = r.viewportWorld();
@@ -1426,9 +1510,9 @@ export class PixiRenderer {
         if (b.x + WORLD_OX < view.x - 70 || b.x + WORLD_OX > view.x + view.w + 70) continue;
         if (b.y + WORLD_OY < view.y - 70 || b.y + WORLD_OY > view.y + view.h + 70) continue;
         g.rect(b.x - 18, b.y + 1, 6.5, 6.5)
-          .fill({ color: 0xffd678, alpha: 0.92 * k });
+          .fill({ color: 0xf0c46a, alpha: 0.92 * k });
         g.rect(b.x + 12, b.y + 1, 6.5, 6.5)
-          .fill({ color: 0xffd678, alpha: 0.92 * k });
+          .fill({ color: 0xf0c46a, alpha: 0.92 * k });
       }
     }
     this.glowPool.end();
