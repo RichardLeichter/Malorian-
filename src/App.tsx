@@ -2209,11 +2209,11 @@ function InboxPanel(props: {
                     </p>
                     <div className="mt-2 flex gap-1.5">
                       <button type="button" onClick={() => props.doAction((g) => fightThreat(g))}
-                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#b83a32] px-3 py-2.5 text-[13px] font-bold text-white">
+                        className="btn-danger flex flex-1 items-center justify-center gap-1.5 px-3 py-2.5 text-[13px]">
                         <Swords className="h-4 w-4" aria-hidden /> Sair e lutar
                       </button>
                       <button type="button" onClick={() => props.doAction((g) => payThreat(g))}
-                        className="flex-1 rounded-xl bg-black/35 px-3 py-2.5 text-[13px] font-bold">
+                        className="btn-ghost flex-1 px-3 py-2.5 text-[13px] font-bold">
                         Pagar {Math.round(snap.threat.strength * 1.7)} ouro
                       </button>
                     </div>
@@ -2227,7 +2227,7 @@ function InboxPanel(props: {
                     </p>
                     <p className="mt-0.5 text-[12px] leading-snug text-[#f2d3b8]">{DISASTER_LABELS[snap.disaster.kind].help}</p>
                     <button type="button" onClick={() => props.doAction((g) => respondDisaster(g))}
-                      className="mt-2 w-full rounded-xl bg-[#b85c32] px-3 py-2.5 text-[13px] font-bold text-white"
+                      className="btn-block-ghost mt-2 w-full px-3 py-2.5 text-[13px]"
                       aria-label={`Responder ao desastre: ${DISASTER_LABELS[snap.disaster.kind].name}`}>
                       {snap.disaster.kind === "incendio" ? "Apagar o fogo (baldes e poço)"
                         : snap.disaster.kind === "doenca" ? "Tratar e conter o surto"
@@ -3087,12 +3087,12 @@ function JourneyMap(props: {
             <span key={wp.id} className="flex items-center gap-1 rounded-md border border-[rgba(74,50,32,0.45)] bg-[#f7ecd2]/80 py-0.5 pl-2.5 pr-0.5 text-[12.5px] font-bold text-[#4a3220]">
               <Flag className="h-3.5 w-3.5" style={{ color: wp.color }} aria-hidden />
               {wp.name}
-              <button type="button" className="min-h-11 rounded-lg px-3 py-2 text-[12px] font-black text-[var(--accent-bright)]"
+              <button type="button" className="btn-ghost min-h-11 px-3 py-2 text-[12px] font-black"
                 aria-label={`Ir até o marco ${wp.name}`}
                 onClick={() => props.onGo(wp.x, wp.y)}>
                 Ir
               </button>
-              <button type="button" className="grid min-h-11 min-w-11 place-items-center rounded-lg px-2 py-2 text-[#b85c38]"
+              <button type="button" className="btn-danger grid min-h-11 min-w-11 place-items-center px-2 py-2"
                 aria-label={`Apagar o marco ${wp.name}`}
                 onClick={() => props.doAction((g) => removeWaypoint(g, wp.id))}>
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
@@ -5172,7 +5172,7 @@ function GameScreen(props: GameScreenProps) {
                     <span className="min-w-0 break-words leading-snug">{activeToolLabel}</span>
                     <button type="button" aria-label={`Cancelar ferramenta ${activeToolLabel} e voltar a mover o mapa`}
                       onClick={cancelTool}
-                      className="-my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10">
+                      className="btn-ghost -my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full">
                       <X className="h-3.5 w-3.5" aria-hidden />
                     </button>
                   </div>
@@ -5201,15 +5201,15 @@ function GameScreen(props: GameScreenProps) {
                     </p>
                     <div className="mt-1.5 flex gap-1.5">
                       <button type="button" onClick={() => props.doAction((g) => fightThreat(g))}
-                        className="flex min-h-11 flex-1 items-center justify-center gap-1 rounded-lg bg-[#b83a32] px-2 py-2 text-[12.5px] font-bold text-white">
+                        className="btn-danger flex min-h-11 flex-1 items-center justify-center gap-1 px-2 py-2 text-[12.5px]">
                         <Swords className="h-3.5 w-3.5" aria-hidden /> Lutar
                       </button>
                       <button type="button" onClick={() => props.doAction((g) => payThreat(g))}
-                        className="min-h-11 flex-1 rounded-lg bg-black/35 px-2 py-2 text-[12.5px] font-bold">
+                        className="btn-ghost min-h-11 flex-1 px-2 py-2 text-[12.5px] font-bold">
                         Pagar {Math.round(snap.threat.strength * 1.7)}
                       </button>
                       <button type="button" onClick={openInbox} aria-label="Ver detalhes na central de cartas"
-                        className="grid min-h-11 min-w-11 place-items-center rounded-lg bg-black/35 px-2 py-2 text-[12.5px] font-bold">
+                        className="btn-ghost grid min-h-11 min-w-11 place-items-center px-2 py-2 text-[12.5px] font-bold">
                         <Bell className="h-4 w-4" aria-hidden />
                       </button>
                     </div>
@@ -5222,7 +5222,7 @@ function GameScreen(props: GameScreenProps) {
                       {DISASTER_LABELS[snap.disaster.kind].name} · gravidade {snap.disaster.severity} · {snap.disaster.daysLeft}d
                     </p>
                     <button type="button" onClick={() => props.doAction((g) => respondDisaster(g))}
-                      className="mt-1.5 min-h-11 w-full rounded-lg bg-[#b85c32] px-2 py-2 text-[12.5px] font-bold text-white"
+                      className="btn-block-ghost mt-1.5 min-h-11 w-full px-2 py-2 text-[12.5px]"
                       aria-label={`Responder ao desastre: ${DISASTER_LABELS[snap.disaster.kind].name}`}>
                       {snap.disaster.kind === "incendio" ? "Apagar o fogo"
                         : snap.disaster.kind === "doenca" ? "Tratar e conter"
@@ -5242,7 +5242,7 @@ function GameScreen(props: GameScreenProps) {
                       {layer === "recursos" && "Recursos explorados: ◆ rocha · Fe ferro · Cu cobre · Au ouro · ✦ gemas · ♣ mata"}
                     </span>
                     <button type="button" aria-label="Desligar camada do mapa" onClick={() => setLayer("nenhuma")}
-                      className="-my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10">
+                      className="btn-ghost -my-2 grid h-11 w-11 shrink-0 place-items-center rounded-full">
                       <X className="h-3.5 w-3.5" aria-hidden />
                     </button>
                   </div>
@@ -5294,7 +5294,7 @@ function GameScreen(props: GameScreenProps) {
                   </span>
                   {!drawInfo && (
                     <button type="button" aria-label="Fechar dica" onClick={() => setHintOpen(false)}
-                      className="-my-1.5 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10">
+                      className="btn-ghost -my-1.5 grid h-11 w-11 shrink-0 place-items-center rounded-full">
                       <X className="h-4 w-4" aria-hidden />
                     </button>
                   )}
@@ -5369,7 +5369,7 @@ function GameScreen(props: GameScreenProps) {
                   )}
                   {fishing.phase === "mordida" && (
                     <button type="button" onClick={pullLine} autoFocus
-                      className="mt-3 w-full animate-bounce rounded-2xl bg-[#d94f3d] px-4 py-3 text-[17px] font-black text-white shadow-lg"
+                      className="btn-danger mt-3 w-full animate-bounce px-4 py-3 text-[17px]"
                       aria-label="Mordeu! Puxar a linha agora">
                       ! Mordeu — puxar!
                     </button>
@@ -7553,7 +7553,7 @@ function ReinoPanel(props: GameScreenProps & { snap: GameState; onPickBuilding?:
             <span className="min-w-0 flex-1">{c.name} · {Math.round(c.progress * 100)}% · ~{c.cargo} ouro{c.escort ? " · escoltada" : ""}</span>
             {!c.escort && (
               <button type="button" onClick={() => doAction((g) => escortCaravan(g, c.id))}
-                className="shrink-0 rounded-lg bg-[rgba(217,164,65,0.3)] px-2 py-1 font-bold text-[#ffe9b8]"
+                className="btn-royal shrink-0 px-2.5 py-1 text-[13px]"
                 aria-label={`Escoltar a ${c.name} por 18 ouro`}>
                 Escoltar · 18
               </button>
@@ -7575,7 +7575,7 @@ function ReinoPanel(props: GameScreenProps & { snap: GameState; onPickBuilding?:
         )}
         {snap.disaster && (
           <button type="button" onClick={() => doAction((g) => respondDisaster(g))}
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#b85c32] px-3 py-2.5 text-sm font-bold text-white"
+            className="btn-block-ghost mt-2 flex w-full items-center justify-center gap-2 px-3 py-2.5 text-sm"
             aria-label={`Responder ao desastre: ${DISASTER_LABELS[snap.disaster.kind].name}`}>
             <Flame className="h-4 w-4" aria-hidden />
             {DISASTER_LABELS[snap.disaster.kind].name} em andamento — responder agora
@@ -8474,7 +8474,7 @@ function DiplomaciaPanel(props: GameScreenProps & { snap: GameState }) {
                 <button
                   type="button" disabled={snap.war !== null}
                   onClick={() => doAction((g) => diplomacy(g, def.id, "guerra", strategy))}
-                  className="flex items-center gap-1 rounded-lg border border-[#7a2c14] bg-[#7a2c14]/40 px-2.5 py-1.5 text-[13px] font-bold text-[#ffd9c9] disabled:opacity-45"
+                  className="btn-danger flex items-center gap-1 px-2.5 py-1.5 text-[13px]"
                 >
                   <Swords className="h-3.5 w-3.5" aria-hidden /> Declarar guerra
                 </button>
@@ -8498,7 +8498,7 @@ function CronicaPanel(props: GameScreenProps & { snap: GameState }) {
             <button
               type="button" aria-label="Arquivar relatório"
               onClick={() => doAction((g) => { g.report = null; return ""; })}
-              className="rounded-lg border border-[#b39b62] p-1"
+              className="btn-ghost grid h-11 w-11 shrink-0 place-items-center rounded-full"
             >
               <X className="h-4 w-4" aria-hidden />
             </button>
@@ -8559,6 +8559,12 @@ function PerfMeter(props: { snap: GameState; quality: QualityMode; onToast: (tex
     : `${(JSON.stringify(props.snap).length / 1024).toFixed(0)} KB (estimado)`;
   const rows: [string, string][] = info ? [
     ["FPS (média recente)", perfStore.fps ? perfStore.fps.toFixed(0) : "—"],
+    ...(typeof info.fpsAvg === "number"
+      ? [["Quadro (governador)", `${info.fpsAvg.toFixed(0)} fps · pior recente ${info.worstFrameMs?.toFixed(1)} ms · degrau ${info.qualityLevel} (${info.qualityName})`] as [string, string]]
+      : []),
+    ...(typeof info.backingW === "number" && info.backingW > 0
+      ? [["Backing / texturas", `${info.backingW}×${info.backingH} (teto ${info.backingCap}×) · ${info.texturesCached ?? 0} texturas · ${((info.textureBytes ?? 0) / 1048576).toFixed(1)} MB`] as [string, string]]
+      : []),
     ["Desenho por quadro", `${perfStore.drawMs.toFixed(1)} ms · pior recente ${perfStore.drawWorstMs.toFixed(1)} ms`],
     ["Simulação por quadro", `${perfStore.simMs.toFixed(2)} ms · pior recente ${perfStore.simWorstMs.toFixed(1)} ms`],
     ["Motor", `${info.renderer} · simulação: ${simLabel} · WASM: não usado`],
@@ -8609,7 +8615,7 @@ function PerfMeter(props: { snap: GameState; quality: QualityMode; onToast: (tex
         ? `entidades desenhadas ${info.entitiesDrawn}/${info.entitiesTotal ?? "—"} · LOD ${info.lod ?? "—"} · desenhos/quadro ~${info.drawCallsApprox ?? "—"}`
         : "",
       sim ? `rotas no Worker ${sim.routesComputed} em ${sim.routeBatches} lote(s) (último ${sim.lastRouteMs.toFixed(1)}ms) · terreno no Worker ${sim.rastersComputed} chunk(s) (último ${sim.lastRasterMs.toFixed(1)}ms) · navegação ${sim.navBuiltChunks}/${sim.navTotalChunks} chunks` : "",
-      info ? `resolução interna ${info.internalW}×${info.internalH} · zoom ${info.zoom}%` : "",
+      info ? `resolução interna ${info.internalW}×${info.internalH} · zoom ${info.zoom}% · governador ${info.fpsAvg ?? "—"}fps pior ${info.worstFrameMs ?? "—"}ms degrau ${info.qualityLevel ?? "—"} (${info.qualityName ?? ""}) backing ${info.backingW ?? "—"}×${info.backingH ?? "—"} texturas ${info.texturesCached ?? 0}` : "",
       `save ${saveKb} · salvar ${perfStore.lastSaveMs ? `${perfStore.lastSaveMs.toFixed(0)}ms` : "—"} · carregar ${perfStore.lastLoadMs ? `${perfStore.lastLoadMs.toFixed(0)}ms` : "—"}`,
     ].filter(Boolean).join("\n");
     if (navigator.clipboard) {
@@ -8986,11 +8992,11 @@ function EventModal(props: GameScreenProps & { snap: GameState }) {
           <button
             key={i} type="button"
             onClick={() => choose(i)}
-            className="w-full rounded-xl border border-[#b39b62] bg-[#f5e9c8] p-3 text-left shadow-sm transition hover:bg-[#fbf2da] active:translate-y-px"
+            className="btn-ghost w-full p-3 text-left"
             aria-label={choice.label}
           >
             <span className="font-display font-bold">{choice.label}</span>
-            <span className="block text-sm text-[#6e5233]">{choice.desc}</span>
+            <span className="block text-sm opacity-85">{choice.desc}</span>
           </button>
         ))}
       </div>
@@ -9027,13 +9033,13 @@ function GameOverModal(props: GameScreenProps & { snap: GameState }) {
         <button
           type="button"
           onClick={() => props.onNewGame(newGame({ kingdomName: suggestKingdomName(), kingName: suggestKingName(), difficulty: "normal", startPos: "aleatorio" }))}
-          className="w-full rounded-xl border border-[#b39b62] bg-[#f5e9c8] px-5 py-3 font-bold"
+          className="btn-block-ghost w-full px-5 py-3"
         >
           Fundar um reino novo
         </button>
         <button
           type="button" onClick={props.onExitToMenu}
-          className="w-full rounded-xl border border-[#b39b62] px-5 py-3 font-semibold"
+          className="btn-ghost w-full px-5 py-3 font-semibold"
         >
           Voltar ao menu
         </button>

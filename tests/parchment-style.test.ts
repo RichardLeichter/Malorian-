@@ -1,7 +1,7 @@
-// Identidade PERGAMINHO ILUSTRADO (frente A: mundo) — contrato de
-// estilo entre parchment.ts, data.ts e render.ts, mais a
-// continuidade das animações do mundo (adendo: correnteza do rio
-// fluindo rio abaixo, contínua e suave, sem salto/costura/piscada).
+// Identidade VETORIAL LIMPA (mundo) — contrato de estilo entre
+// parchment.ts, data.ts e render.ts, mais a continuidade das
+// animações do mundo (correnteza do rio fluindo rio abaixo,
+// contínua e suave, sem salto/costura/piscada).
 import { describe, expect, it } from "vitest";
 import { BIOMES, BUILDINGS, CROPS, ORE_DEFS } from "../src/game/data";
 import {
@@ -19,8 +19,8 @@ const saturation = (hex: string): number => {
   return max === 0 ? 0 : (max - min) / max;
 };
 
-describe("paleta do pergaminho", () => {
-  it("tinta marrom, papel creme, terracota e turquesa definidos", () => {
+describe("paleta vetorial", () => {
+  it("contorno marrom, creme, terracota e turquesa definidos", () => {
     expect(PARCHMENT.ink).toMatch(HEX);
     expect(PARCHMENT.paper).toMatch(HEX);
     expect(PARCHMENT.terracotta).toMatch(HEX);
@@ -36,16 +36,20 @@ describe("paleta do pergaminho", () => {
     expect(tb).toBeGreaterThan(tr);
   });
 
-  it("4 estações aquareladas com todos os papéis e sem neon", () => {
+  it("4 estações chapadas saturadas com todos os papéis", () => {
     expect(SEASON_WATERCOLOR).toHaveLength(4);
     for (const pal of SEASON_WATERCOLOR) {
       for (const key of ["base", "meadow", "meadow2", "dry", "forest",
         "desert", "tree", "tree2", "pine", "soil", "plaza"] as const) {
         expect(pal[key], key).toMatch(HEX);
-        expect(saturation(pal[key]), key).toBeLessThan(0.62);
+        // chapada viva da referência, sem neon fluorescente
+        expect(saturation(pal[key]), key).toBeLessThan(0.85);
       }
       expect(pal.overlay).toMatch(/^rgba\(/);
     }
+    // primavera/verão são o verde vivo da referência
+    expect(saturation(SEASON_WATERCOLOR[0]!.base)).toBeGreaterThan(0.6);
+    expect(saturation(SEASON_WATERCOLOR[1]!.base)).toBeGreaterThan(0.6);
     // outono avermelha a copa, inverno apaga o verde
     expect(hexRgb(SEASON_WATERCOLOR[2]!.tree)[0])
       .toBeGreaterThan(hexRgb(SEASON_WATERCOLOR[0]!.tree)[0]);
@@ -67,7 +71,7 @@ describe("paleta do pergaminho", () => {
 });
 
 describe("catálogo auditado no estilo", () => {
-  it("todas as construções têm telhado do pergaminho sincronizado", () => {
+  it("todas as construções têm telhado sincronizado com data.ts", () => {
     expect(BUILDINGS.length).toBe(44);
     for (const b of BUILDINGS) {
       const entry = BUILDING_ROOF_PARCHMENT[b.id];

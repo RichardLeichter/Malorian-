@@ -12,23 +12,24 @@
 // - cenas episódicas (ameaça, caravanas, frotas, desastre, festival):
 //   assadas em sprite a ~6 fps enquanto duram o evento.
 //
-// Identidade PERGAMINHO ILUSTRADO (frente C): tudo que o Pixi pinta por
-// conta própria — partículas, clima, luz/noite, marcadores, seleção,
-// rótulos e floaters — usa a paleta do mapa antigo pintado à mão:
-// tinta marrom, pergaminho/creme, verde-musgo aquarelado, terracota,
-// dourado envelhecido e rio turquesa. Só cor/traço: pools, culling,
-// LOD e tetos de textura/entidade são os mesmos de antes; terreno e
-// entidades assadas vêm do Canvas (frente do render.ts) e a paridade
-// de entidades não muda.
+// Identidade VETORIAL LIMPA (referências aprovadas por Richard):
+// tudo que o Pixi pinta por conta própria — partículas, clima,
+// luz/noite, marcadores, seleção, rótulos e floaters — usa a
+// paleta chapada saturada do mundo: contorno marrom uniforme,
+// verde vivo, terracota, dourado, rio turquesa e correnteza
+// branca simples. Só cor/traço: pools, culling, LOD e tetos de
+// textura/entidade são os mesmos; terreno e entidades assadas
+// vêm do mesmo desenho do Canvas (render.ts/parchment.ts), então
+// a paridade é automática e o bake ficou mais barato.
 //
-// NITIDEZ (correção do borrão no celular): o backing store segue o
-// DPR do aparelho (teto 2.5 + orçamento de pixels), NÃO a resolução
-// interna degradada do governador do Canvas — era ela que entregava
-// ~0.93-1.5x num aparelho de DPR ~3 e o navegador esticava o resto.
-// Texturas assadas nascem lineares com mipmaps+anisotropia (minificar
-// sprite detalhado sem mipmap cintila/apaga contorno), o bake de
-// entidade/cena/texto cobre scale*resolution (pixels de aparelho por
-// unidade do mundo) e nenhum filtro/blur/véu forte lava a cena.
+// EQUILÍBRIO fluidez x nitidez: backing 2,5 num celular 390x844 são
+// 975x2110 = 2,06 Mpx por quadro com várias passadas translúcidas —
+// era o travamento. O governador adaptativo (render.ts) manda no
+// teto de backing por degrau (celular: 2,0 no alto = 1,32 Mpx,
+// descendo até 1,0 se o quadro não fluir, subindo com folga), no
+// bake, nas partículas, na correnteza e no orçamento de bake/upload
+// por quadro. Textura já assada é REUTILIZADA entre degraus/zooms
+// (nunca reassava para descer).
 //
 // Animais (rebanho do cercado, cervos e cachorros ambientes) assam do
 // mesmo desenhista do Canvas (drawAnimal), com chave quantizada
@@ -61,31 +62,27 @@ const clamp = (v: number, lo: number, hi: number) =>
 // ---------------------------------------------------------- nitidez
 // Política pura (testável sem WebGL) de resolução/bake do Pixi.
 export const PIXI_RESOLUTION_CAP = 2.5;
-export const PIXI_BACKING_PIXEL_BUDGET = 5_500_000;
+export const PIXI_BACKING_PIXEL_BUDGET = 4_200_000;
 export const PIXI_PHOTO_PIXEL_BUDGET = 9_000_000;
 export const PIXI_TEXTURE_SCALE_MODE = "linear" as const;
-export const PIXI_TEXTURE_MAX_ANISOTROPY = 4;
-export const PIXI_ENTITY_TEXTURE_MAX_PX = 1024;
-export const PIXI_ENTITY_TEXTURE_BYTE_CAP = 96 * 1024 * 1024;
-export const PIXI_SCENE_TEXTURE_MAX_PX = 1600;
-export const PIXI_SCENE_TEXTURE_PIXEL_BUDGET = 1_800_000;
-// Véus sempre-ligados não podem lavar a ilustração: a vinheta de
-// papel é só borda (alpha máximo efetivo ~0.07 no canto) e o véu da
-// estação entra pela metade do valor do Canvas.
-export const PIXI_VIGNETTE_ALPHA = 0.45;
-export const PIXI_VIGNETTE_EDGE_ALPHA = 0.16;
+export const PIXI_TEXTURE_MAX_ANISOTROPY = 2;
+export const PIXI_ENTITY_TEXTURE_MAX_PX = 896;
+export const PIXI_ENTITY_TEXTURE_BYTE_CAP = 48 * 1024 * 1024;
+export const PIXI_SCENE_TEXTURE_MAX_PX = 1280;
+export const PIXI_SCENE_TEXTURE_PIXEL_BUDGET = 1_250_000;
+// Véus sempre-ligados não podem lavar a cor chapada: a vinheta é
+// quase nada (alpha efetivo ~0.02 no canto; o Canvas nem tem) e o
+// véu da estação entra pela metade do valor do Canvas.
+export const PIXI_VIGNETTE_ALPHA = 0.25;
+export const PIXI_VIGNETTE_EDGE_ALPHA = 0.08;
 export const PIXI_SEASON_VEIL_ALPHA_K = 0.5;
 
 export type PixiQualityMode = "auto" | "baixa" | "media" | "alta";
 
-// Resolução do backing store do Pixi. O governador do Canvas
-// (governorRatio = canvas.width/viewW, teto 1.5 no toque) mede custo
-// de CPU de simulação/bake; rebaixar o Pixi junto só borrava sem
-// aliviar esse custo. No automático ele só modula 20% (piso 0.8 do
-// alvo): aparelho DPR 3 fica entre 2.0 (governador no fundo) e 2.5.
-// Qualidade manual continua mandando (baixa/média têm teto próprio).
-// O orçamento de pixels segura tablet/desktop grande: fill-rate e
-// memória do framebuffer têm teto mesmo com DPR alto.
+// Resolução do backing store do Pixi: teto do governador adaptativo
+// (backingCap por degrau; celular 2,0 no alto descendo até 1,0) +
+// orçamento de pixels para tablet/desktop. governorRatio/qualityMode
+// são o caminho legado sem governador (testes/compatibilidade).
 export function pixiResolutionForDpr(
   dpr: number,
   opts: {
@@ -93,17 +90,19 @@ export function pixiResolutionForDpr(
     qualityMode?: PixiQualityMode;
     viewW?: number;
     viewH?: number;
+    // teto do governador adaptativo (degrau vigente): é ele que
+    // manda — desce de verdade até fluir, sobe com folga
+    backingCap?: number;
   } = {},
 ): number {
   const target = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, PIXI_RESOLUTION_CAP);
   const mode = opts.qualityMode ?? "auto";
   let res = target;
-  if (mode === "baixa") res = Math.min(target, 1.25);
+  if (opts.backingCap !== undefined && opts.backingCap > 0) {
+    res = Math.min(target, opts.backingCap);
+  } else if (mode === "baixa") res = Math.min(target, 1.25);
   else if (mode === "media") res = Math.min(target, 1.75);
   else if (mode === "auto" && opts.governorRatio !== undefined) {
-    // normaliza pelo teto que o governador alcança NESTE aparelho
-    // (min(dprCap, DPR)): sem isto, DPR 1 com governador cheio
-    // (ratio 1) cairia para 0.8, abaixo do nativo
     const governorCeiling = Math.min(1.5, Math.max(1, dpr));
     const k = clamp(opts.governorRatio / governorCeiling, 0.8, 1);
     res = target * k;
@@ -112,7 +111,7 @@ export function pixiResolutionForDpr(
   if (area > 0) {
     res = Math.min(res, Math.sqrt(PIXI_BACKING_PIXEL_BUDGET / area));
   }
-  return Math.round(clamp(res, 0.75, PIXI_RESOLUTION_CAP) * 100) / 100;
+  return Math.round(clamp(res, 0.6, PIXI_RESOLUTION_CAP) * 100) / 100;
 }
 
 // Foto (modo foto/PNG): extrair em resolução 1 devolvia imagem do
@@ -128,7 +127,22 @@ export function photoResolutionForDpr(
   return Math.round(clamp(res, 1, PIXI_RESOLUTION_CAP) * 100) / 100;
 }
 
-const BAKE_STEPS = [2, 2.5, 3, 3.5, 4, 5, 6];
+export const BAKE_STEPS = [1.5, 2, 2.5, 3, 3.5, 4, 5, 6];
+// Reuso de textura assada: se já existe variante >= 82% do bake
+// desejado, ela serve (zoom/governador mudando não reassava a cena
+// inteira; descer de degrau nunca reassava menor). Devolve o degrau
+// a reutilizar ou null se precisa assar.
+export function bakeReuseStep(
+  desired: number, cachedSteps: readonly number[],
+): number | null {
+  let best: number | null = null;
+  for (const step of cachedSteps) {
+    if (step >= desired * 0.82 && (best === null || step < best)) {
+      best = step;
+    }
+  }
+  return best;
+}
 // Escala de bake de entidade: texels por unidade do mundo precisam
 // cobrir scale*resolution (pixels de aparelho por unidade), senão o
 // sprite é ampliado na GPU e telha/enxaimel/contorno derretem — era
@@ -145,6 +159,7 @@ export function bakeScaleForZoom(
 ): number {
   const need = Math.max(0, scale) * Math.max(0, resolution);
   const step = BAKE_STEPS.find((v) => v >= need) ?? 6;
+  // piso 1,5: de longe não assa 2x à toa (mipmap minifica)
   const cap = Math.floor((maxTexturePx / Math.max(1, w, h)) * 100) / 100;
   return Math.min(step, cap);
 }
@@ -209,23 +224,23 @@ const WATER_PASSES: [number, number, number, number, number][] = [
 ];
 const CLOUD_LOBES: [number, number][] = [[0, 1], [-0.45, 0.62], [0.48, 0.7]];
 const FOG_LOBES: [number, number][] = [[0, 1], [-52, 0.66], [54, 0.72]];
-// Paleta Pergaminho Ilustrado do Pixi (tinta/aquarela)
-const INK = 0x4a3220; // tinta marrom dos contornos
-const PARCHMENT = 0xf3e3bc; // papel creme
-const CREAM = 0xf7ecd2;
-const GOLD_AGED = 0xc79a3f; // dourado envelhecido (seleção/marcadores)
-const MOSS = 0x5f7a3a;
-const MOSS_LIGHT = 0x7d9a4e;
-const TERRACOTTA = 0xb85c38;
-const TERRACOTTA_RED = 0xc14e32; // inválido/ameaça, sem vermelho neon
-const TURQUOISE = 0x4fa8b4;
-const TURQUOISE_DEEP = 0x245e66;
-const BUTTERFLY_COLORS = [0xd9a08a, 0xd9a441, 0x7fb3b8, 0xf3e3bc];
-// por kind: chuva turquesa-acinzentada, folha terracota, neve creme,
-// pétala rosa terroso, calor/faísca dourados, poeira de pergaminho
+// Paleta vetorial do Pixi (mesmos valores de parchment.ts)
+const INK = 0x4a2c14; // contorno marrom uniforme
+const PARCHMENT = 0xf7e8c3; // creme claro (rótulos/grade)
+const CREAM = 0xffffff; // branco chapado (espuma/correnteza)
+const GOLD_AGED = 0xf2b01e; // dourado vivo (seleção/marcadores)
+const MOSS = 0x2e8a34;
+const MOSS_LIGHT = 0x57c93a;
+const TERRACOTTA = 0xe05a26;
+const TERRACOTTA_RED = 0xd63a2a; // inválido/ameaça
+const TURQUOISE = 0x12b5c9;
+const TURQUOISE_DEEP = 0x0787b8;
+const BUTTERFLY_COLORS = [0xf27aa8, 0xf2b01e, 0x35a8e8, 0xffffff];
+// por kind: chuva turquesa, folha terracota, neve branca, pétala
+// rosa, calor/faísca dourados, poeira de areia
 const PARTICLE_COLORS = [
-  0x7fb3b8, TERRACOTTA, CREAM, 0xd9a08a,
-  0xe8c476, 0xd9a441, 0xd8bc8e, GOLD_AGED,
+  0x5fe3e0, TERRACOTTA, CREAM, 0xf27aa8,
+  0xffd23e, 0xf2b01e, 0xe3c184, GOLD_AGED,
 ];
 
 const cssColorCache = new Map<string, { color: number; alpha: number }>();
@@ -373,12 +388,14 @@ export class PixiRenderer {
   private lastViewW = 0;
   private lastViewH = 0;
   private sceneSprites = new Map<string, Sprite>();
-  private labelPool: { bg: Graphics; text: Text; styleKey: string }[] = [];
+  private labelPool: { bg: Graphics; text: Text; styleKey: string; bgKey: string }[] = [];
   private floaterPool: { text: Text; styleKey: string }[] = [];
   private shadowTexture: Texture;
   private glowTexture: Texture;
   private dotTexture: Texture;
   private frameCount = 0;
+  private bakeSpentMs = 0;
+  private chunkUploads = 0;
   // Fase integrada da correnteza por faixa (ver drawWater): nasce na
   // fase do Canvas e avança por dt*speed*speedK, sem salto quando
   // cheia/gelo/clima mudam o speedK.
@@ -466,7 +483,7 @@ export class PixiRenderer {
     await app.init({
       width: Math.max(2, renderer.viewW),
       height: Math.max(2, renderer.viewH),
-      background: 0x33241a, // madeira/papel escuro fora do mundo
+      background: 0x2e8a34, // verde vivo fora do mundo (borda chapada)
       preference: "webgl",
       powerPreference: "high-performance",
       // MSAA só compensa em resolução baixa: com backing em DPR a
@@ -474,14 +491,12 @@ export class PixiRenderer {
       // de GPU em todo quadro no zoom afastado
       antialias: pixiResolutionForDpr(window.devicePixelRatio || 1, {
         viewW: renderer.viewW, viewH: renderer.viewH,
-        qualityMode: renderer.qualityMode(),
-        governorRatio: renderer.internalWidth() / Math.max(1, renderer.viewW),
+        backingCap: renderer.adaptiveQuality().backingCap,
       }) < 1.5,
       autoDensity: true,
       resolution: pixiResolutionForDpr(window.devicePixelRatio || 1, {
         viewW: renderer.viewW, viewH: renderer.viewH,
-        qualityMode: renderer.qualityMode(),
-        governorRatio: renderer.internalWidth() / Math.max(1, renderer.viewW),
+        backingCap: renderer.adaptiveQuality().backingCap,
       }),
     });
     const canvas = app.canvas;
@@ -592,18 +607,29 @@ export class PixiRenderer {
   // Cache de texturas assadas com teto + despejo LRU sem alocar: a ordem
   // do Map É a ordem de uso (hit move para o fim), despejo sai pela
   // frente e nunca destrói textura usada neste quadro.
-  private static TEXTURE_CAP = 640;
-  private textureFor(ent: EntSprite): Texture {
-    // faixa de resolução pelo zoom (bakeScale): aproximar reassava as
-    // entidades visíveis maiores em vez de esticar a textura de longe;
-    // o teto LRU é o mesmo e as faixas antigas saem pela frente
-    // o maior dos dois: a faixa histórica do render e a conta de
-    // nitidez scale*resolution (aproximar reassava maior em vez de
-    // esticar textura de longe e apagar telha/enxaimel/contorno)
-    const ss = Math.max(
+  private static TEXTURE_CAP = 420;
+  // Devolve null quando o orçamento de bake do quadro acabou: a
+  // entidade aparece no próximo quadro em vez de travar este
+  // (nascimento da cena espalhado por ~0,3-0,5s, sem freeze).
+  private textureFor(ent: EntSprite, priority = false): Texture | null {
+    const q = this.renderer.adaptiveQuality();
+    const desired = Math.max(
       this.renderer.bakeScaleFor(ent.w, ent.h),
-      bakeScaleForZoom(this.renderer.scale, this.resolution, ent.w, ent.h),
+      bakeScaleForZoom(this.renderer.scale, this.resolution, ent.w, ent.h)
+        * q.bakeK,
     );
+    // reuso entre zooms/degraus: variante já assada perto o bastante
+    // serve — aproximar/descer de degrau não reassava tudo. Caminho
+    // quente é o hit exato (1 lookup); a varredura só no miss.
+    const exactStep = BAKE_STEPS.find((v) => v >= desired) ?? 6;
+    let ss = exactStep;
+    if (!this.textureCache.has(`${ent.key}@${exactStep}`)) {
+      const cachedSteps: number[] = [];
+      for (const step of BAKE_STEPS) {
+        if (this.textureCache.has(`${ent.key}@${step}`)) cachedSteps.push(step);
+      }
+      ss = bakeReuseStep(desired, cachedSteps) ?? exactStep;
+    }
     const key = `${ent.key}@${ss}`;
     const cached = this.textureCache.get(key);
     if (cached) {
@@ -612,11 +638,11 @@ export class PixiRenderer {
       this.textureCache.set(key, cached);
       return cached.texture;
     }
+    if (!priority && this.bakeSpentMs > q.bakeBudgetMs) return null;
+    const t0 = performance.now();
     const canvas = this.renderer.bakeEnt(ent, ss);
     const texture = canvasTexture(canvas);
-    // bytes estimados com a cadeia de mipmaps (+1/3): bake maior no
-    // zoom próximo não pode virar memória sem teto — despejo LRU por
-    // contagem E por bytes, nunca textura usada neste quadro
+    this.bakeSpentMs += performance.now() - t0;
     const bytes = Math.ceil(canvas.width * canvas.height * 4 * 1.34);
     this.textureCache.set(key, { texture, used: this.frameCount, bytes });
     this.textureBytes += bytes;
@@ -641,12 +667,19 @@ export class PixiRenderer {
     for (const chunk of chunks) {
       seen.add(chunk.id);
       let entry = map.get(chunk.id);
+      // teto de uploads de textura de chunk por quadro (upload +
+      // geração de mipmap na GPU): o resto entra no próximo quadro
+      // sobre o backdrop/chunk velho, sem pico de memória/banda
+      const uploadRoom = this.chunkUploads < 3;
       if (!entry) {
+        if (!uploadRoom) continue;
+        this.chunkUploads += 1;
         const sprite = new Sprite(canvasTexture(chunk.canvas));
         layer.addChild(sprite);
         entry = { sprite, canvas: chunk.canvas };
         map.set(chunk.id, entry);
-      } else if (entry.canvas !== chunk.canvas) {
+      } else if (entry.canvas !== chunk.canvas && uploadRoom) {
+        this.chunkUploads += 1;
         const old = entry.sprite.texture;
         entry.sprite.texture = canvasTexture(chunk.canvas);
         entry.canvas = chunk.canvas;
@@ -662,9 +695,10 @@ export class PixiRenderer {
     }
     // teto de chunks/texturas residentes: explorar o mundo inteiro não
     // pode acumular sprite+textura para sempre (era vazamento lento)
-    if (map.size > 96) {
+    const residentCap = this.renderer.adaptiveQuality().cacheCap + 8;
+    if (map.size > residentCap) {
       for (const [id, entry] of map) {
-        if (map.size <= 80) break;
+        if (map.size <= residentCap - 8) break;
         if (seen.has(id)) continue;
         entry.sprite.removeFromParent();
         entry.sprite.texture.destroy(true);
@@ -676,8 +710,17 @@ export class PixiRenderer {
 
   frame(s: GameState, selected: string | null, _dt: number) {
     if (this.destroyed) return;
+    const workT0 = performance.now();
     const r = this.renderer;
     this.frameCount += 1;
+    this.bakeSpentMs = 0;
+    this.chunkUploads = 0;
+    const quality = r.adaptiveQuality();
+    // efeitos (água/vida/clima) em quadro alternado nos degraus
+    // baixos: a fase é função do tempo, então nada salta — só a
+    // geometria desses Graphics reconstrói a 30Hz em vez de 60Hz
+    const fxFrame = quality.fxStride <= 1
+      || this.frameCount % quality.fxStride === 0;
     const viewW = Math.max(2, r.viewW);
     const viewH = Math.max(2, r.viewH);
     // Backing store em DPR (ver pixiResolutionForDpr): antes herdava
@@ -686,14 +729,13 @@ export class PixiRenderer {
     // autoDensity mantém o CSS em viewW/viewH; só o backing muda.
     const resolution = pixiResolutionForDpr(window.devicePixelRatio || 1, {
       viewW, viewH,
-      qualityMode: r.qualityMode(),
-      governorRatio: r.internalWidth() / viewW,
+      backingCap: quality.backingCap,
     });
     this.resolution = resolution;
     if (
       Math.abs(viewW - this.lastViewW) > 1
       || Math.abs(viewH - this.lastViewH) > 1
-      || Math.abs(this.app.renderer.resolution - resolution) > 0.02
+      || Math.abs(this.app.renderer.resolution - resolution) > 0.1
     ) {
       this.lastViewW = viewW;
       this.lastViewH = viewH;
@@ -705,6 +747,7 @@ export class PixiRenderer {
       snapToDevicePixel(r.offY + WORLD_OY * r.scale, resolution),
     );
     this.world.scale.set(r.scale);
+    this.vignette.visible = quality.level >= 3;
     this.vignette.position.set(0, 0);
     this.vignette.width = viewW;
     this.vignette.height = viewH;
@@ -751,8 +794,10 @@ export class PixiRenderer {
     section("estradas/campos/água", () => {
       this.syncChunks(this.overlayLayer, this.overlayChunkMap, r.overlayChunks(s, selected));
       this.drawBuildGrid();
-      this.drawWater(s);
-      this.drawVale(s);
+      if (fxFrame) {
+        this.drawWater(s);
+        this.drawVale(s);
+      }
     });
 
     section("construções/objetos", () => {
@@ -762,11 +807,11 @@ export class PixiRenderer {
     });
 
     section("efeitos/clima/luz", () => {
-      this.drawLife(s);
+      if (fxFrame) this.drawLife(s);
       this.drawDynamic(s, selected);
       this.drawLabels(s);
       this.drawFloaters();
-      this.drawWeather(s);
+      if (fxFrame) this.drawWeather(s);
       this.drawParticles();
       this.drawDayNight(s);
     });
@@ -797,7 +842,15 @@ export class PixiRenderer {
     // draw calls aproximados: sprites ativos (texturas distintas quebram
     // lote) + camadas Graphics/Text fixas. O Pixi não expõe o contador
     // real sem hack frágil nos internos do renderer — não fingimos.
-    r.notePixiStats(this.spritesDrawn, this.spritesDrawn + 18);
+    r.notePixiStats(this.spritesDrawn, this.spritesDrawn + 18, {
+      backingW: Math.round(viewW * resolution),
+      backingH: Math.round(viewH * resolution),
+      texturesCached: this.textureCache.size,
+      textureBytes: this.textureBytes,
+      spritesPooled: this.entityPool.total + this.shadowPool.total
+        + this.particlePool.total + this.glowPool.total
+        + this.cloudPool.total,
+    });
     const label =
       `PixiJS 8 (WebGL, sprites em lote) · ${this.spritesDrawn} sprites · `
       + `${this.textureCache.size} texturas assadas`;
@@ -806,6 +859,7 @@ export class PixiRenderer {
       r.rendererLabel = label;
     }
     this.app.render();
+    r.noteFrameWork(performance.now() - workT0);
   }
 
   // Equivalente Pixi do perfInfo: mesmos contadores do Canvas (LOD,
@@ -917,7 +971,9 @@ export class PixiRenderer {
         shadow.alpha = (ent.shadowAlpha ?? 0.24) * sun.k * 1.6;
         shadow.zIndex = ent.sortY - 0.5;
       }
-      const sprite = this.entityPool.next(this.textureFor(ent));
+      const texture = this.textureFor(ent);
+      if (!texture) return; // bake adiado p/ o próximo quadro
+      const sprite = this.entityPool.next(texture);
       sprite.anchor.set(ent.anchorFx, ent.anchorFy);
       sprite.position.set(ent.x, ent.y);
       sprite.width = ent.w * (ent.flipX ? -1 : 1);
@@ -950,12 +1006,13 @@ export class PixiRenderer {
     const layer = which === "under" ? this.scenesUnder : this.scenesOver;
     const view = r.viewportWorld();
     const region = {
-      x: view.x - WORLD_OX - 60,
-      y: view.y - WORLD_OY - 60,
-      w: view.w + 120,
-      h: view.h + 120,
+      x: view.x - WORLD_OX - 24,
+      y: view.y - WORLD_OY - 24,
+      w: view.w + 48,
+      h: view.h + 48,
     };
-    const bucket = Math.floor(r.timeNow() * 6);
+    const quality = r.adaptiveQuality();
+    const bucket = Math.floor(r.timeNow() * quality.sceneFps);
     const regionKey = `${Math.round(region.x / 40)},${Math.round(region.y / 40)},${Math.round(region.w)}`;
     const seen = this.scratchSeen;
     seen.clear();
@@ -970,9 +1027,12 @@ export class PixiRenderer {
       }
       if (sprite.parent !== layer) layer.addChild(sprite);
       const cached = this.sceneCache.get(scene.key);
-      const ss = sceneBakeScale(r.scale, this.resolution, region.w, region.h);
-      if (!cached || cached.bucket !== bucket || cached.region !== regionKey
-        || cached.ss !== ss) {
+      const ss = sceneBakeScale(r.scale, this.resolution, region.w, region.h)
+        * quality.bakeK;
+      // arrastar a câmera NÃO reassava a cena: a textura velha
+      // acompanha a região até o próximo balde de fps
+      if (!cached || cached.bucket !== bucket
+        || Math.abs(cached.ss - ss) > 0.35) {
         const canvas = r.bakeRegion(region, ss, scene.draw);
         const texture = canvasTexture(canvas);
         if (cached) cached.texture.destroy(true);
@@ -1055,11 +1115,13 @@ export class PixiRenderer {
           g.lineTo(x2, y2);
         }
         g.stroke({
-          width: 17, color: 0xe9e4d2, alpha: 0.5, // gelo cor de papel
+          width: 17, color: 0xe8f4f6, alpha: 0.55, // gelo branco-azulado
           cap: "round", join: "round",
         });
       }
-      for (let pass = 0; pass < WATER_PASSES.length; pass++) {
+      const passes = Math.min(WATER_PASSES.length,
+        r.adaptiveQuality().waterPasses);
+      for (let pass = 0; pass < passes; pass++) {
         const [offset, , alpha, width, dash] = WATER_PASSES[pass]!;
         // Traços rio ABAIXO: intervalos [fase, fase+traço] módulo
         // período — a mesma conta do lineDashOffset negativo do
@@ -1073,6 +1135,13 @@ export class PixiRenderer {
           const [x2, y2] = river[i + 1]!;
           const seg = Math.hypot(x2 - x1, y2 - y1);
           if (seg === 0) continue;
+          // culling por segmento: trecho fora da tela só avança a
+          // fase (antes gerava traços do rio inteiro todo quadro)
+          if ((x1 < vx0 && x2 < vx0) || (x1 > vx1 && x2 > vx1)
+            || (y1 < vy0 && y2 < vy0) || (y1 > vy1 && y2 > vy1)) {
+            dist = ((dist + seg) % period + period) % period - period;
+            continue;
+          }
           // faixa lateral deslocada pela normal do trecho, como o
           // samplePath+offset do Canvas (centro rápido, margens lentas)
           const nx = (-(y2 - y1) / seg) * offset;
@@ -1090,7 +1159,7 @@ export class PixiRenderer {
           dist = d - seg;
         }
         g.stroke({
-          width: width * (0.85 + rv.foam * 0.45), color: CREAM, // espuma aquarelada
+          width: width * (0.85 + rv.foam * 0.45), color: CREAM, // correnteza branca simples
           alpha: alpha * (rv.frozen ? 0.35 : 0.65 + rv.foam * 0.6),
           cap: "round",
         });
@@ -1127,7 +1196,7 @@ export class PixiRenderer {
         .stroke({ width: 2.2, color: GOLD_AGED, alpha: 0.34 + pulse * 0.4 });
       const bob = Math.sin(time * 2.6 + f.x * 0.11 + f.y * 0.07) * 1.7;
       const colors: Record<string, number> = {
-        cogumelos: TERRACOTTA, frutas: 0xc65a4a, ervas: MOSS,
+        cogumelos: TERRACOTTA, frutas: 0xe02e3d, ervas: MOSS,
         conchas: 0xe8d0a8, castanhas: 0x8a5c30,
       };
       g.circle(f.x, f.y - 4 + bob, 7)
@@ -1162,7 +1231,7 @@ export class PixiRenderer {
         cloud.position.set(cx + fx * rx, cy + (fx === 0 ? 0 : fx < 0 ? 12 : 9));
         cloud.width = rx * k * 2;
         cloud.height = rx * 0.68 * k;
-        cloud.tint = 0x4a3b26; // sombra de nuvem sépia sobre o pergaminho
+        cloud.tint = 0x2e5a2e; // sombra de nuvem verde-escura chapada
         cloud.alpha = 0.14;
       }
     }
@@ -1304,7 +1373,9 @@ export class PixiRenderer {
         key: `building|${ghost.type}|1|10|${s.season}|0|0|0|${Math.abs(Math.round(ghost.x + ghost.y)) % 3}`,
         draw: () => r.drawBuildingGhost(s, ghost.type, ghost.x, ghost.y),
       };
-      const sprite = this.entityPool.next(this.textureFor(ent));
+      const texture = this.textureFor(ent, true);
+      if (!texture) return; // bake adiado p/ o próximo quadro
+      const sprite = this.entityPool.next(texture);
       sprite.anchor.set(ent.anchorFx, ent.anchorFy);
       sprite.position.set(ent.x, ent.y);
       sprite.width = ent.w;
@@ -1331,7 +1402,7 @@ export class PixiRenderer {
       }
     }
     // seleção: elipse tracejada de dourado envelhecido sobre contorno
-    // de tinta marrom (legível em qualquer bioma do pergaminho)
+    // marrom (legível em qualquer bioma chapado)
     const selectionEllipse = (x: number, y: number, rx: number, ry: number, width: number) => {
       this.dashedEllipse(g, x, y, rx, ry, INK, width + 1.6, t * 5, 0.55);
       this.dashedEllipse(g, x, y, rx, ry, GOLD_AGED, width, t * 5);
@@ -1402,7 +1473,7 @@ export class PixiRenderer {
         });
         text.anchor.set(0.5);
         this.labelLayer.addChild(bg, text);
-        item = { bg, text, styleKey: "" };
+        item = { bg, text, styleKey: "", bgKey: "" };
         this.labelPool.push(item);
       }
       const fontSize = label.size * k;
@@ -1427,20 +1498,28 @@ export class PixiRenderer {
       }
       item.text.position.set(label.x, label.y);
       item.text.visible = true;
-      item.bg.clear();
       if (label.bg) {
         const w = item.text.width + (label.padX ?? 14) * 2 * k;
         const h = fontSize + (label.padY ?? 7) * 2 * k;
-        const bg = cssColor(label.bg);
-        item.bg.roundRect(label.x - w / 2, label.y - h / 2, w, h, 8 * k)
-          .fill({ color: bg.color, alpha: bg.alpha });
-        if (label.border) {
-          const border = cssColor(label.border);
+        // fundo só redesenha se moveu/redimensionou (antes: clear +
+        // geometria nova de cada rótulo a cada quadro)
+        const bgKey = `${Math.round(label.x)},${Math.round(label.y)},`
+          + `${Math.round(w)},${Math.round(h)},${label.bg},${label.border ?? ""}`;
+        if (item.bgKey !== bgKey) {
+          item.bgKey = bgKey;
+          item.bg.clear();
+          const bg = cssColor(label.bg);
           item.bg.roundRect(label.x - w / 2, label.y - h / 2, w, h, 8 * k)
-            .stroke({ width: 1.8, color: border.color, alpha: border.alpha });
+            .fill({ color: bg.color, alpha: bg.alpha });
+          if (label.border) {
+            const border = cssColor(label.border);
+            item.bg.roundRect(label.x - w / 2, label.y - h / 2, w, h, 8 * k)
+              .stroke({ width: 1.8, color: border.color, alpha: border.alpha });
+          }
         }
         item.bg.visible = true;
       } else {
+        item.bgKey = "";
         item.bg.visible = false;
       }
     });
@@ -1544,8 +1623,8 @@ export class PixiRenderer {
     // véu do clima sobre a viewport (no LOD longe conta a chuva/neve
     // sem partícula; perto só tinge) — mesmos valores do Canvas
     const lod = r.lodNow();
-    // véus de aquarela sobre o papel (sem azul de tela): chuva
-    // turquesa-acinzentada, neve/neblina cor de pergaminho claro
+    // véus de clima translúcidos: chuva turquesa, neve/neblina
+    // brancas — leves o bastante p/ não lavar a cor chapada
     const veils: Record<string, { color: number; alpha: number }> = {
       chuva: { color: 0x5a7a7c, alpha: lod === 0 ? 0.18 : 0.09 },
       neve: { color: 0xf0e6cc, alpha: lod === 0 ? 0.2 : 0.09 },
@@ -1632,7 +1711,10 @@ export class PixiRenderer {
       x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
     };
     let drawn = 0;
+    const drawnCap = Math.round(300
+      * r.adaptiveQuality().particleMul);
     for (let i = 0; lod > 0 && i < pool.count; i++) {
+      if (drawn >= drawnCap) break;
       if (lod === 1 && i % 2 === 1) continue;
       const px = pool.x[i]!, py = pool.y[i]!;
       if (!pointInView(px, py, viewRect, 50)) continue;
@@ -1690,14 +1772,14 @@ export class PixiRenderer {
       Math.exp(-((h - 6.6) ** 2) / 1.15),
       Math.exp(-((h - 18.6) ** 2) / 1.15),
     );
+    const viewNow = r.viewportWorld();
+    const vx = viewNow.x - WORLD_OX, vy = viewNow.y - WORLD_OY;
     if (warm > 0.03) {
-      g.rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
-        .fill({ color: 0xd98a4a, alpha: warm * 0.15 }); // entardecer terracota
+      g.rect(vx, vy, viewNow.w, viewNow.h)
+        .fill({ color: 0xd98a4a, alpha: warm * 0.15 }); // entardecer
     }
     if (darkness > 0.02) {
-      // noite quente sobre o pergaminho: índigo-marrom, sem apagar o
-      // desenho (antes azul-noite a 0.46 escurecia demais)
-      g.rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
+      g.rect(vx, vy, viewNow.w, viewNow.h)
         .fill({ color: 0x33283e, alpha: darkness * 0.4 });
     }
     if (darkness > 0.45) {
@@ -1731,7 +1813,7 @@ export class PixiRenderer {
         g.stroke({ width: 2.4, color: INK, alpha: 1 });
         const fw = 5.4 * flick;
         g.rect(pt.x - fw / 2, pt.y - 8 * flick, fw, 8.6 * flick)
-          .fill({ color: 0xd97a36, alpha: 1 }); // chama aquarelada
+          .fill({ color: 0xf07f26, alpha: 1 }); // chama chapada
         g.rect(pt.x - fw / 4, pt.y - 5.4 * flick, fw / 2, 5 * flick)
           .fill({ color: 0xffe3a3, alpha: 1 });
       });
@@ -1743,9 +1825,11 @@ export class PixiRenderer {
         if (windows >= windowCap) break;
         if (b.built < 1) continue;
         if (b.type === "praca-fonte" || b.type === "portao-muralha") continue;
-        windows += 1;
+        // culling ANTES de contar no teto (antes obra fora da tela
+        // consumia o teto e a janela visível sumia)
         if (b.x + WORLD_OX < view.x - 70 || b.x + WORLD_OX > view.x + view.w + 70) continue;
         if (b.y + WORLD_OY < view.y - 70 || b.y + WORLD_OY > view.y + view.h + 70) continue;
+        windows += 1;
         g.rect(b.x - 18, b.y + 1, 6.5, 6.5)
           .fill({ color: 0xf0c46a, alpha: 0.92 * k });
         g.rect(b.x + 12, b.y + 1, 6.5, 6.5)

@@ -9,6 +9,8 @@ import { HOME_BG_MOBILE, HOME_BG_WIDE } from "../src/home-bg";
 
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../src/theme.css", import.meta.url), "utf8");
+// seção final: sistema de botões vigente (folha colorida medieval v1)
+const sheet = css.slice(css.indexOf("BOTÕES DA FOLHA COLORIDA MEDIEVAL v1"));
 
 // bloco CSS de uma classe (última regra: a correção vence a cascata)
 function rule(selector: string): string {
@@ -34,9 +36,10 @@ describe("placas retangulares — nunca oval preto", () => {
     }
   });
 
-  it("chip de filtro ativo é verde-musgo e alvo >= 44px", () => {
+  it("chip de filtro ativo é dourado (aba ativa da folha) e alvo >= 44px", () => {
     expect(rule(".chip-filter")).toContain("min-height: 44px");
-    expect(rule('.chip-filter[aria-pressed="true"]')).toContain("--moss-matte");
+    expect(sheet).toContain('.chip-filter[aria-pressed="true"]');
+    expect(sheet).toContain("--_face: var(--btn-gold-face)");
   });
 
   it("filtros das Cartas e categorias de obra usam chip-filter", () => {
@@ -54,11 +57,12 @@ describe("placas retangulares — nunca oval preto", () => {
 });
 
 describe("Entregar sem ponta de seta", () => {
-  it("cantoneiras do btn-play/btn-block são pequenas (pernas curtas)", () => {
-    // triângulos de 13-17px se encontravam em botão de ~48px e viravam seta
-    expect(css).not.toContain("var(--iron-3) 14px 17px");
-    expect(css).not.toContain("var(--iron-3) 12px 15px");
-    expect(css).toContain("var(--iron-2) 0 7px, var(--iron-3) 8px 10px, transparent 11px");
+  it("cantoneiras de ferro com prego dourado, proporcionais (sem ponta de seta)", () => {
+    expect(sheet).toContain("--btn-corner-tl:");
+    expect(sheet).toContain("var(--btn-corner-br)");
+    // tamanho padrão contido; placas grandes da tela inicial ganham maior
+    expect(sheet).toContain("var(--_corner, 19px)");
+    expect(sheet).toContain("--_corner: 30px");
   });
 
   it("Entregar é placa verde retangular com alvo >= 48px", () => {
@@ -146,11 +150,11 @@ describe("tela inicial fiel às prévias aprovadas (frente D)", () => {
     expect(existsSync(new URL("../public/home-bg-wide.webp", import.meta.url))).toBe(false);
   });
 
-  it("ícone integrado sem caixa escura, dourado esculpido", () => {
-    const r = rule(".btn-block-icon");
-    expect(r).toContain("background: none");
-    expect(r).toContain("border: none");
-    expect(r).toContain("drop-shadow");
+  it("ícone integrado sem caixa escura, brasão direto na placa", () => {
+    expect(sheet).toContain(".btn-block-icon {");
+    expect(sheet).toContain("background: none;");
+    expect(sheet).toContain("border: none;");
+    expect(sheet).toContain("drop-shadow");
   });
 
   it("Continuar quebra título e nome em linhas próprias", () => {
@@ -159,21 +163,24 @@ describe("tela inicial fiel às prévias aprovadas (frente D)", () => {
     expect(app).not.toContain("`Continuar · ${latest.name}`}</span>");
   });
 
-  it("Criar é tábua com martelos cruzados; Importar couro com fivela GRANDE", () => {
+  it("Criar terracota com martelos cruzados; Importar turquesa com selo de cera", () => {
     expect(app).toContain("btn-crossed-tools");
     expect(app).toContain("btn-leather home-import home-main-btn");
-    expect(css).toContain(".home-import::after {");
-    expect(css).toContain("width: 44px");
-    expect(css).toContain("height: 52px");
-    // texto/ícone à direita da correia, sem cobrir
-    expect(css).toContain("padding-left: 100px");
-    // doca pequena: versão simplificada legível
-    expect(rule(".dock-nav button.btn-leather::after")).toContain("width: 11px");
+    expect(sheet).toContain("--btn-seal:");
+    expect(sheet).toContain(".home-import::after {");
+    expect(sheet).toContain("width: 48px");
+    expect(sheet).toContain("height: 58px");
+    // texto livre do selo à direita, sem cobrir
+    expect(sheet).toContain("padding-right: 84px");
+    // Continuar verde com brasão da coroa; Cartas da doca turquesa
+    expect(sheet).toContain("--btn-crown:");
+    expect(sheet).toContain(":has(.home-continue-title)");
+    expect(sheet).toContain("--_face: var(--btn-teal-face)");
   });
 
   it("botões grandes com cantoneiras grandes proporcionais (altura de placa)", () => {
-    expect(css).toContain("min-height: 80px");
-    expect(css).toContain("42px 42px, 42px 42px, 42px 42px, 42px 42px");
+    expect(sheet).toContain("min-height: 80px");
+    expect(sheet).toContain("--_corner: 30px");
   });
 
   it("Seus Mundos continua pergaminho claro; larga põe mundos à direita", () => {
@@ -184,38 +191,52 @@ describe("tela inicial fiel às prévias aprovadas (frente D)", () => {
   });
 });
 
-describe("botões ricos da folha Modelo B (frente D)", () => {
-  it("madeira com veio multi-camada, nós e emendas de tábua", () => {
-    expect(css).toContain("--grain-dark:");
-    expect(css).toContain("--wood-knots:");
-    expect(css).toContain("--plank-seams:");
-    expect(css).toContain("--leather-grain:");
+describe("botões da folha colorida medieval v1 (escolhida pelo Richard)", () => {
+  it("tokens centralizados por função, cores saturadas da folha", () => {
+    for (const fn of ["green", "terra", "teal", "purple", "gold", "brown", "red", "grey"]) {
+      expect(sheet).toContain(`--btn-${fn}-face:`);
+      expect(sheet).toContain(`--btn-${fn}-band:`);
+    }
+    expect(sheet).toContain("--btn-outline: #3a2312");
+    expect(sheet).toContain("--btn-border: 3px");
   });
 
-  it("pausa redonda de ferro batido com rebites; velocidade placa com »", () => {
-    expect(css).toContain("repeating-conic-gradient(from 8deg");
-    expect(css).toContain('.btn-speed-plate.speed-btn-active::before');
-    expect(css).toContain('content: "»"');
+  it("pausa dourada de aro FINO e elegante (ajuste do Richard); velocidade roxa com »", () => {
+    expect(sheet).toContain("--btn-round-gold:");
+    expect(sheet).toContain(".btn-iron-round {");
+    // aro fino: borda de 2px, não o aro grosso da folha
+    expect(rule(".btn-iron-round, button.btn-ghost.rounded-full,\nbutton.glass.rounded-full, .map-chip-close"))
+      .toContain("border: 2px solid var(--btn-outline)");
+    expect(sheet).toContain("--_face: var(--btn-purple-face)");
+    expect(sheet).toContain(".btn-speed-plate.speed-btn-active::after");
+    expect(sheet).toContain('content: "»"');
   });
 
-  it("aba ativa dourada brilhante com losango; inativa esmaecida", () => {
-    const active = rule('.dock-nav button[aria-pressed="true"], .tab-nav button[aria-pressed="true"]');
-    expect(active).toContain("rgba(255, 214, 110, 0.85)");
-    expect(css).toContain('.dock-nav button[aria-pressed="true"]::after');
-    expect(rule(".dock-nav button, .tab-nav button")).toContain("color: #bfa77e");
+  it("aba ativa dourada com losango; inativa marrom", () => {
+    expect(sheet).toContain('.dock-nav button[aria-pressed="true"]:not(.btn-leather)');
+    expect(sheet).toContain("rotate(45deg)");
+    expect(sheet).toContain("--_face: var(--btn-brown-face)");
   });
 
-  it("perigo vermelho com riscos; desativado cinza; bloqueado com cadeado", () => {
-    expect(rule(".btn-danger")).toContain("#a83a2a");
-    expect(css).toContain("grayscale(0.82)");
+  it("perigo vermelho saturado; desativado cinza; bloqueado com cadeado", () => {
+    expect(sheet).toContain("--btn-red-face: #d92f24");
+    expect(sheet).toContain("--btn-grey-face: #767676");
     expect(app).toContain('"btn-locked"');
     expect(app).toContain('className="btn-locked-icon"');
     expect(app).not.toContain("🔒");
-    expect(rule(".btn-locked, .btn-ghost.btn-locked:disabled")).toContain("#76726a");
   });
 
-  it("couro com costura tracejada em volta", () => {
-    expect(css).toContain("border: 2px dashed rgba(255, 232, 196, 0.55)");
+  it("Cartas turquesa com selo de cera, sem couro/costura do Modelo B", () => {
+    expect(sheet).toContain("--btn-teal-face: #0e9791");
+    expect(sheet).not.toContain("dashed");
+  });
+
+  it("estados completos: hover, toque afunda, foco visível, desativado", () => {
+    expect(sheet).toContain("@media (hover: hover)");
+    expect(sheet).toContain("transform: translateY(3px)");
+    expect(sheet).toContain("button:focus-visible");
+    expect(sheet).toContain("cursor: not-allowed");
+    expect(sheet).toContain("prefers-reduced-motion");
   });
 });
 
@@ -233,6 +254,6 @@ describe("Cartas em pergaminho, sem roxo fora da identidade", () => {
   it("chips de pedido legíveis no pergaminho", () => {
     expect(app).toContain("letter-chip--ok");
     expect(app).toContain("letter-chip--pay");
-    expect(rule(".letter-chip--ok")).toContain("#3c5518");
+    expect(rule(".letter-chip--ok")).toContain("#14532d");
   });
 });

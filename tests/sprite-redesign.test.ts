@@ -1,7 +1,7 @@
-// Redesenho profundo de sprites/terreno/água (frente A) contra as
-// folhas Pergaminho Ilustrado: nitidez de bake (causa do print
-// borrado/listrado), paleta saturada de água/terreno, auditoria
-// item a item do catálogo e WORLD_SCALE intacta.
+// Sprites/terreno/água na identidade vetorial limpa (mockup de
+// mapa + folha de sprites): nitidez de bake, paleta chapada
+// saturada, auditoria item a item do catálogo e WORLD_SCALE
+// intacta.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { BUILDINGS, ORE_DEFS } from "../src/game/data";
@@ -63,13 +63,15 @@ describe("paleta saturada da referência (sem lavado)", () => {
     expect(ir).toBeGreaterThan(ig);
     expect(ig).toBeGreaterThan(ib);
     expect(Math.max(ir, ig, ib)).toBeLessThan(90); // tinta escura
-    // estações vivas mas sem neon (contrato parchment-style)
+    // estações chapadas vivas, sem neon (contrato parchment-style)
     for (const pal of SEASON_WATERCOLOR) {
       for (const v of Object.values(pal)) {
-        if (v.startsWith("#")) expect(hexSaturation(v)).toBeLessThan(0.62);
+        if (v.startsWith("#")) expect(hexSaturation(v)).toBeLessThan(0.85);
       }
     }
-    expect(hexSaturation(SEASON_WATERCOLOR[0]!.base)).toBeGreaterThan(0.45);
+    expect(hexSaturation(SEASON_WATERCOLOR[0]!.base)).toBeGreaterThan(0.6);
+    expect(hexSaturation(TERRAIN_PAINT.pradaria!)).toBeGreaterThan(0.6);
+    expect(hexSaturation(WATER_PAINT.mid)).toBeGreaterThan(0.85);
   });
 
   it("todos os biomas têm cor pintada própria", () => {
@@ -127,8 +129,9 @@ describe("auditoria de sprites item a item (folhas)", () => {
   it("desenhos-âncora existem no render (não é só tabela)", () => {
     for (const token of [
       "paintTerrain", "drawGate", "gateAt(Math.PI / 2, true)",
-      "paliçada", "pináculo", "sulcos de carroça",
+      "paliçada", "pináculo", "caminho de terra vetorial",
       "DENSIDADE DE CHÃO", "quintal da folha",
+      "Montanha vetorial", "correnteza simples da referência",
     ]) {
       expect(renderSrc, token).toContain(token);
     }

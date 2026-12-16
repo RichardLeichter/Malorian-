@@ -86,8 +86,8 @@ describe("bake de entidade cobre scale*resolution (identidade do sprite)", () =>
     expect(bakeScaleForZoom(2, 2.5, 100, 100)).toBeGreaterThanOrEqual(5);
   });
 
-  it("piso 2x de longe (detalhe no bake, mipmap minifica) e teto 6x", () => {
-    expect(bakeScaleForZoom(0.35, 2, 80, 80)).toBe(2);
+  it("piso 1,5x de longe (mipmap minifica) e teto 6x", () => {
+    expect(bakeScaleForZoom(0.35, 2, 80, 80)).toBe(1.5);
     expect(bakeScaleForZoom(6, 2.5, 40, 40)).toBe(6);
   });
 
@@ -159,7 +159,7 @@ describe("câmera e backdrop", () => {
 describe("contrato de amostragem no fonte (sem blur, sem listra)", () => {
   it("linear + mipmaps + anisotropia + clamp, nunca nearest/repeat", () => {
     expect(PIXI_TEXTURE_SCALE_MODE).toBe("linear");
-    expect(PIXI_TEXTURE_MAX_ANISOTROPY).toBeGreaterThanOrEqual(4);
+    expect(PIXI_TEXTURE_MAX_ANISOTROPY).toBe(2); // mipmap basta; aniso 4 custava banda
     expect(pixiSource).toContain("autoGenerateMipmaps: true");
     expect(pixiSource).toContain('addressMode: "clamp-to-edge"');
     expect(pixiSource).not.toContain('"nearest"');

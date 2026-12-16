@@ -2813,3 +2813,568 @@ button.btn-ghost.rounded-full[aria-expanded="true"] {
 @media (prefers-reduced-motion: reduce) {
   .btn-leather, .btn-speed-plate, .home-hero-img { transition: none; animation: none; }
 }
+
+/* ==================================================================
+   BOTÕES DA FOLHA COLORIDA MEDIEVAL v1 (escolhida pelo Richard)
+   Referência: maloria-design/media-generation-folha-s-de-bot-es-de-
+   jogo-mobi-0-12b70719-....webp — cores saturadas por função,
+   contorno marrom grosso uniforme, cantoneiras de ferro com prego
+   dourado, faixa inferior escura, texto branco pixel em relevo e
+   brasões (coroa no Jogar/Continuar, martelos no Construir/Criar,
+   selo de cera nas Cartas/Importar, losango na aba ativa).
+   AJUSTE do Richard: o aro do botão de pausa (e dos redondos em
+   geral) é FINO e elegante, bem mais leve que o aro grosso da
+   folha — anel marrom fino com preginhos dourados.
+   Sistema por TOKENS centralizados: trocar a folha = trocar os
+   tokens --btn-<função>-* abaixo; cada variante só aponta os
+   tokens genéricos --_top/--_face/--_band/--_ink/--_relief/--_icon
+   e a base compõe a placa (cantoneiras + brilho + face + faixa).
+   Esta seção é a última e vence as camadas anteriores de botões.
+   ================================================================== */
+:root {
+  /* contorno e forma únicos de todo o sistema */
+  --btn-outline: #3a2312;
+  --btn-border: 3px;
+  --btn-radius: 12px;
+  --btn-shadow-hard: rgba(43, 26, 12, 0.92);
+
+  /* paleta por função (folha): topo claro / face saturada /
+     faixa inferior escura / texto / sombra do relevo / ícone */
+  --btn-green-top: #46c25c;   --btn-green-face: #2f9e44;   --btn-green-band: #1f7a30;
+  --btn-green-ink: #ffffff;   --btn-green-relief: rgba(13, 64, 26, 0.65);  --btn-green-icon: #ffffff;
+  --btn-terra-top: #e07f57;   --btn-terra-face: #c85a38;   --btn-terra-band: #a84a2a;
+  --btn-terra-ink: #ffffff;   --btn-terra-relief: rgba(90, 36, 14, 0.6);   --btn-terra-icon: #ffffff;
+  --btn-teal-top: #22c3bc;    --btn-teal-face: #0e9791;    --btn-teal-band: #0b7d79;
+  --btn-teal-ink: #ffffff;    --btn-teal-relief: rgba(4, 70, 68, 0.6);     --btn-teal-icon: #ffffff;
+  --btn-purple-top: #b06fc4;  --btn-purple-face: #9450ab;  --btn-purple-band: #713a82;
+  --btn-purple-ink: #ffffff;  --btn-purple-relief: rgba(56, 22, 72, 0.6);  --btn-purple-icon: #ffffff;
+  --btn-purple2-top: #c084d4; --btn-purple2-face: #a55fbb; --btn-purple2-band: #7e4394;
+  --btn-gold-top: #ffc94f;    --btn-gold-face: #f5b93f;    --btn-gold-band: #d18f1f;
+  --btn-gold-ink: #54300a;    --btn-gold-relief: rgba(255, 243, 205, 0.55); --btn-gold-icon: #6b4210;
+  --btn-brown-top: #7d5f42;   --btn-brown-face: #6b5138;   --btn-brown-band: #4f3a26;
+  --btn-brown-ink: #f0e2c8;   --btn-brown-relief: rgba(36, 22, 10, 0.65);  --btn-brown-icon: #ffe9a8;
+  --btn-red-top: #ef4b3d;     --btn-red-face: #d92f24;     --btn-red-band: #b01f18;
+  --btn-red-ink: #ffffff;     --btn-red-relief: rgba(96, 14, 10, 0.6);     --btn-red-icon: #ffffff;
+  --btn-grey-top: #9a9a9a;    --btn-grey-face: #767676;    --btn-grey-band: #5f5f5f;
+  --btn-grey-ink: #f2f2f2;    --btn-grey-relief: rgba(40, 40, 40, 0.55);   --btn-grey-icon: #f2f2f2;
+
+  /* peças desenhadas em código (SVG inline leve, sem asset) */
+  --btn-corner-tl: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2730%27%20height%3D%2730%27%20viewBox%3D%270%200%2030%2030%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27ir%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%237a6753%27%2F%3E%3Cstop%20offset%3D%27.5%27%20stop-color%3D%27%234c3d2f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%232e2318%27%2F%3E%3C%2FlinearGradient%3E%3CradialGradient%20id%3D%27st%27%20cx%3D%27.35%27%20cy%3D%27.3%27%20r%3D%27.95%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23fff3cf%27%2F%3E%3Cstop%20offset%3D%27.55%27%20stop-color%3D%27%23f2b63c%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%239a6a1c%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%3E%3Cpath%20d%3D%27M1%201%20H29%20L20%2010%20H10%20V20%20L1%2029%20Z%27%20fill%3D%27url%28%23ir%29%27%20stroke%3D%27%23241608%27%20stroke-width%3D%272%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M3.5%207.5%20H21%20M7.5%203.5%20V21%27%20fill%3D%27none%27%20stroke%3D%27%23e8d9b8%27%20stroke-opacity%3D%27.35%27%20stroke-width%3D%271.3%27%2F%3E%3Ccircle%20cx%3D%277.5%27%20cy%3D%277.5%27%20r%3D%273.4%27%20fill%3D%27url%28%23st%29%27%20stroke%3D%27%235c3d0c%27%20stroke-width%3D%271.1%27%2F%3E%3Ccircle%20cx%3D%276.4%27%20cy%3D%276.3%27%20r%3D%271.1%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --btn-corner-tr: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2730%27%20height%3D%2730%27%20viewBox%3D%270%200%2030%2030%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27ir%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%237a6753%27%2F%3E%3Cstop%20offset%3D%27.5%27%20stop-color%3D%27%234c3d2f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%232e2318%27%2F%3E%3C%2FlinearGradient%3E%3CradialGradient%20id%3D%27st%27%20cx%3D%27.35%27%20cy%3D%27.3%27%20r%3D%27.95%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23fff3cf%27%2F%3E%3Cstop%20offset%3D%27.55%27%20stop-color%3D%27%23f2b63c%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%239a6a1c%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%20transform%3D%27rotate%2890%2015%2015%29%27%3E%3Cpath%20d%3D%27M1%201%20H29%20L20%2010%20H10%20V20%20L1%2029%20Z%27%20fill%3D%27url%28%23ir%29%27%20stroke%3D%27%23241608%27%20stroke-width%3D%272%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M3.5%207.5%20H21%20M7.5%203.5%20V21%27%20fill%3D%27none%27%20stroke%3D%27%23e8d9b8%27%20stroke-opacity%3D%27.35%27%20stroke-width%3D%271.3%27%2F%3E%3Ccircle%20cx%3D%277.5%27%20cy%3D%277.5%27%20r%3D%273.4%27%20fill%3D%27url%28%23st%29%27%20stroke%3D%27%235c3d0c%27%20stroke-width%3D%271.1%27%2F%3E%3Ccircle%20cx%3D%276.4%27%20cy%3D%276.3%27%20r%3D%271.1%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --btn-corner-br: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2730%27%20height%3D%2730%27%20viewBox%3D%270%200%2030%2030%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27ir%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%237a6753%27%2F%3E%3Cstop%20offset%3D%27.5%27%20stop-color%3D%27%234c3d2f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%232e2318%27%2F%3E%3C%2FlinearGradient%3E%3CradialGradient%20id%3D%27st%27%20cx%3D%27.35%27%20cy%3D%27.3%27%20r%3D%27.95%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23fff3cf%27%2F%3E%3Cstop%20offset%3D%27.55%27%20stop-color%3D%27%23f2b63c%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%239a6a1c%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%20transform%3D%27rotate%28180%2015%2015%29%27%3E%3Cpath%20d%3D%27M1%201%20H29%20L20%2010%20H10%20V20%20L1%2029%20Z%27%20fill%3D%27url%28%23ir%29%27%20stroke%3D%27%23241608%27%20stroke-width%3D%272%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M3.5%207.5%20H21%20M7.5%203.5%20V21%27%20fill%3D%27none%27%20stroke%3D%27%23e8d9b8%27%20stroke-opacity%3D%27.35%27%20stroke-width%3D%271.3%27%2F%3E%3Ccircle%20cx%3D%277.5%27%20cy%3D%277.5%27%20r%3D%273.4%27%20fill%3D%27url%28%23st%29%27%20stroke%3D%27%235c3d0c%27%20stroke-width%3D%271.1%27%2F%3E%3Ccircle%20cx%3D%276.4%27%20cy%3D%276.3%27%20r%3D%271.1%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --btn-corner-bl: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2730%27%20height%3D%2730%27%20viewBox%3D%270%200%2030%2030%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27ir%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%237a6753%27%2F%3E%3Cstop%20offset%3D%27.5%27%20stop-color%3D%27%234c3d2f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%232e2318%27%2F%3E%3C%2FlinearGradient%3E%3CradialGradient%20id%3D%27st%27%20cx%3D%27.35%27%20cy%3D%27.3%27%20r%3D%27.95%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23fff3cf%27%2F%3E%3Cstop%20offset%3D%27.55%27%20stop-color%3D%27%23f2b63c%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%239a6a1c%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%20transform%3D%27rotate%28270%2015%2015%29%27%3E%3Cpath%20d%3D%27M1%201%20H29%20L20%2010%20H10%20V20%20L1%2029%20Z%27%20fill%3D%27url%28%23ir%29%27%20stroke%3D%27%23241608%27%20stroke-width%3D%272%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M3.5%207.5%20H21%20M7.5%203.5%20V21%27%20fill%3D%27none%27%20stroke%3D%27%23e8d9b8%27%20stroke-opacity%3D%27.35%27%20stroke-width%3D%271.3%27%2F%3E%3Ccircle%20cx%3D%277.5%27%20cy%3D%277.5%27%20r%3D%273.4%27%20fill%3D%27url%28%23st%29%27%20stroke%3D%27%235c3d0c%27%20stroke-width%3D%271.1%27%2F%3E%3Ccircle%20cx%3D%276.4%27%20cy%3D%276.3%27%20r%3D%271.1%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --btn-crown: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2756%27%20height%3D%2744%27%20viewBox%3D%270%200%2056%2044%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27gd%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%270%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23ffe9a8%27%2F%3E%3Cstop%20offset%3D%27.55%27%20stop-color%3D%27%23f5b93f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23d18f1f%27%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%278%27%20cy%3D%2711%27%20r%3D%274.6%27%20fill%3D%27url%28%23gd%29%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%272.2%27%2F%3E%3Ccircle%20cx%3D%2728%27%20cy%3D%276%27%20r%3D%275%27%20fill%3D%27url%28%23gd%29%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%272.2%27%2F%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2711%27%20r%3D%274.6%27%20fill%3D%27url%28%23gd%29%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%272.2%27%2F%3E%3Cpath%20d%3D%27M7%2035%20L5%2015%20L19%2025%20L28%2011%20L37%2025%20L51%2015%20L49%2035%20Z%27%20fill%3D%27url%28%23gd%29%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%272.6%27%20stroke-linejoin%3D%27round%27%2F%3E%3Crect%20x%3D%276%27%20y%3D%2735%27%20width%3D%2744%27%20height%3D%276.5%27%20rx%3D%272.5%27%20fill%3D%27%23e09a22%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%272.2%27%2F%3E%3Cellipse%20cx%3D%2728%27%20cy%3D%2729%27%20rx%3D%274%27%20ry%3D%275.4%27%20fill%3D%27%23d92f24%27%20stroke%3D%27%238f1a14%27%20stroke-width%3D%271.6%27%2F%3E%3Ccircle%20cx%3D%2726.8%27%20cy%3D%2727%27%20r%3D%271.2%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.8%27%2F%3E%3Cpath%20d%3D%27M11%2020%20L16%2027%20M45%2020%20L40%2027%27%20stroke%3D%27%23fff3cf%27%20stroke-opacity%3D%27.65%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%2F%3E%3C%2Fsvg%3E");
+  --btn-seal: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2760%27%20height%3D%2772%27%20viewBox%3D%270%200%2060%2072%27%3E%3Cdefs%3E%3CradialGradient%20id%3D%27wx%27%20cx%3D%27.38%27%20cy%3D%27.32%27%20r%3D%27.95%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23e8402f%27%2F%3E%3Cstop%20offset%3D%27.6%27%20stop-color%3D%27%23c22a20%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%238f1a14%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cpath%20d%3D%27M23%2042%20L14%2068%20L24%2061%20L31%2070%20L32%2044%20Z%27%20fill%3D%27%23e8d9b0%27%20stroke%3D%27%23b39b62%27%20stroke-width%3D%271.8%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M37%2042%20L46%2068%20L36%2061%20L29%2070%20L28%2044%20Z%27%20fill%3D%27%23d6453a%27%20stroke%3D%27%238f1a14%27%20stroke-width%3D%271.8%27%20stroke-linejoin%3D%27round%27%2F%3E%3Ccircle%20cx%3D%2746.5%27%20cy%3D%2730.0%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2741.7%27%20cy%3D%2741.7%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2730.0%27%20cy%3D%2746.5%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2718.3%27%20cy%3D%2741.7%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2713.5%27%20cy%3D%2730.0%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2718.3%27%20cy%3D%2718.3%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2730.0%27%20cy%3D%2713.5%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2741.7%27%20cy%3D%2718.3%27%20r%3D%276.8%27%20fill%3D%27%23b3241a%27%2F%3E%3Ccircle%20cx%3D%2730%27%20cy%3D%2730%27%20r%3D%2719.5%27%20fill%3D%27url%28%23wx%29%27%2F%3E%3Ccircle%20cx%3D%2730%27%20cy%3D%2730%27%20r%3D%2713.5%27%20fill%3D%27none%27%20stroke%3D%27%238f1a14%27%20stroke-opacity%3D%27.75%27%20stroke-width%3D%272%27%2F%3E%3Cpath%20d%3D%27M21%2035%20L20%2026%20L26%2030.5%20L30%2024%20L34%2030.5%20L40%2026%20L39%2035%20Z%27%20fill%3D%27%23f2c14e%27%20stroke%3D%27%238f1a14%27%20stroke-width%3D%271.6%27%20stroke-linejoin%3D%27round%27%2F%3E%3Crect%20x%3D%2720.5%27%20y%3D%2735%27%20width%3D%2719%27%20height%3D%273.4%27%20rx%3D%271.4%27%20fill%3D%27%23f2c14e%27%20stroke%3D%27%238f1a14%27%20stroke-width%3D%271.4%27%2F%3E%3Cellipse%20cx%3D%2722.5%27%20cy%3D%2720.5%27%20rx%3D%276%27%20ry%3D%273.4%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.3%27%20transform%3D%27rotate%28-28%2022.5%2020.5%29%27%2F%3E%3C%2Fsvg%3E");
+  --btn-round-gold: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2796%27%20height%3D%2796%27%20viewBox%3D%270%200%2096%2096%27%3E%3Cdefs%3E%3CradialGradient%20id%3D%27fc%27%20cx%3D%27.38%27%20cy%3D%27.3%27%20r%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23ffe9a8%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23f5b93f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23e09a22%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2748%27%20r%3D%2745.5%27%20fill%3D%27url%28%23fc%29%27%20stroke%3D%27%233a2312%27%20stroke-width%3D%273%27%2F%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2748%27%20r%3D%2739.5%27%20fill%3D%27none%27%20stroke%3D%27rgba%28122%2C74%2C20%2C.55%29%27%20stroke-width%3D%271.7%27%2F%3E%3Cpath%20d%3D%27M23%2031%20A31%2031%200%200%201%2057%2018.5%27%20fill%3D%27none%27%20stroke%3D%27%23ffffff%27%20stroke-opacity%3D%27.45%27%20stroke-width%3D%274%27%20stroke-linecap%3D%27round%27%2F%3E%3Ccircle%20cx%3D%2787.1%27%20cy%3D%2764.2%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2786.4%27%20cy%3D%2763.5%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2764.2%27%20cy%3D%2787.1%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2763.5%27%20cy%3D%2786.4%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2731.8%27%20cy%3D%2787.1%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2731.1%27%20cy%3D%2786.4%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%278.9%27%20cy%3D%2764.2%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%278.2%27%20cy%3D%2763.5%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%278.9%27%20cy%3D%2731.8%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%278.2%27%20cy%3D%2731.1%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2731.8%27%20cy%3D%278.9%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2731.1%27%20cy%3D%278.2%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2764.2%27%20cy%3D%278.9%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2763.5%27%20cy%3D%278.2%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2787.1%27%20cy%3D%2731.8%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2786.4%27%20cy%3D%2731.1%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fsvg%3E");
+  --btn-round-gold-deep: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2796%27%20height%3D%2796%27%20viewBox%3D%270%200%2096%2096%27%3E%3Cdefs%3E%3CradialGradient%20id%3D%27fc%27%20cx%3D%27.38%27%20cy%3D%27.3%27%20r%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23ffcf4d%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23f0a51f%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23c97a10%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2748%27%20r%3D%2745.5%27%20fill%3D%27url%28%23fc%29%27%20stroke%3D%27%233a2312%27%20stroke-width%3D%273%27%2F%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2748%27%20r%3D%2739.5%27%20fill%3D%27none%27%20stroke%3D%27rgba%28122%2C74%2C20%2C.6%29%27%20stroke-width%3D%271.7%27%2F%3E%3Cpath%20d%3D%27M23%2031%20A31%2031%200%200%201%2057%2018.5%27%20fill%3D%27none%27%20stroke%3D%27%23ffffff%27%20stroke-opacity%3D%27.45%27%20stroke-width%3D%274%27%20stroke-linecap%3D%27round%27%2F%3E%3Ccircle%20cx%3D%2787.1%27%20cy%3D%2764.2%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2786.4%27%20cy%3D%2763.5%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2764.2%27%20cy%3D%2787.1%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2763.5%27%20cy%3D%2786.4%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2731.8%27%20cy%3D%2787.1%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2731.1%27%20cy%3D%2786.4%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%278.9%27%20cy%3D%2764.2%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%278.2%27%20cy%3D%2763.5%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%278.9%27%20cy%3D%2731.8%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%278.2%27%20cy%3D%2731.1%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2731.8%27%20cy%3D%278.9%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2731.1%27%20cy%3D%278.2%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2764.2%27%20cy%3D%278.9%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2763.5%27%20cy%3D%278.2%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2787.1%27%20cy%3D%2731.8%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2786.4%27%20cy%3D%2731.1%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fsvg%3E");
+  --btn-round-brown: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2796%27%20height%3D%2796%27%20viewBox%3D%270%200%2096%2096%27%3E%3Cdefs%3E%3CradialGradient%20id%3D%27fc%27%20cx%3D%27.38%27%20cy%3D%27.3%27%20r%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%238a6a48%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%236b5138%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%234a3620%27%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2748%27%20r%3D%2745.5%27%20fill%3D%27url%28%23fc%29%27%20stroke%3D%27%233a2312%27%20stroke-width%3D%273%27%2F%3E%3Ccircle%20cx%3D%2748%27%20cy%3D%2748%27%20r%3D%2739.5%27%20fill%3D%27none%27%20stroke%3D%27rgba%28255%2C236%2C190%2C.35%29%27%20stroke-width%3D%271.7%27%2F%3E%3Cpath%20d%3D%27M23%2031%20A31%2031%200%200%201%2057%2018.5%27%20fill%3D%27none%27%20stroke%3D%27%23ffffff%27%20stroke-opacity%3D%27.45%27%20stroke-width%3D%274%27%20stroke-linecap%3D%27round%27%2F%3E%3Ccircle%20cx%3D%2787.1%27%20cy%3D%2764.2%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2786.4%27%20cy%3D%2763.5%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2764.2%27%20cy%3D%2787.1%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2763.5%27%20cy%3D%2786.4%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2731.8%27%20cy%3D%2787.1%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2731.1%27%20cy%3D%2786.4%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%278.9%27%20cy%3D%2764.2%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%278.2%27%20cy%3D%2763.5%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%278.9%27%20cy%3D%2731.8%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%278.2%27%20cy%3D%2731.1%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2731.8%27%20cy%3D%278.9%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2731.1%27%20cy%3D%278.2%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2764.2%27%20cy%3D%278.9%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2763.5%27%20cy%3D%278.2%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3Ccircle%20cx%3D%2787.1%27%20cy%3D%2731.8%27%20r%3D%272.2%27%20fill%3D%27%23f2b63c%27%20stroke%3D%27%237a4a08%27%20stroke-width%3D%27.8%27%2F%3E%3Ccircle%20cx%3D%2786.4%27%20cy%3D%2731.1%27%20r%3D%27.7%27%20fill%3D%27%23ffffff%27%20fill-opacity%3D%27.85%27%2F%3E%3C%2Fsvg%3E");
+}
+
+/* ---------- base: a placa da folha ----------
+   Retangular de cantos moderados (nunca oval), contorno marrom
+   grosso, cantoneiras de ferro nos 4 cantos com prego dourado,
+   brilho no topo e faixa escura embaixo. Alvo >= 44px, texto que
+   quebra mas nunca corta. */
+.btn-play, .btn-block, .btn-block-ghost, .btn-royal,
+.btn-ghost:not(.rounded-full), button.glass:not(.rounded-full),
+.btn-danger, .btn-leather, .btn-build-plate, .chip-filter,
+.journey-tool, .btn-speed-plate, .speed-option,
+.forecast-strip, .minimap-btn {
+  border: var(--btn-border) solid var(--btn-outline);
+  border-radius: var(--btn-radius);
+  min-height: 44px;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+  color: var(--_ink, #ffffff);
+  text-shadow: 0 2px 0 var(--_relief, rgba(36, 22, 10, 0.6));
+  background-color: var(--_face, var(--btn-brown-face));
+  background-image:
+    var(--btn-corner-tl), var(--btn-corner-tr),
+    var(--btn-corner-br), var(--btn-corner-bl),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0) 42%),
+    linear-gradient(180deg,
+      var(--_top, var(--btn-brown-top)) 0%,
+      var(--_face, var(--btn-brown-face)) 38%,
+      var(--_face, var(--btn-brown-face)) 80%,
+      var(--_band, var(--btn-brown-band)) 80.5%,
+      var(--_band, var(--btn-brown-band)) 100%);
+  background-size:
+    var(--_corner, 19px) var(--_corner, 19px),
+    var(--_corner, 19px) var(--_corner, 19px),
+    var(--_corner, 19px) var(--_corner, 19px),
+    var(--_corner, 19px) var(--_corner, 19px),
+    100% 100%, 100% 100%;
+  background-position: 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 0 0;
+  background-repeat: no-repeat;
+  background-origin: border-box;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.38),
+    inset 2px 0 0 rgba(255, 255, 255, 0.1),
+    inset -2px 0 0 rgba(0, 0, 0, 0.14),
+    0 4px 0 var(--btn-shadow-hard), 0 9px 18px rgba(0, 0, 0, 0.38);
+  transition: filter 0.12s ease, transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+/* rótulos da folha: fonte pixel, caixa alta, relevo */
+.btn-play, .btn-block, .btn-block-ghost, .btn-royal, .btn-danger,
+.btn-leather, .btn-build-plate, .chip-filter, .btn-speed-plate,
+.speed-option, .dock-nav button, .tab-nav button {
+  font-family: var(--font-block);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+/* btn-ghost genérico pode ser cartão com texto longo: fonte do
+   corpo, só ganha a placa marrom e o relevo */
+.btn-ghost, button.glass {
+  font-family: var(--font-body);
+  text-transform: none;
+  letter-spacing: normal;
+}
+/* descrições dentro de botão voltam à fonte do corpo */
+.btn-block-sub, .home-continue-name,
+.btn-royal:has(> span + span), .speed-option span:last-child {
+  font-family: var(--font-body);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.btn-royal:has(> span + span) > span:first-child {
+  font-family: var(--font-block);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+/* ícones-brasão: traço grosso, cor da função, relevo igual ao texto */
+.btn-play svg, .btn-block svg, .btn-block-ghost svg, .btn-royal svg,
+.btn-ghost svg, button.glass svg, .btn-danger svg, .btn-leather svg,
+.btn-build-plate svg, .chip-filter svg, .journey-tool svg,
+.dock-nav button svg, .tab-nav button svg {
+  color: var(--_icon, #ffffff);
+  stroke-width: 2.35;
+  filter: drop-shadow(0 2px 0 var(--_relief, rgba(36, 22, 10, 0.6)));
+  opacity: 1;
+}
+/* ícone da tela inicial integrado, sem caixa (brasão direto na placa) */
+.btn-block-icon {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: #ffffff;
+  filter: drop-shadow(0 2px 0 rgba(36, 22, 10, 0.55));
+}
+.btn-crossed-tools { position: relative; width: 3rem; }
+.btn-crossed-tools svg { position: absolute; top: 50%; left: 50%; }
+.btn-crossed-tools svg:first-child { transform: translate(-78%, -50%) rotate(-26deg); }
+.btn-crossed-tools svg:last-child { transform: translate(-22%, -50%) scaleX(-1) rotate(-26deg); }
+
+/* ---------- variantes por função (só tokens) ---------- */
+/* 1 — PRINCIPAL verde com coroa: Jogar, Continuar, Entregar, confirmar */
+.btn-play, .btn-block {
+  --_top: var(--btn-green-top); --_face: var(--btn-green-face); --_band: var(--btn-green-band);
+  --_ink: var(--btn-green-ink); --_relief: var(--btn-green-relief); --_icon: var(--btn-green-icon);
+  padding-inline: 1.3rem;
+}
+/* 2 — SECUNDÁRIO/CONSTRUIR terracota com martelos cruzados */
+.btn-block-ghost, .btn-build-plate {
+  --_top: var(--btn-terra-top); --_face: var(--btn-terra-face); --_band: var(--btn-terra-band);
+  --_ink: var(--btn-terra-ink); --_relief: var(--btn-terra-relief); --_icon: var(--btn-terra-icon);
+  padding-inline: 1.15rem;
+}
+.btn-build-plate {
+  border-radius: 11px;
+  min-height: 48px;
+  padding-inline: 1.25rem;
+}
+/* 3 — CARTAS turquesa com selo de cera (doca e Importar mundo) */
+.btn-leather {
+  --_top: var(--btn-teal-top); --_face: var(--btn-teal-face); --_band: var(--btn-teal-band);
+  --_ink: var(--btn-teal-ink); --_relief: var(--btn-teal-relief); --_icon: var(--btn-teal-icon);
+  position: relative;
+  padding-inline: 1.3rem;
+}
+.btn-leather::before, .btn-leather::after { content: none; }
+/* 4 — VELOCIDADE roxa (placa do HUD e opções do Ritmo do reino) */
+.btn-speed-plate, .speed-option {
+  --_top: var(--btn-purple-top); --_face: var(--btn-purple-face); --_band: var(--btn-purple-band);
+  --_ink: var(--btn-purple-ink); --_relief: var(--btn-purple-relief); --_icon: var(--btn-purple-icon);
+  --_corner: 15px;
+}
+.btn-speed-plate {
+  min-width: 56px;
+  padding-inline: 0.8rem;
+}
+.btn-speed-plate svg { display: none; } /* o » da folha faz o papel */
+.btn-speed-plate.speed-btn-active::after {
+  content: "»";
+  margin-left: 4px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 2px 0 var(--btn-purple-relief);
+}
+.speed-option { padding-inline: 0.5rem; }
+.speed-option span:last-child { opacity: 0.88; }
+/* velocidade escolhida: roxo mais claro, anel dourado interno e halo */
+.btn-speed-plate.speed-btn-active, .speed-option-active,
+.btn-ghost.speed-option-active {
+  --_top: var(--btn-purple2-top); --_face: var(--btn-purple2-face); --_band: var(--btn-purple2-band);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.42),
+    inset 0 0 0 2px rgba(255, 217, 100, 0.85),
+    0 4px 0 var(--btn-shadow-hard), 0 0 14px rgba(176, 111, 196, 0.55);
+}
+/* 5 — DOURADO: ação real (btn-royal) e tudo que está
+   selecionado/expandido, como a aba ativa da folha */
+.btn-royal,
+.dock-nav button[aria-pressed="true"]:not(.btn-leather),
+.tab-nav button[aria-pressed="true"],
+.chip-filter[aria-pressed="true"],
+.btn-ghost[aria-pressed="true"]:not(.rounded-full),
+.btn-ghost[aria-expanded="true"]:not(.rounded-full),
+button.glass[aria-pressed="true"]:not(.rounded-full),
+button.glass[aria-expanded="true"]:not(.rounded-full),
+.btn-block-ghost[aria-pressed="true"],
+.btn-build-plate[aria-expanded="true"],
+.journey-tool[aria-pressed="true"] {
+  --_top: var(--btn-gold-top); --_face: var(--btn-gold-face); --_band: var(--btn-gold-band);
+  --_ink: var(--btn-gold-ink); --_relief: var(--btn-gold-relief); --_icon: var(--btn-gold-icon);
+}
+.btn-royal { padding-inline: 1.15rem; }
+/* texto secundário sobre o dourado continua legível (marrom) */
+.btn-royal :where(span, strong, small, p),
+.btn-ghost[aria-pressed="true"] :where(span, strong, small, p),
+.chip-filter[aria-pressed="true"] :where(span, strong, small, p) {
+  color: inherit;
+}
+/* 6 — NEUTRO marrom (aba inativa da folha): ações genéricas,
+   chips de filtro, ferramentas do mapa, previsão e minimapa */
+.btn-ghost:not(.rounded-full), button.glass:not(.rounded-full),
+.chip-filter, .journey-tool, .forecast-strip, .minimap-btn {
+  --_top: var(--btn-brown-top); --_face: var(--btn-brown-face); --_band: var(--btn-brown-band);
+  --_ink: var(--btn-brown-ink); --_relief: var(--btn-brown-relief); --_icon: var(--btn-brown-icon);
+}
+.btn-ghost:not(.rounded-full), button.glass:not(.rounded-full) { padding-inline: 1rem; }
+.chip-filter {
+  border-radius: 10px;
+  min-height: 44px;
+  padding-inline: 1.05rem;
+  --_corner: 15px;
+}
+.journey-tool {
+  min-width: 44px;
+  padding-inline: 0.6rem;
+  --_corner: 15px;
+}
+/* 7 — PERIGO vermelho com machado: sair, excluir, demolir, lutar */
+.btn-danger {
+  --_top: var(--btn-red-top); --_face: var(--btn-red-face); --_band: var(--btn-red-band);
+  --_ink: var(--btn-red-ink); --_relief: var(--btn-red-relief); --_icon: var(--btn-red-icon);
+  padding-inline: 1.3rem;
+}
+.btn-danger-confirm {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.42),
+    inset 0 0 0 2px rgba(255, 243, 205, 0.9),
+    0 4px 0 var(--btn-shadow-hard), 0 0 18px rgba(239, 75, 61, 0.6);
+}
+/* 8 — DESATIVADO/BLOQUEADO cinza com cadeado (ícone real do botão) */
+.btn-play:disabled, .btn-block:disabled, .btn-block-ghost:disabled,
+.btn-royal:disabled, .btn-ghost:disabled, button.glass:disabled,
+.btn-danger:disabled, .btn-leather:disabled, .journey-tool:disabled,
+.speed-btn:disabled, .chip-filter:disabled, .btn-build-plate:disabled,
+.btn-locked, .btn-ghost.btn-locked:disabled {
+  --_top: var(--btn-grey-top); --_face: var(--btn-grey-face); --_band: var(--btn-grey-band);
+  --_ink: var(--btn-grey-ink); --_relief: var(--btn-grey-relief); --_icon: var(--btn-grey-icon);
+  opacity: 1;
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
+}
+.btn-locked svg, .btn-locked-icon { color: #f2f2f2; }
+.btn-locked-icon { width: 1.05rem; height: 1.05rem; }
+
+/* ---------- abas: inativa marrom, ativa dourada com losango ---------- */
+.dock-nav button, .tab-nav button {
+  position: relative;
+  --_corner: 15px;
+}
+.dock-nav button {
+  min-height: 56px;
+  padding-inline: 2px;
+}
+.tab-nav button {
+  min-height: 46px;
+  padding-inline: 0.85rem;
+}
+.tab-nav button.btn-ghost { border-radius: 9px; }
+.dock-nav button[aria-pressed="true"]:not(.btn-leather),
+.tab-nav button[aria-pressed="true"] {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.45),
+    0 4px 0 var(--btn-shadow-hard), 0 0 16px rgba(255, 201, 79, 0.5);
+}
+/* losango luminoso da aba ativa (folha), dentro da placa */
+.dock-nav button[aria-pressed="true"]:not(.btn-leather)::after,
+.tab-nav button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  transform: translateX(-50%) rotate(45deg);
+  background: linear-gradient(135deg, #ffffff, #bfe3f2);
+  border: 1.5px solid var(--btn-outline);
+  box-shadow: 0 0 8px rgba(255, 243, 205, 0.9);
+  pointer-events: none;
+}
+/* Cartas na doca fica turquesa (não vira aba dourada) */
+.dock-nav button.btn-leather { padding-inline: 2px; }
+
+/* ---------- redondos: pausa dourada e ícones marrons, aro fino ---------- */
+.btn-iron-round, button.btn-ghost.rounded-full,
+button.glass.rounded-full, .map-chip-close {
+  border-radius: 50%;
+  border: 2px solid var(--btn-outline);
+  aspect-ratio: 1;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  color: #ffe9a8;
+  text-shadow: none;
+  background: var(--btn-round-brown) center / 100% 100% no-repeat;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.28),
+    inset 0 -4px 6px rgba(0, 0, 0, 0.4),
+    0 3px 0 var(--btn-shadow-hard), 0 7px 14px rgba(0, 0, 0, 0.4);
+  transition: filter 0.12s ease, transform 0.08s ease, box-shadow 0.08s ease;
+}
+.btn-iron-round svg, button.btn-ghost.rounded-full svg,
+button.glass.rounded-full svg, .map-chip-close svg {
+  color: inherit;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 1.5px 0 rgba(36, 22, 10, 0.65));
+  opacity: 1;
+}
+/* pausa: face dourada da folha, ícone marrom, aro fino elegante */
+.btn-iron-round {
+  color: #6b4210;
+  background-image: var(--btn-round-gold);
+}
+.btn-iron-round svg { filter: drop-shadow(0 1.5px 0 rgba(255, 243, 205, 0.6)); }
+/* pausado / redondo selecionado: dourado mais fundo + halo */
+.btn-iron-round.speed-btn-active {
+  background-image: var(--btn-round-gold-deep);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.35),
+    inset 0 -4px 6px rgba(0, 0, 0, 0.35),
+    0 3px 0 var(--btn-shadow-hard), 0 0 16px rgba(255, 201, 79, 0.65);
+}
+button.btn-ghost.rounded-full[aria-pressed="true"],
+button.btn-ghost.rounded-full[aria-expanded="true"],
+button.glass.rounded-full[aria-pressed="true"],
+button.glass.rounded-full[aria-expanded="true"] {
+  color: #6b4210;
+  background-image: var(--btn-round-gold);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.35),
+    inset 0 -4px 6px rgba(0, 0, 0, 0.35),
+    0 3px 0 var(--btn-shadow-hard), 0 0 14px rgba(255, 201, 79, 0.55);
+}
+
+/* ---------- HUD e menus: um contorno só ---------- */
+.panel-leather, .glass-panel {
+  border: 3px solid var(--btn-outline);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 190, 0.28),
+    0 14px 34px rgba(0, 0, 0, 0.45);
+}
+.hud-bar {
+  border-width: 0 0 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.28);
+}
+.dock-nav {
+  gap: 6px;
+  padding-top: 6px;
+  padding-left: 6px;
+  padding-right: 6px;
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+  border-width: 3px 0 0;
+  background: linear-gradient(180deg, #3a2a1a, #2a1c10);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.22);
+}
+/* trilho do controle de tempo: bandeja marrom escura, contorno único */
+.speed-plate-group {
+  background: linear-gradient(180deg, #3a2a1a, #2a1c10);
+  border: 3px solid var(--btn-outline);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 190, 0.22),
+    0 4px 0 var(--btn-shadow-hard), 0 8px 16px rgba(0, 0, 0, 0.4);
+}
+/* previsão do tempo: placa marrom da HUD, células divididas */
+.forecast-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-height: 48px;
+  --_corner: 13px;
+  overflow: hidden;
+}
+.forecast-cell + .forecast-cell { border-left: 1px solid rgba(255, 236, 190, 0.25); }
+.forecast-when { color: #e8d9b8; }
+.forecast-cell--alert {
+  background: linear-gradient(180deg, rgba(239, 75, 61, 0.55), rgba(176, 31, 24, 0.6));
+}
+.forecast-cell--alert .forecast-when { color: #ffe2cc; }
+.forecast-cell--alert .forecast-what { color: #ffffff; white-space: nowrap; }
+/* minimapa: moldura marrom com cantoneiras, um contorno só */
+.minimap-btn {
+  border: 3px solid var(--btn-outline);
+  border-radius: 12px;
+  padding: 4px;
+  --_corner: 16px;
+}
+.minimap-canvas {
+  border-radius: 8px;
+  border: 2px solid var(--btn-outline);
+  filter: saturate(1.22) contrast(1.07);
+}
+.minimap-label {
+  border: 2px solid var(--btn-outline);
+  background: linear-gradient(180deg, #f7ecd0, #e6cf9c);
+  color: #4a3220;
+  text-shadow: none;
+}
+/* chips flutuantes do mapa e Próximo passo: placa marrom, sem
+   cantoneiras por cima do texto, contorno único */
+.map-chip, .next-step-card {
+  border-radius: 12px;
+  border: 3px solid var(--btn-outline);
+  background: linear-gradient(180deg, #6b5138, #543e28 80%, #4f3a26 80.5%, #4f3a26);
+  color: #f6ead0;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.22),
+    0 4px 0 var(--btn-shadow-hard), 0 10px 22px rgba(0, 0, 0, 0.4);
+}
+/* selinhos das cartas na mesma linguagem (contorno marrom) */
+.letter-chip {
+  border: 2px solid rgba(58, 35, 18, 0.65);
+  border-radius: 8px;
+}
+.letter-chip--ok { background: rgba(70, 194, 92, 0.3); border-color: #1f7a30; color: #14532d; }
+.letter-chip--lack { background: rgba(224, 127, 87, 0.32); border-color: #a84a2a; color: #7c3418; }
+.letter-chip--pay { background: rgba(255, 201, 79, 0.4); border-color: #b07d14; color: #6e4a08; }
+
+/* ---------- tela inicial: placas grandes da folha ---------- */
+.home-main-btn {
+  min-height: 84px;
+  border-radius: 14px;
+  --_corner: 30px;
+  padding-left: 30px;
+  padding-right: 30px;
+}
+/* Continuar/Jogar: brasão da coroa dourada com gema (folha) */
+.home-main-btn.btn-block:has(.home-continue-title) .btn-block-icon {
+  width: 2.75rem;
+  height: 2.5rem;
+  background: var(--btn-crown) center / contain no-repeat;
+  filter: drop-shadow(0 2px 0 rgba(13, 64, 26, 0.55));
+}
+.home-main-btn.btn-block:has(.home-continue-title) .btn-block-icon svg { display: none; }
+/* Importar mundo: turquesa com selo de cera e fitas (folha, Cartas) */
+.home-import.home-main-btn {
+  padding-left: 30px;
+  padding-right: 84px;
+}
+.home-import::after {
+  content: "";
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  width: 48px;
+  height: 58px;
+  transform: translateY(-50%) rotate(7deg);
+  background: var(--btn-seal) center / contain no-repeat;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+/* ---------- estados ---------- */
+@media (hover: hover) {
+  .btn-play:not(:disabled):hover, .btn-block:not(:disabled):hover,
+  .btn-block-ghost:not(:disabled):hover, .btn-royal:not(:disabled):hover,
+  .btn-ghost:not(:disabled):hover, button.glass:not(:disabled):hover,
+  .btn-danger:not(:disabled):hover, .btn-leather:hover,
+  .btn-build-plate:not(:disabled):hover, .chip-filter:not(:disabled):hover,
+  .journey-tool:not(:disabled):hover, .btn-speed-plate:not(:disabled):hover,
+  .speed-option:not(:disabled):hover, .forecast-strip:hover,
+  .minimap-btn:hover, .btn-iron-round:not(:disabled):hover,
+  .map-chip-close:hover {
+    filter: brightness(1.08) saturate(1.05);
+  }
+}
+/* toque afunda a placa e escurece a face, como o pressed da folha */
+.btn-play:not(:disabled):active, .btn-block:not(:disabled):active,
+.btn-block-ghost:not(:disabled):active, .btn-royal:not(:disabled):active,
+.btn-ghost:not(:disabled):active, button.glass:not(:disabled):active,
+.btn-danger:not(:disabled):active, .btn-leather:active,
+.btn-build-plate:not(:disabled):active, .chip-filter:not(:disabled):active,
+.journey-tool:not(:disabled):active, .btn-speed-plate:not(:disabled):active,
+.speed-option:not(:disabled):active, .forecast-strip:active,
+.minimap-btn:active {
+  transform: translateY(3px);
+  filter: brightness(0.92);
+  box-shadow:
+    inset 0 3px 0 rgba(0, 0, 0, 0.22),
+    inset 0 -2px 0 rgba(255, 255, 255, 0.14),
+    0 1px 0 var(--btn-shadow-hard), 0 4px 10px rgba(0, 0, 0, 0.4);
+}
+.btn-iron-round:not(:disabled):active,
+button.btn-ghost.rounded-full:not(:disabled):active,
+button.glass.rounded-full:not(:disabled):active,
+.map-chip-close:active {
+  transform: translateY(2px);
+  filter: brightness(0.94);
+}
+/* foco visível em qualquer botão, mesmo os de cartão */
+button:focus-visible, label.btn-leather:focus-within {
+  outline: 3px solid #ffd34d;
+  outline-offset: 2px;
+}
+
+/* ---------- celular primeiro, telas maiores com respiro ---------- */
+@media (max-width: 767px) {
+  .home-main-btn { min-height: 80px; }
+  .btn-speed-plate { min-width: 52px; }
+}
+@media (max-width: 380px) {
+  .home-main-btn {
+    --_corner: 26px;
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+  .home-import.home-main-btn { padding-left: 24px; padding-right: 72px; }
+  .home-import::after { right: 10px; width: 40px; height: 48px; }
+  .btn-play, .btn-block:not(.home-main-btn), .btn-danger { padding-inline: 1.05rem; }
+  .dock-nav button { font-size: 10.5px; }
+}
+@media (min-width: 768px) {
+  .home-main-btn { min-height: 90px; --_corner: 32px; }
+  .btn-play, .btn-block:not(.home-main-btn), .btn-danger { padding-inline: 1.5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn-play, .btn-block, .btn-block-ghost, .btn-royal, .btn-ghost,
+  button.glass, .btn-danger, .btn-leather, .btn-build-plate,
+  .chip-filter, .journey-tool, .btn-speed-plate, .speed-option,
+  .forecast-strip, .minimap-btn, .btn-iron-round, .map-chip-close {
+    transition: none;
+  }
+}

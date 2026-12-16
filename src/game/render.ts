@@ -2,14 +2,17 @@
 // Cisterna, campos que crescem estágio a estágio e NPCs que executam
 // as ordens do jogador (plantar, colher, construir, patrulhar...).
 //
-// Direção de arte: PERGAMINHO ILUSTRADO — mapa antigo pintado à mão.
-// Papel creme com grão determinístico assado no chunk, tons terrosos
-// suaves, verde-musgo aquarelado, contorno de tinta marrom, telhados
-// de terracota/palha/ardósia, rio turquesa com correnteza desenhada
-// fluindo rio abaixo, montanhas como triângulos sombreados com
-// hachura e campos em retalhos. Paleta/helpers em parchment.ts;
-// interface e botões Modelo B ficam fora daqui. Sombras giram com o
-// sol ao longo do dia e tochas acendem à noite.
+// Direção de arte: VETORIAL LIMPA (referências aprovadas por
+// Richard: mockup de mapa + folha de sprites) — forma simples e
+// definida desenhada em código, cor chapada saturada com uma
+// sombra, contorno marrom uniforme. Grama verde viva, rio
+// turquesa com correnteza branca fluindo rio abaixo, telha
+// terracota, ardósia azul, parede creme, montanha azul-cinza com
+// neve, copa redonda. Paleta/helpers em parchment.ts; interface e
+// botões ficam fora daqui. Sombras giram com o sol ao longo do
+// dia e tochas acendem à noite. Governador adaptativo, cache,
+// LOD, escala e animações contínuas intactos — a identidade nova
+// pinta menos por sprite/chunk que a aquarela anterior.
 
 import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, resourceNodes, RESOURCE_NODE_LABELS, caves, oreDef, type OreId, type ResourceNode } from "./data";
 import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, riverState as engineRiverState, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
@@ -17,7 +20,7 @@ import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChun
 import { navSnapshotOf } from "./sim-core";
 import { requestRoutes } from "./sim-client";
 import {
-BUILD_GRID_STEP, ChunkStreamer, FrameGovernor, LOD_NAMES, ParticlePool,
+BUILD_GRID_STEP, ChunkStreamer, LOD_NAMES, ParticlePool,
 ReservationBook, SpatialHash, cameraZoomLimits, clampZoom, gridLinesInRange,
 hash01, lodForScale, packRgb, pointInPolygon, pointInView, rectInView,
 simTierFor, snapToBuildGrid, SIM_STEP, utilityScore, unpackRgbCss,
@@ -25,10 +28,11 @@ visualHerdCount, type LodTier, type ParticleKind, type QualityMode,
 type StreamerStats, type ViewRect, type ZoomLimits,
 } from "./engine-core";
 import {
-  PARCHMENT, SEASON_WATERCOLOR, TERRAIN_PAINT, WATER_PAINT,
-  blobPath, capsule, chunkBakeScale, creamWall, currentMark, hexRgb,
-  currentMarkCount, cycleEnvelope, inkHatch, inkOutline, inkRock, paperBubble,
-  paperHash, paperTexture, poseBucketPhase, roofSlope, roofStyleOf,
+  PARCHMENT, SEASON_WATERCOLOR, TERRAIN_PAINT, VECTOR, WATER_PAINT,
+  blobPath, capsule, chunkBakeScale, creamWall, currentMark, flatColor,
+  flatShade, flatTint, hexRgb,
+  currentMarkCount, cycleEnvelope, inkOutline, inkRock, paperBubble,
+  paperHash, poseBucketPhase, roofSlope, roofStyleOf,
   roundCanopy, smoothStep01, spriteResolutionForZoom, washBlob,
   washEllipse, watercolorWash, weatherPhase,
 } from "./parchment";
@@ -96,19 +100,19 @@ const INK_SOFT = PARCHMENT.inkFaint;
 // lua deixa uma sombra fraca. Quem atualiza é o quadro (dayProgress).
 
 const ROLE_COLORS: Record<Role, string[]> = {
-  agricultor: ["#6d9440", "#7cab45", "#5d8438", "#a88944"],
-  lenhador: ["#a83a2e", "#96402c", "#b05038"],
-  mineiro: ["#5d646e", "#4f565f", "#6a7078"],
-  construtor: ["#b85f34", "#a8542e", "#c46c3e"],
-  ferreiro: ["#4f3a2c", "#5d4634", "#423026"],
-  escriba: ["#4d5f8a", "#566a96", "#435474"],
-  sacerdote: ["#f2e4c0", "#ecd9ae", "#e6d2a0"],
-  comerciante: ["#8a4a62", "#b06c34", "#4f8478", "#6d5484"],
-  soldado: ["#9a3a34", "#8a342e", "#7d94ae"],
-  morador: ["#a87a52", "#7d6f96", "#5d8a72", "#b8845c", "#6d84a8"],
-  crianca: ["#e0aa34", "#5f9ac4", "#e08aa0", "#7cab4d"],
-  vaqueiro: ["#a86c3e", "#96603a", "#b07a48", "#86603c"],
-  pescador: ["#3d7284", "#4a8292", "#356472", "#5d8f9a"],
+  agricultor: ["#3fae2e", "#57c93a", "#2e8a34", "#e8b93e"],
+  lenhador: ["#d63a2a", "#c22e22", "#e04a30"],
+  mineiro: ["#5d7a94", "#4d6a84", "#6d8aa4"],
+  construtor: ["#e07a2e", "#d66a22", "#eda83e"],
+  ferreiro: ["#6d4a30", "#7d5638", "#5d3e28"],
+  escriba: ["#2e6da8", "#357ab8", "#265e94"],
+  sacerdote: ["#fff3d6", "#f7e3b0", "#f2d492"],
+  comerciante: ["#a83a72", "#e08a2e", "#1fa8a0", "#7d4ab8"],
+  soldado: ["#c22e2e", "#b02828", "#7d9ab8"],
+  morador: ["#c98a4a", "#8a6ad8", "#2ea87a", "#e8a04a", "#4a8ad8"],
+  crianca: ["#f2b01e", "#35a8e8", "#f27aa8", "#57c93a"],
+  vaqueiro: ["#c47a3a", "#a86630", "#d68a44", "#96603a"],
+  pescador: ["#1f8aa8", "#2a9ab8", "#177a94", "#35a8c2"],
 };
 const SKINS = ["#f0c9a0", "#e8b88a", "#c98a5a", "#9a6540", "#7a4a2c"];
 const HAIRS = ["#3a2a1c", "#5d4028", "#8a6a3a", "#c9a86a", "#2c2c2c", "#9a9a9a"];
@@ -421,11 +425,138 @@ export const lightCapForLod = (lod: number): number =>
 export function weatherParticleCap(
   kind: WeatherVisual, lod: number, qualityMul = 1,
 ): number {
-  const base = kind === "nevasca" ? 340 : kind === "chuva" ? 300
-    : kind === "neve" ? 220 : kind === "areia" ? 160 : 0;
+  const base = kind === "nevasca" ? 260 : kind === "chuva" ? 240
+    : kind === "neve" ? 180 : kind === "areia" ? 130 : 0;
   const lodK = lod === 0 ? 0 : lod === 1 ? 0.5 : 1;
   return Math.round(base * lodK * clamp(qualityMul, 0.25, 1.25));
 }
+
+// ------------------------------------------------ governador adaptativo
+// Fluidez primeiro, nitidez aceitável (equilíbrio, não DPR máximo).
+// O governador antigo media o intervalo do rAF mas (a) só descia com
+// EMA > 24ms sustentado por segundos, (b) nunca subia num aparelho de
+// 60Hz (subir exigia EMA < 13,5ms, impossível com vsync de 16,7ms) e
+// (c) o Pixi ignorava quase tudo (piso de backing 2,0 mesmo no fundo).
+// Este mede EMA + pior quadro recente + trabalho de CPU do desenho,
+// desce em ~0,4s de quadro ruim sustentado e sobe só com ~3,5s de
+// folga comprovada (banda morta 17,4–19,5ms = histerese, sem oscilar).
+// Degraus quantizados: resolução interna/backing, detalhe, partículas,
+// orçamento de bake de chunk, anel de pré-carga, teto de cache, bake
+// de entidade/chunk (bakeK), LOD (lodScaleK), passadas da correnteza
+// e fps das cenas episódicas. Trocar de degrau NÃO reassava o que já
+// está em cache (reuso no Pixi/chunks): só o que nascer depois nasce
+// mais barato — descer nunca causa o engasgo que quer curar.
+export interface AdaptiveQuality {
+  level: number; // 0 emergência .. 6 máximo
+  name: string;
+  backingCap: number; // teto de resolução interna (Canvas e Pixi)
+  detail: 0 | 1 | 2;
+  particleMul: number;
+  chunkBudgetMs: number;
+  ringPad: number;
+  cacheCap: number;
+  bakeK: number; // 0,55..1 multiplica bake de entidade/chunk/cena
+  lodScaleK: number; // <1 faz o LOD cair mais cedo (zoom igual)
+  waterPasses: number; // faixas da correnteza desenhadas (1..3)
+  sceneFps: number; // rebake das cenas episódicas
+  bakeBudgetMs: number; // teto de bake de entidade novo por quadro
+  fxStride: number; // 1 = efeitos todo quadro, 2 = quadro sim/não
+}
+const ADAPTIVE_LEVELS: (Omit<AdaptiveQuality, "level" | "backingCap">
+  & { capCoarse: number; capFine: number })[] = [
+  { name: "emergência", capCoarse: 1.0, capFine: 1.0, detail: 0, particleMul: 0.18, chunkBudgetMs: 2.5, ringPad: 0, cacheCap: 24, bakeK: 0.55, lodScaleK: 0.78, waterPasses: 1, sceneFps: 3, bakeBudgetMs: 3, fxStride: 2 },
+  { name: "baixo", capCoarse: 1.15, capFine: 1.25, detail: 0, particleMul: 0.3, chunkBudgetMs: 3, ringPad: 0, cacheCap: 28, bakeK: 0.65, lodScaleK: 0.85, waterPasses: 1, sceneFps: 4, bakeBudgetMs: 3.5, fxStride: 2 },
+  { name: "econômico", capCoarse: 1.3, capFine: 1.5, detail: 1, particleMul: 0.45, chunkBudgetMs: 3.5, ringPad: 80, cacheCap: 32, bakeK: 0.75, lodScaleK: 0.92, waterPasses: 2, sceneFps: 4, bakeBudgetMs: 4, fxStride: 2 },
+  { name: "equilibrado-", capCoarse: 1.5, capFine: 1.75, detail: 1, particleMul: 0.6, chunkBudgetMs: 4, ringPad: 120, cacheCap: 36, bakeK: 0.85, lodScaleK: 1, waterPasses: 2, sceneFps: 5, bakeBudgetMs: 5, fxStride: 1 },
+  { name: "equilibrado", capCoarse: 1.75, capFine: 2.0, detail: 2, particleMul: 0.8, chunkBudgetMs: 5, ringPad: 160, cacheCap: 40, bakeK: 0.92, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 6, fxStride: 1 },
+  { name: "alto", capCoarse: 2.0, capFine: 2.25, detail: 2, particleMul: 1, chunkBudgetMs: 6, ringPad: 240, cacheCap: 44, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 7, fxStride: 1 },
+  { name: "máximo", capCoarse: 2.25, capFine: 2.5, detail: 2, particleMul: 1, chunkBudgetMs: 8, ringPad: 320, cacheCap: 48, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 8, fxStride: 1 },
+];
+export const ADAPTIVE_START_LEVEL = 5; // alto: backing 2,0 no celular
+export class AdaptiveQualityGovernor {
+  mode: QualityMode = "auto";
+  private level = ADAPTIVE_START_LEVEL;
+  private emaMs = 16.7;
+  private worstMs = 16.7;
+  private workEmaMs = 6;
+  private badTime = 0;
+  private goodTime = 0;
+  private cooldown = 0;
+  private seen = 0;
+  setMode(mode: QualityMode): void {
+    this.mode = mode;
+    this.badTime = 0;
+    this.goodTime = 0;
+    this.cooldown = 0;
+    // manual fixa o degrau (alta = máximo explícito do jogador);
+    // automático mantém o degrau atual e volta a adaptar daí
+    if (mode === "baixa") this.level = 1;
+    else if (mode === "media") this.level = 3;
+    else if (mode === "alta") this.level = 6;
+  }
+  get levelIndex(): number { return this.level; }
+  get frameEmaMs(): number { return this.emaMs; }
+  get worstFrameMs(): number { return this.worstMs; }
+  get workEma(): number { return this.workEmaMs; }
+  get fpsAvg(): number { return this.emaMs > 0 ? 1000 / this.emaMs : 0; }
+  state(coarsePointer: boolean): AdaptiveQuality {
+    const l = ADAPTIVE_LEVELS[this.level]!;
+    return {
+      level: this.level, name: l.name,
+      backingCap: coarsePointer ? l.capCoarse : l.capFine,
+      detail: l.detail, particleMul: l.particleMul,
+      chunkBudgetMs: l.chunkBudgetMs, ringPad: l.ringPad,
+      cacheCap: l.cacheCap, bakeK: l.bakeK, lodScaleK: l.lodScaleK,
+      waterPasses: l.waterPasses, sceneFps: l.sceneFps,
+      bakeBudgetMs: l.bakeBudgetMs, fxStride: l.fxStride,
+    };
+  }
+  // Alimenta com o intervalo real do rAF e o trabalho de CPU do
+  // desenho do quadro anterior; devolve true se trocou de degrau.
+  update(frameMs: number, workMs?: number): boolean {
+    if (!(frameMs > 0) || frameMs > 250) return false; // aba oculta
+    const dt = frameMs / 1000;
+    this.seen += 1;
+    // alpha fixo por quadro: alpha por dt fazia um hitch de 90ms
+    // pesar 1/3 da EMA e derrubar o degrau sozinho
+    const alpha = 0.08;
+    // teto de 50ms na EMA: um hitch isolado não derruba o degrau
+    // (ele aparece no pior quadro, não na média)
+    this.emaMs += (Math.min(frameMs, 50) - this.emaMs) * alpha;
+    // pior quadro recente: pico decai em ~3s (honesto, sem travar no
+    // pior hitch da sessão nem esconder engasgo repetido)
+    this.worstMs = Math.max(Math.min(frameMs, 100),
+      this.worstMs * Math.exp(-dt / 3));
+    if (workMs !== undefined && workMs >= 0) {
+      this.workEmaMs += (Math.min(workMs, 60) - this.workEmaMs) * alpha;
+    }
+    if (this.mode !== "auto" || this.seen < 8) return false;
+    this.cooldown -= dt;
+    const bad = this.emaMs > 19.5
+      || (this.emaMs > 18 && this.workEmaMs > 13.5);
+    const good = this.emaMs < 17.4 && this.worstMs < 27
+      && this.workEmaMs < 9.5;
+    this.badTime = bad ? this.badTime + dt : Math.max(0, this.badTime - dt * 2);
+    this.goodTime = good ? this.goodTime + dt : 0;
+    if (this.cooldown > 0) return false;
+    if (this.badTime > 0.3 && this.level > 0) {
+      // quadro muito ruim (EMA > 30ms ≈ <33fps): desce dois degraus
+      this.level = Math.max(0, this.level - (this.emaMs > 30 ? 2 : 1));
+      this.badTime = 0;
+      this.goodTime = 0;
+      this.cooldown = 0.9;
+      return true;
+    }
+    if (this.goodTime > 3.5 && this.level < ADAPTIVE_LEVELS.length - 1) {
+      this.level += 1;
+      this.goodTime = 0;
+      this.cooldown = 5;
+      return true;
+    }
+    return false;
+  }
+}
+
 export type RoutinePhase =
   | "madrugada" | "amanhecer" | "manha" | "almoco" | "tarde"
   | "entardecer" | "taverna" | "noite";
@@ -524,16 +655,18 @@ export interface AnimalPalette {
   accent: string; // crista, coleira, chifre, bico
   muzzle: string; // focinho/bico
 }
-// 4 pelagens por espécie, tons quentes de madeira/pergaminho do jogo.
+// 4 pelagens por espécie, cores chapadas da folha de sprites
+// (vaca malhada de focinho rosa, ovelha branca de cara escura,
+// porco rosa, galinha de crista vermelha).
 const ANIMAL_PALETTES: Record<AnimalKind, AnimalPalette[]> = {
   vacas: [
-    { body: "#f2ead8", belly: "#e8dcc2", patch: "#8a5a34", dark: "#6e4630", accent: "#e8dcc0", muzzle: "#e8b8c0" },
+    { body: "#ffffff", belly: "#f2ead8", patch: "#8a5a34", dark: "#6e4630", accent: "#f2d492", muzzle: "#f2a8b8" },
     { body: "#a87a52", belly: "#c49a6e", patch: "#f2ead8", dark: "#7d4f2c", accent: "#e8dcc0", muzzle: "#d89aa4" },
     { body: "#f6f1e4", belly: "#e8e0cc", patch: "#3a3430", dark: "#2c2622", accent: "#d8cfc0", muzzle: "#e0a8b4" },
     { body: "#d8b384", belly: "#ecd2a8", patch: "#96683c", dark: "#7a5230", accent: "#f0e4c4", muzzle: "#e8b8a8" },
   ],
   ovelhas: [
-    { body: "#f8f4e8", belly: "#efe6d0", patch: "#e2d6ba", dark: "#5d4a38", accent: "#8a7358", muzzle: "#6e5844" },
+    { body: "#ffffff", belly: "#f6efdc", patch: "#e8dcc0", dark: "#4a3826", accent: "#8a7358", muzzle: "#5d4630" },
     { body: "#efe0c4", belly: "#e4d2ac", patch: "#d8c096", dark: "#4a3826", accent: "#7a6248", muzzle: "#5d4630" },
     { body: "#d8d2c4", belly: "#c8c0ac", patch: "#b4aa94", dark: "#3e3430", accent: "#6a5a4a", muzzle: "#4c4038" },
     { body: "#c9a87e", belly: "#b8946a", patch: "#a87e52", dark: "#4c3420", accent: "#8a6a44", muzzle: "#5d4028" },
@@ -545,14 +678,14 @@ const ANIMAL_PALETTES: Record<AnimalKind, AnimalPalette[]> = {
     { body: "#c98a5a", belly: "#e8c49a", patch: "#7d4f2c", dark: "#5d3a20", accent: "#e8dcc0", muzzle: "#a8764e" },
   ],
   porcos: [
-    { body: "#eeb4bc", belly: "#f6ccd2", patch: "#e08a98", dark: "#c96a7a", accent: "#d87a8a", muzzle: "#f2a0ac" },
+    { body: "#f7b8c4", belly: "#fcd2da", patch: "#ee8aa0", dark: "#d65a72", accent: "#e86a84", muzzle: "#f78aa0" },
     { body: "#e8a0a8", belly: "#f2c4c8", patch: "#8a6a5a", dark: "#b06070", accent: "#c96a7a", muzzle: "#e88a98" },
     { body: "#d88a7a", belly: "#eab09a", patch: "#7a4a34", dark: "#a85b4a", accent: "#c96a5a", muzzle: "#e89a8a" },
     { body: "#5d4a42", belly: "#8a7264", patch: "#eeb4bc", dark: "#3e302a", accent: "#c96a7a", muzzle: "#d89aa4" },
   ],
   galinhas: [
-    { body: "#f6efdc", belly: "#efe2c4", patch: "#e0cfa4", dark: "#c9ae7a", accent: "#b83a32", muzzle: "#e0a83a" },
-    { body: "#c97a44", belly: "#e8b384", patch: "#9a5526", dark: "#7d421c", accent: "#a83232", muzzle: "#e8b03a" },
+    { body: "#ffffff", belly: "#f6efdc", patch: "#e8dcc0", dark: "#c9ae7a", accent: "#e02e2e", muzzle: "#f2a81e" },
+    { body: "#d67a3a", belly: "#f0b884", patch: "#a85a26", dark: "#7d421c", accent: "#d62e2e", muzzle: "#f2a81e" },
     { body: "#4a4038", belly: "#6a5c4e", patch: "#2c2622", dark: "#241e1a", accent: "#c03a30", muzzle: "#d89a34" },
     { body: "#e8dcc0", belly: "#f6efdc", patch: "#8a6540", dark: "#6e4e2e", accent: "#b83a32", muzzle: "#e0a83a" },
   ],
@@ -935,8 +1068,8 @@ buildDecor(WORLD.seedNum);
 
 interface House { x: number; y: number; w: number; v: number; roof: string }
 
-// Paleta de estações do Pergaminho Ilustrado (fonte: parchment.ts):
-// verde-musgo aquarelado, terra e areia de papel, copa por estação.
+// Paleta de estações vetorial (fonte: parchment.ts): verde vivo
+// chapado, terra/areia quentes, copa por estação.
 const SEASON_PALETTES = SEASON_WATERCOLOR;
 type Palette = (typeof SEASON_PALETTES)[number];
 
@@ -992,11 +1125,15 @@ export class Renderer {
   // árvores caindo agora (animação transitória, teto rígido): a derrubada
   // de verdade mora no estado (felledTrees/saplings), isto é só o tombo
   private fallingTrees: { x: number; y: number; r: number; pine: boolean; v: number; dir: number; t: number }[] = [];
-  private governor = new FrameGovernor(
-    typeof window !== "undefined"
-      && typeof window.matchMedia === "function"
-      && window.matchMedia("(pointer: coarse)").matches,
-  );
+  private adaptive = new AdaptiveQualityGovernor();
+  private lastWorkMs = 6;
+  private pixiStats = {
+    backingW: 0, backingH: 0, texturesCached: 0,
+    textureBytes: 0, spritesPooled: 0,
+  };
+  private chunkLodPrev = 1;
+  private chunkBucketPrev = 0;
+  private spawnAcc = 0;
   private reservations = new ReservationBook();
   private homeSyncKey = 0;
   private idleHandle: number | null = null;
@@ -1041,7 +1178,6 @@ export class Renderer {
   // Arquitetura em camadas com tempo por seção (diagnóstico): terreno
   // em chunks, objetos, povo, efeitos e luz medidos separadamente.
   private sectionMs: Record<string, number> = {};
-  private vignette: { key: string; grad: CanvasGradient } | null = null;
   private activeAgents: Agent[] = [];
   private pendingFells: { job: NonNullable<Agent["treeJob"]>; agentX: number }[] = [];
   private equipKey = "";
@@ -1134,12 +1270,21 @@ export class Renderer {
   // preferência salva no aparelho. Automática deixa o governador de
   // quadro descer/subir degraus conforme o aparelho aguenta.
   setQuality(mode: QualityMode) {
-    this.governor.setMode(mode);
-    const q = this.governor.state();
-    this.staticChunks.setCapacity(Math.min(q.cacheCap, 40));
+    this.adaptive.setMode(mode);
+    this.staticChunks.setCapacity(this.quality().cacheCap);
     this.resize();
   }
-  qualityMode(): QualityMode { return this.governor.mode; }
+  qualityMode(): QualityMode { return this.adaptive.mode; }
+  // Degrau adaptativo vigente (o Pixi lê backing/bake/efeitos daqui).
+  adaptiveQuality(): AdaptiveQuality {
+    return this.adaptive.state(this.coarsePointer);
+  }
+  // Trabalho de CPU do desenho (Canvas ou Pixi) do último quadro:
+  // é a folga real que autoriza o governador a subir de degrau num
+  // aparelho de 60Hz, onde o intervalo do rAF nunca cai de 16,7ms.
+  noteFrameWork(ms: number) {
+    if (ms >= 0 && ms < 250) this.lastWorkMs = ms;
+  }
   // Medidor de desempenho (Configurações, desligado por padrão):
   // leitura agregada, sem alocar por quadro.
   perfInfo() {
@@ -1167,6 +1312,20 @@ export class Renderer {
       internalW: this.canvas.width,
       internalH: this.canvas.height,
       quality: this.qualityMode(),
+      // medidor honesto do governador: fps médio (EMA do intervalo
+      // real do rAF), pior quadro recente e degrau vigente
+      fpsAvg: Math.round(this.adaptive.fpsAvg * 10) / 10,
+      frameEmaMs: Math.round(this.adaptive.frameEmaMs * 10) / 10,
+      worstFrameMs: Math.round(this.adaptive.worstFrameMs * 10) / 10,
+      workEmaMs: Math.round(this.adaptive.workEma * 10) / 10,
+      qualityLevel: this.adaptive.levelIndex,
+      qualityName: this.adaptiveQuality().name,
+      backingCap: this.adaptiveQuality().backingCap,
+      backingW: this.pixiStats.backingW || this.canvas.width,
+      backingH: this.pixiStats.backingH || this.canvas.height,
+      texturesCached: this.pixiStats.texturesCached,
+      textureBytes: this.pixiStats.textureBytes,
+      spritesPooled: this.pixiStats.spritesPooled,
       zoom: Math.round(this.camera.zoom * 100),
       // culling/LOD do último quadro: desenhadas x candidatas
       lod: LOD_NAMES[this.entityLod],
@@ -1201,19 +1360,26 @@ export class Renderer {
   // grande não vira textura gigante; o teto LRU do Pixi é o mesmo e
   // as variantes de zoom menor envelhecem para fora do cache).
   bakeScaleFor(w: number, h: number): number {
-    return spriteResolutionForZoom(this.scale, w, h);
+    return spriteResolutionForZoom(
+      this.scale, w, h, this.adaptiveQuality().bakeK);
   }
   // Faixa extra de resolução dos chunks assados (terreno/overlay) no
   // zoom próximo: 0 = SS histórico do LOD, 1/2 = SS maior. Entra no id
   // do chunk para não servir chunk borrado assado de longe.
   private chunkScaleBucket(): number {
-    return this.scale <= 1.5 ? 0 : this.scale <= 2.5 ? 1
-      : this.scale <= 3.8 ? 2 : 3;
+    // histerese ±12% nos limiares: pinçar na fronteira não fica
+    // reassando chunk entre dois buckets (era rebake por oscilação)
+    const cuts = [1.5, 2.5, 3.8];
+    let bucket = this.chunkBucketPrev;
+    while (bucket < 3 && this.scale > cuts[bucket]! * 1.12) bucket += 1;
+    while (bucket > 0 && this.scale <= cuts[bucket - 1]! * 0.88) bucket -= 1;
+    this.chunkBucketPrev = bucket;
+    return bucket;
   }
   private chunkSS(lod: number, bucket: number): number {
     // contrato BAKE_SCALE (parchment.ts): perto 2.2 -> 3.85 no zoom
     // máximo; nunca mais chunk de 1.15 esticado em tela retina
-    return chunkBakeScale(lod, bucket);
+    return chunkBakeScale(lod, bucket, this.adaptiveQuality().bakeK);
   }
   // Compensação de traço no zoom bem próximo: seleção/ghost mantêm a
   // espessura de tela em vez de virar faixa grossa (só acima de 2.2,
@@ -1223,9 +1389,13 @@ export class Renderer {
   }
   // O Pixi reporta sprites/draw calls aproximados do quadro dele aqui,
   // para o medidor mostrar os mesmos contadores nos dois modos.
-  notePixiStats(spritesActive: number, drawCallsApprox: number) {
+  notePixiStats(
+    spritesActive: number, drawCallsApprox: number,
+    extra?: Partial<typeof this.pixiStats>,
+  ) {
     this.drawStats.spritesActive = spritesActive;
     this.drawStats.drawCallsApprox = drawCallsApprox;
+    if (extra) Object.assign(this.pixiStats, extra);
   }
   noteParticlesDrawn(drawn: number, total: number) {
     this.drawStats.particlesDrawn = drawn;
@@ -1241,7 +1411,14 @@ export class Renderer {
       y1: view.y - WORLD_OY + view.h + pad,
     };
   }
-  private quality() { return this.governor.state(); }
+  private quality() {
+    const q = this.adaptiveQuality();
+    return {
+      scale: 1, detail: q.detail, dprCap: q.backingCap,
+      chunkBudgetMs: q.chunkBudgetMs, ringPad: q.ringPad,
+      particleMul: q.particleMul, cacheCap: q.cacheCap,
+    };
+  }
 
   resize() {
     const parent = this.canvas.parentElement;
@@ -1678,42 +1855,25 @@ export class Renderer {
     ctx.closePath();
   }
   private shadow(x: number, y: number, rx: number, ry: number, alpha = 0.22) {
-    // sombra projetada conforme a hora: direção e comprimento mudam com
-    // o sol (longa de manhã/tarde, curta ao meio-dia, fraca sob a lua)
+    // sombra vetorial: UMA elipse chapada translúcida, direção e
+    // comprimento conforme o sol (longa de manhã/tarde, curta ao
+    // meio-dia, fraca sob a lua). Antes: 2-3 manchas empilhadas.
     const ctx = this.ctx;
     const a = alpha * this.shadowK;
     if (a < 0.012) return;
     const len = 0.55 + Math.abs(this.sunDx) * 0.85;
     const ox = this.sunDx * rx * len, oy = this.sunDy * ry * 1.15;
     const rot = Math.atan2(oy, ox || 0.001) * 0.32;
-    ctx.fillStyle = `rgba(96,74,48,${(a * 0.42).toFixed(3)})`;
-    this.ell(x + ox, y + oy, rx * (1.05 + Math.abs(this.sunDx) * 0.4), ry * 1.2, rot);
-    ctx.fill();
-    ctx.fillStyle = `rgba(84,62,40,${(a * 0.92).toFixed(3)})`;
-    this.ell(x + ox * 0.68, y + oy * 0.68, rx, ry, rot);
+    ctx.fillStyle = `rgba(46,74,32,${(a * 0.85).toFixed(3)})`;
+    this.ell(x + ox * 0.72, y + oy * 0.72, rx, ry, rot);
     ctx.fill();
   }
-  // Sombra de aquarela da criatura: três manchas translúcidas
-  // desencontradas (borrão de pincel, sem borda dura), deslocadas
-  // pelo sol como a sombra do mundo. No bake do Pixi shadowK=0 e a
-  // sombra vira sprite próprio — aqui é só o Canvas.
+  // Sombra da criatura: a mesma elipse chapada única (no bake do
+  // Pixi shadowK=0 e a sombra vira sprite próprio — aqui é Canvas).
   private creatureShadow(x: number, y: number, rx: number, ry: number, alpha = 0.3) {
-    const a = alpha * this.shadowK;
-    if (a < 0.012) return;
-    const ctx = this.ctx;
-    const len = 0.5 + Math.abs(this.sunDx) * 0.8;
-    const ox = this.sunDx * rx * len, oy = this.sunDy * ry * 1.1;
-    const rot = Math.atan2(oy, ox || 0.001) * 0.3;
-    const layers: [number, number, number, number][] = [
-      [1, 1.18, 1.3, 0.34], [0.72, 1, 1.08, 0.55], [0.45, 0.84, 0.9, 0.8],
-    ];
-    for (const [k, sx, sy, ak] of layers) {
-      ctx.fillStyle = `rgba(92,70,44,${(a * ak).toFixed(3)})`;
-      this.ell(x + ox * k, y + oy * k, rx * sx, ry * sy, rot);
-      ctx.fill();
-    }
+    this.shadow(x, y, rx, ry, alpha);
   }
-  // Fumaça em espiral de tinta: baforadas redondas que nascem e
+  // Fumaça vetorial: baforadas brancas redondas que nascem e
   // morrem com envelope senoidal (ciclo contínuo, sem teleporte),
   // subindo e derivando com o vento. Usada em casa/Casa Central;
   // os detalhes de construção têm a sua, no mesmo espírito.
@@ -1726,14 +1886,9 @@ export class Renderer {
       const r = (3.2 + ph * 7.5) * scale;
       const px = x + Math.sin(ph * 5.2 + seed * 9) * 3.4 * scale + ph * 13 * scale;
       const py = y - ph * 30 * scale;
-      ctx.fillStyle = `rgba(246,240,228,${(0.5 * env).toFixed(3)})`;
+      ctx.fillStyle = `rgba(255,252,246,${(0.62 * env).toFixed(3)})`;
       this.circ(px, py, r);
       ctx.fill();
-      ctx.strokeStyle = `rgba(110,92,70,${(0.34 * env).toFixed(3)})`;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(px, py, r * 0.72, ph * 4, ph * 4 + Math.PI * 1.25);
-      ctx.stroke();
     }
   }
   hour(): number { return this.dayProgress * 24; }
@@ -1854,64 +2009,31 @@ export class Renderer {
     const rv = river ?? riverVisualOf({});
     const wk = rv.widthK;
     if (rv.flood > 0.04) {
-      // margem de cheia: água rasa e lama sobre a grama da beira
-      this.taperedStroke(path, (40 + rv.flood * 22) * k,
-        `rgba(99,179,184,${(0.16 + rv.flood * 0.2).toFixed(3)})`,
-        0, bounds, "margem", mouth);
-      this.taperedStroke(path, (34 + rv.flood * 14) * k,
-        `rgba(147,176,106,${(0.14 + rv.flood * 0.16).toFixed(3)})`,
+      // margem de cheia: uma faixa rasa chapada sobre a grama
+      this.taperedStroke(path, (38 + rv.flood * 20) * k,
+        `rgba(63,216,221,${(0.22 + rv.flood * 0.2).toFixed(3)})`,
         0, bounds, "margem", mouth);
     }
-    this.taperedStroke(path, 48 * k, "rgba(71,112,58,0.34)", 0, bounds, "margem", mouth); // mata ciliar musgo
-    this.taperedStroke(path, 39 * k, "rgba(85,133,60,0.45)", 0, bounds, "margem", mouth);
-    this.taperedStroke(path, 31 * k, "rgba(196,168,110,0.55)", 0, bounds, "margem", mouth); // areia úmida
-    this.taperedStroke(path, 27 * k, rv.flood > 0.3 ? "#d8c493" : "#ecd9ac", 0, bounds, "margem", mouth); // margem de areia clara
-    // cor da água pelo nível: turquesa de mapa antigo; cheia turva
-    // esverdeada, baixa clara, gelo pálido com veios
-    const shallow = rv.frozen ? "#d8e6e4"
-      : mixColor(PARCHMENT.turquoiseLight, "#6da88e", clamp((rv.level - 0.45) * 1.4, 0, 0.75));
-    const mid = rv.frozen ? "#b4cdd2"
-      : mixColor(PARCHMENT.turquoise, "#2f7f74", clamp((rv.level - 0.45) * 1.4, 0, 0.8));
-    const deep = rv.frozen ? "#8fb2bc"
-      : mixColor(PARCHMENT.turquoiseDeep, "#1f5f66", clamp((rv.level - 0.45) * 1.4, 0, 0.8));
-    this.taperedStroke(path, 21 * wk * k, shallow, 0, bounds, "agua", mouth);   // água rasa
-    this.taperedStroke(path, 15 * wk * k, mid, 0, bounds, "agua", mouth);   // água do meio
-    this.taperedStroke(path, 8 * wk * k, deep, 2.2 * k, bounds, "canal", mouth); // canal profundo
-    this.taperedStroke(path, 3.4 * k, rv.frozen
-      ? "rgba(255,255,255,0.65)" : "rgba(220,245,240,0.5)",
-      -4.6 * k, bounds, "canal", mouth); // brilho/gelo
-    // contorno de tinta nas duas margens: a linha do cartógrafo
+    // Rio vetorial da referência: margem de areia clara, água
+    // turquesa chapada, canal fundo mais escuro e fio de margem.
+    // Antes eram 11 passadas translúcidas (mata ciliar dupla,
+    // areia úmida, raso/meio/fundo/brilho, 2 contornos e argolas
+    // assadas); agora 5 — e a correnteza animada branca por cima
+    // (drawWaterMotion) continua contínua rio abaixo.
+    this.taperedStroke(path, 29 * k, rv.flood > 0.3 ? "#eac98a" : "#f6dc9e",
+      0, bounds, "margem", mouth); // margem de areia
+    const mid = rv.frozen ? "#cfe8ec"
+      : mixColor(PARCHMENT.turquoise, "#1fa87a", clamp((rv.level - 0.45) * 1.2, 0, 0.55));
+    const deep = rv.frozen ? "#a8ccd6"
+      : mixColor(PARCHMENT.turquoiseDeep, "#0a7a8a", clamp((rv.level - 0.45) * 1.2, 0, 0.55));
+    this.taperedStroke(path, 21 * wk * k, mid, 0, bounds, "agua", mouth);
+    this.taperedStroke(path, 9 * wk * k, deep, 2 * k, bounds, "canal", mouth);
     for (const side of [-1, 1]) {
-      this.taperedStroke(path, 2.1 * k, "rgba(36,66,52,0.72)",
+      this.taperedStroke(path, 2 * k, "rgba(10,90,110,0.65)",
         side * 10.6 * wk * k, bounds, "margem", mouth);
     }
-    // correnteza desenhada e assada (estática): argolas de tinta
-    // apontando rio abaixo; a camada animada (drawWaterMotion) anda
-    // por cima na mesma direção, sem rebake de chunk por quadro
-    {
-      const inkPts = this.samplePath(path, 30);
-      ctx.lineCap = "round";
-      inkPts.forEach((pt, i) => {
-        if (mouth && pt.t > 0.95) return;
-        if (bounds && !boundsHit(bounds, pt.x - 16, pt.y - 16, pt.x + 16, pt.y + 16)) return;
-        const lane = ((i * 37) % 3 - 1) * 4.6 * wk * k;
-        const tx = pt.ny, ty = -pt.nx; // tangente rio abaixo
-        const cxp = pt.x + pt.nx * lane, cyp = pt.y + pt.ny * lane;
-        const len = (7 + ((i * 13) % 5)) * k;
-        ctx.strokeStyle = rv.frozen
-          ? "rgba(240,248,250,0.55)" : "rgba(38,94,102,0.30)";
-        ctx.lineWidth = 1.5 * k;
-        ctx.beginPath();
-        ctx.moveTo(cxp - tx * len, cyp - ty * len);
-        ctx.quadraticCurveTo(
-          cxp + pt.nx * 2.2 * k, cyp + pt.ny * 2.2 * k,
-          cxp + tx * len, cyp + ty * len);
-        ctx.stroke();
-      });
-    }
     if (mouth && (!bounds || boundsHit(bounds, endPt[0] - 110, endPt[1] - 110, endPt[0] + 110, endPt[1] + 110))) {
-      // pluma do estuário + barras laterais do delta: a água do rio se
-      // espalha e mistura na do mar, com areia só nas laterais
+      // delta chapado: leque turquesa plano + barras de areia
       const before = path[Math.max(0, path.length - 3)] ?? endPt;
       const ang = Math.atan2(endPt[1] - before[1], endPt[0] - before[0]);
       const plumeX = endPt[0] - Math.cos(ang) * 16 * k;
@@ -1919,23 +2041,14 @@ export class Renderer {
       ctx.save();
       ctx.translate(plumeX, plumeY);
       ctx.rotate(ang);
-      const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 86 * k);
-      grad.addColorStop(0, "rgba(121,194,207,0.42)");
-      grad.addColorStop(0.55, "rgba(96,168,188,0.22)");
-      grad.addColorStop(1, "rgba(80,150,175,0)");
-      ctx.fillStyle = grad;
+      ctx.fillStyle = "rgba(18,181,201,0.4)";
       ctx.beginPath();
-      ctx.ellipse(10 * k, 0, 86 * k, 40 * k, 0, 0, Math.PI * 2);
+      ctx.ellipse(10 * k, 0, 72 * k, 34 * k, 0, 0, Math.PI * 2);
       ctx.fill();
-      // barras de areia do delta, uma de cada lado do canal
       for (const side of [-1, 1]) {
-        ctx.fillStyle = "rgba(236,217,172,0.75)";
+        ctx.fillStyle = "#f6dc9e";
         ctx.beginPath();
         ctx.ellipse(-6 * k, side * 30 * k, 30 * k, 8.5 * k, side * 0.32, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "rgba(147,176,106,0.5)";
-        ctx.beginPath();
-        ctx.ellipse(-14 * k, side * 34 * k, 20 * k, 6 * k, side * 0.32, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -3209,14 +3322,14 @@ export class Renderer {
   } {
     const q = this.quality();
     return {
-      frameEmaMs: this.governor.frameEma,
+      frameEmaMs: this.adaptive.frameEmaMs,
       agents: this.agents.length,
       particles: this.particles.count,
       staticChunks: this.staticChunks.stats(),
       fertilityChunks: this.fertilityChunks.stats(),
       chunkGrid: `${chunkCols()}x${chunkRows()}`,
       worldSize: WORLD.sizeId,
-      quality: `${this.governor.mode}/escala ${q.scale.toFixed(2)}/detalhe ${q.detail}`,
+      quality: `${this.adaptive.mode}/degrau ${this.adaptive.levelIndex} (${this.adaptiveQuality().name})/detalhe ${q.detail}`,
       navBuiltChunks: this.nav ? navBuiltChunks(this.nav) : 0,
       navTotalChunks: this.nav?.totalChunks ?? 0,
       insideShelter: this.agents.filter((a) => a.inside).length,
@@ -3370,8 +3483,8 @@ export class Renderer {
     // Governador adaptativo: quadro estourando desce resolução interna
     // e depois detalhe (partículas, sombras, anel de chunks); sobrando
     // fôlego, recupera com histerese. Manual fixa o degrau escolhido.
-    if (this.governor.update(realDt * 1000, realDt)) {
-      this.staticChunks.setCapacity(Math.min(this.quality().cacheCap, 40));
+    if (this.adaptive.update(realDt * 1000, this.lastWorkMs)) {
+      this.staticChunks.setCapacity(this.quality().cacheCap);
       this.resize();
     }
     // dt nunca negativo (primeiro quadro/relógio do aparelho): tempo
@@ -3379,7 +3492,10 @@ export class Renderer {
     dt = Math.max(0, dt);
     this.tickCamera(Math.min(dt, 0.05));
     // LOD de entidade uma vez por quadro, com histerese sobre o anterior
-    this.entityLod = lodForScale(this.scale, this.entityLod);
+    // LOD com histerese (engine-core) e viés do governador: nos
+    // degraus baixos o detalhe cai um pouco antes no mesmo zoom
+    this.entityLod = lodForScale(
+      this.scale * this.adaptiveQuality().lodScaleK, this.entityLod);
     this.time += dt;
     this.dayProgress = dayProgress;
     // sol e luz da hora: madrugada, amanhecer, manhã, tarde, entardecer, noite
@@ -3450,37 +3566,49 @@ export class Renderer {
     const spawnX = () => view.x0 + Math.random() * (view.x1 - view.x0);
     const kind = this.weatherVis;
     const cap = weatherParticleCap(kind, this.entityLod, this.quality().particleMul);
-    const weatherRoom = () => this.particles.count < cap + 60;
+    const weatherRoom = () => this.particles.count < cap + 40;
+    // nascimento por SEGUNDO (acumulador): antes era por quadro —
+    // a 120Hz nascia o dobro e a 30fps metade, sempre até o teto
+    const rate = (perSecond: number): number => {
+      this.spawnAcc += perSecond * Math.min(dt, 0.05);
+      const n = Math.floor(this.spawnAcc);
+      this.spawnAcc -= n;
+      return n;
+    };
     if (kind === "chuva" && cap > 0) {
-      const n = this.entityLod === 1 ? 5 : 9;
+      const n = rate(this.entityLod === 1 ? 260 : 420);
       for (let i = 0; i < n && weatherRoom(); i++) {
         spawn("rain", spawnX(), view.y0 - 12, -78, 460, 1.6, 1.6);
       }
     } else if (kind === "nevasca" && cap > 0) {
-      const n = this.entityLod === 1 ? 4 : 7;
+      const n = rate(this.entityLod === 1 ? 200 : 320);
       for (let i = 0; i < n && weatherRoom(); i++) {
         spawn("snow", spawnX() + 120, view.y0 - 10 + Math.random() * 160,
           -150 - Math.random() * 70, 120 + Math.random() * 70, 3.2, 2.7);
       }
     } else if (kind === "neve" && cap > 0) {
-      const n = this.entityLod === 1 ? 2 : 4;
+      const n = rate(this.entityLod === 1 ? 90 : 160);
       for (let i = 0; i < n && weatherRoom(); i++) {
-        if (Math.random() < 0.85) {
-          spawn("snow", spawnX(), view.y0 - 8 + Math.random() * 120,
-            10 + Math.random() * 14, 26 + Math.random() * 16, 6, 2.3);
-        }
+        spawn("snow", spawnX(), view.y0 - 8 + Math.random() * 120,
+          10 + Math.random() * 14, 26 + Math.random() * 16, 6, 2.3);
       }
     } else if (kind === "areia" && cap > 0) {
-      for (let i = 0; i < 3 && weatherRoom(); i++) {
+      const n = rate(150);
+      for (let i = 0; i < n && weatherRoom(); i++) {
         spawn("dust", view.x0 - 20, view.y0 + Math.random() * (view.y1 - view.y0),
           300 + Math.random() * 140, -12, 2.4, 3.4);
       }
     } else if (s.season === 2) {
-      if (Math.random() < 0.55) spawn("leaf", spawnX(), view.y0 - 8, 22, 34, 11, 4);
+      const n = rate(26);
+      for (let i = 0; i < n; i++) spawn("leaf", spawnX(), view.y0 - 8, 22, 34, 11, 4);
     } else if (kind === "calor" || s.heatwaveDays > 0) {
-      if (Math.random() < 0.65) spawn("heat", WORLD.desert.x + (Math.random() - 0.5) * WORLD.desert.rx * 1.6, WORLD.desert.y + (Math.random() - 0.5) * 60, 9, -42, 4.5, 6);
+      const n = rate(30);
+      for (let i = 0; i < n; i++) {
+        spawn("heat", WORLD.desert.x + (Math.random() - 0.5) * WORLD.desert.rx * 1.6, WORLD.desert.y + (Math.random() - 0.5) * 60, 9, -42, 4.5, 6);
+      }
     } else if (s.season === 0) {
-      if (Math.random() < 0.34) spawn("petal", spawnX(), view.y0 - 8, 17, 26, 12, 3.2);
+      const n = rate(16);
+      for (let i = 0; i < n; i++) spawn("petal", spawnX(), view.y0 - 8, 17, 26, 12, 3.2);
     }
     this.particles.update(dt, this.time, {
       x0: -WORLD_OX - 30, y0: -WORLD_OY - 40,
@@ -3489,6 +3617,7 @@ export class Renderer {
   }
 
   frame(s: GameState, dt: number, dayProgress: number, selected: string | null, realDt = dt) {
+    const workT0 = performance.now();
     dt = this.updateFrame(s, dt, dayProgress, realDt);
     const ctx = this.ctx;
     if (this.viewW <= 0 || this.viewH <= 0) return;
@@ -3547,19 +3676,9 @@ export class Renderer {
       section("daynight", () => this.drawDayNight(s));
       ctx.fillStyle = pal.overlay;
       ctx.fillRect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H);
-      const vignetteKey = `${Math.round(capX())},${Math.round(capY())}`;
-      if (this.vignette?.key !== vignetteKey) {
-        const grad = ctx.createRadialGradient(capX(), capY() + 20, 620, capX(), capY() + 20, 1650);
-        grad.addColorStop(0, "rgba(60,40,20,0)");
-        grad.addColorStop(1, "rgba(60,40,20,0.24)");
-        this.vignette = { key: vignetteKey, grad };
-      }
-      ctx.fillStyle = this.vignette.grad;
-      ctx.fillRect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H);
-      // moldura de pergaminho
-      ctx.strokeStyle = "rgba(90,64,38,0.65)";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3);
+      // sem vinheta/moldura de pergaminho: cor chapada até a
+      // borda (e um fill translúcido de mundo inteiro a menos
+      // por quadro)
       // Canvas: "sprites" = entidades+animais+partículas desenhados;
       // draw calls aproximados = isso + camadas fixas do quadro
       this.drawStats.spritesActive = this.drawStats.entitiesDrawn
@@ -3567,6 +3686,7 @@ export class Renderer {
       this.drawStats.drawCallsApprox = this.drawStats.spritesActive + 24;
     } finally {
       ctx.restore();
+      this.noteFrameWork(performance.now() - workT0);
     }
   }
 
@@ -3607,7 +3727,14 @@ export class Renderer {
   // LOD pelo tamanho na tela: longe, chunk menor e sem miudeza;
   // perto, detalhe cheio. Trocar de nível reconstrói aos poucos.
   private lodTier(): number {
-    return this.scale < 0.45 ? 0 : this.scale < 0.85 ? 1 : 2;
+    // histerese ±0,05: zoom parado na fronteira não reassava chunk
+    const prev = this.chunkLodPrev;
+    const lod = prev === 0 && this.scale < 0.5 ? 0
+      : prev === 2 && this.scale >= 0.8 ? 2
+      : prev === 1 && this.scale >= 0.4 && this.scale < 0.9 ? 1
+      : this.scale < 0.45 ? 0 : this.scale < 0.85 ? 1 : 2;
+    this.chunkLodPrev = lod;
+    return lod;
   }
   // PINTURA DO TERRENO/ÁGUA (redesenho): o chunk NÃO estica mais o
   // raster de 2px/célula do Worker (causa das listras verticais e
@@ -3631,7 +3758,6 @@ export class Renderer {
     img.width = pw; img.height = ph;
     const ictx = img.getContext("2d");
     if (!ictx) return;
-    // amostras de bioma/água a cada célula (10 un.) com margem
     const step = 10;
     const sx0 = Math.floor((bounds.x0 - step * 2) / step) * step + step / 2;
     const sy0 = Math.floor((bounds.y0 - step * 2) / step) * step + step / 2;
@@ -3688,48 +3814,37 @@ export class Renderer {
         const tx = smooth(Math.max(0, Math.min(1, fx - i0)));
         const o00 = j0 * cols + i0, o10 = o00 + 1;
         const o01 = o00 + cols, o11 = o01 + 1;
-        const bilin = (arr: Float32Array) =>
-          (arr[o00]! * (1 - tx) + arr[o10]! * tx) * (1 - ty)
-          + (arr[o01]! * (1 - tx) + arr[o11]! * tx) * ty;
-        let r = bilin(sr), g = bilin(sg), b = bilin(sb);
-        const mask = bilin(sw);
-        // variação larga de aquarela + grão fino determinístico
-        const wash = 0.94 + 0.1 * (0.5 + 0.5 * Math.sin(
-          wx * 0.021 + Math.sin(wy * 0.017) * 2.4)
-          * Math.sin(wy * 0.019 + Math.sin(wx * 0.013) * 2.1));
-        const grain = 0.96 + paperHash(
-          Math.floor(wx / 2.4), Math.floor(wy / 2.4), 97) * 0.08;
+        // bilin inline (mesma saída, sem closure por pixel)
+        const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty);
+        const w01 = (1 - tx) * ty, w11 = tx * ty;
+        let r = sr[o00]! * w00 + sr[o10]! * w10 + sr[o01]! * w01 + sr[o11]! * w11;
+        let g = sg[o00]! * w00 + sg[o10]! * w10 + sg[o01]! * w01 + sg[o11]! * w11;
+        let b = sb[o00]! * w00 + sb[o10]! * w10 + sb[o01]! * w01 + sb[o11]! * w11;
+        const mask = sw[o00]! * w00 + sw[o10]! * w10
+          + sw[o01]! * w01 + sw[o11]! * w11;
+        // VETORIAL: terra posterizada em faixas chapadas (a
+        // transição de bioma vira degrau definido, como no mockup)
+        // e água em 3 faixas planas + areia + espuma + fio de
+        // margem. Sem wash/grain/streak: saíram 4 senos e 1 hash
+        // POR PIXEL do bake de chunk — o bake ficou mais barato.
         if (mask > 0.3) {
-          // bandas da margem: areia -> areia molhada -> espuma -> água
-          const blend = (c: [number, number, number], k: number) => {
-            r += (c[0] - r) * k; g += (c[1] - g) * k; b += (c[2] - b) * k;
-          };
-          if (mask < 0.42) blend(sand, smooth((mask - 0.3) / 0.12) * 0.85);
-          else if (mask < 0.5) blend(wet, 0.55 + smooth((mask - 0.42) / 0.08) * 0.4);
-          else {
-            const depth = smooth(Math.min(1, (mask - 0.5) / 0.42));
-            const c: [number, number, number] = depth < 0.5
-              ? [shallow[0] + (mid[0] - shallow[0]) * depth * 2,
-                 shallow[1] + (mid[1] - shallow[1]) * depth * 2,
-                 shallow[2] + (mid[2] - shallow[2]) * depth * 2]
-              : [mid[0] + (deep[0] - mid[0]) * (depth - 0.5) * 2,
-                 mid[1] + (deep[1] - mid[1]) * (depth - 0.5) * 2,
-                 mid[2] + (deep[2] - mid[2]) * (depth - 0.5) * 2];
-            blend(c, 0.96);
-            // reflexo/correnteza desenhada: faixas curvas suaves
-            const streak = Math.sin(wx * 0.055 + Math.sin(wy * 0.045) * 3.2
-              + wy * 0.012);
-            if (streak > 0.86) blend([220, 250, 246], (streak - 0.86) * 1.6);
-            if (mask < 0.545) blend([242, 253, 246], (0.545 - mask) * 9);
-          }
-          // fio de tinta do cartógrafo no contorno da água
-          if (Math.abs(mask - 0.5) < 0.018) blend([24, 74, 84], 0.5);
+          const c = mask < 0.42 ? sand
+            : mask < 0.5 ? wet
+            : mask < 0.56 ? [255, 255, 255] as const // espuma da margem
+            : mask < 0.68 ? shallow
+            : mask < 0.86 ? mid : deep;
+          r = c[0]; g = c[1]; b = c[2];
+          if (Math.abs(mask - 0.5) < 0.014) { r = 10; g = 90; b = 110; }
+        } else {
+          const stepQ = 16;
+          r = Math.round(r / stepQ) * stepQ;
+          g = Math.round(g / stepQ) * stepQ;
+          b = Math.round(b / stepQ) * stepQ;
         }
-        const k = wash * grain;
         const o = (j * pw + i) * 4;
-        px[o] = Math.max(0, Math.min(255, r * k));
-        px[o + 1] = Math.max(0, Math.min(255, g * k));
-        px[o + 2] = Math.max(0, Math.min(255, b * k));
+        px[o] = Math.max(0, Math.min(255, r));
+        px[o + 1] = Math.max(0, Math.min(255, g));
+        px[o + 2] = Math.max(0, Math.min(255, b));
         px[o + 3] = 255;
       }
     }
@@ -3764,7 +3879,7 @@ export class Renderer {
       if (boundsHit(bounds, capX() - 190, capY() - 180, capX() + 190, capY() + 190)) {
         this.drawPlaza(s, pal);
       }
-      paperTexture(cctx, bounds.x0, bounds.y0, bounds.x1, bounds.y1, lod);
+      // sem textura de papel: terreno chapado (identidade vetorial)
     } finally {
       this.ctx = mainCtx;
     }
@@ -3777,8 +3892,8 @@ export class Renderer {
     if (typeof document === "undefined") return null;
     const key = `${WORLD.seedText}|${WORLD.sizeId}|${WORLD.start.x},${WORLD.start.y}|${s.season}`;
     if (!this.backdropCache || this.backdropCache.key !== key) {
-      // fundo pintado pela mesma aquarela dos chunks (sem o raster
-      // de colunas de 5-10 un. que listrava a água): ~760px de
+      // fundo pintado pelas mesmas faixas chapadas dos chunks
+      // (sem o raster de colunas que listrava a água): ~760px de
       // largura, nasce uma vez por seed/estação
       const c = document.createElement("canvas");
       const bw = 760, bh = Math.max(8, Math.round(bw * WORLD_H / WORLD_W));
@@ -3802,10 +3917,7 @@ export class Renderer {
     if (layer.backdrop) {
       this.ctx.imageSmoothingEnabled = true;
       this.ctx.drawImage(layer.backdrop, -WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H);
-      // véu de papel: o fundo ainda sem chunk já lê como pergaminho
-      this.ctx.fillStyle = "rgba(243,230,196,0.07)";
-      const vb = this.viewBounds(0);
-      this.ctx.fillRect(vb.x0, vb.y0, vb.x1 - vb.x0, vb.y1 - vb.y0);
+      // sem véu: o fundo chapado já é a cor final do terreno
     }
     for (const chunk of layer.chunks) {
       this.ctx.drawImage(chunk.canvas, chunk.x, chunk.y, chunk.w, chunk.h);
@@ -3872,7 +3984,17 @@ export class Renderer {
           () => this.buildStaticChunk(s, pal, cx, cy, lod, ssBucket));
       }
     }
-    if (missing > 0) this.staticChunks.pump(this.quality().chunkBudgetMs);
+    if (missing > 0) {
+      // refinamento (chunk velho servindo) espera folga: só o chunk
+      // sem NENHUMA versão assada fura a fila num aparelho engasgando
+      const anyBare = wanted.some((w) => !this.staticChunks.peek(w.id)
+        && !this.staticChunks.peek(`${w.cx},${w.cy}@${lod}.0`)
+        && !this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 0 ? 1 : lod - 1}.0`)
+        && !this.staticChunks.peek(`${w.cx},${w.cy}@${lod === 2 ? 0 : 2}.0`));
+      if (anyBare || this.adaptive.frameEmaMs < 20) {
+        this.staticChunks.pump(this.quality().chunkBudgetMs);
+      }
+    }
     const chunks: ChunkSprite[] = [];
     for (const w of wanted) {
       const b = chunkBounds(w.cx, w.cy);
@@ -3895,7 +4017,7 @@ export class Renderer {
     // o arrasto encontra o próximo pedaço já pronto, sem engasgar, e o
     // que ficou longe sai do cache LRU sozinho.
     const ringPad = this.quality().ringPad;
-    if (ringPad > 0 && this.governor.frameEma < 21 && this.idleHandle === null) {
+    if (ringPad > 0 && this.adaptive.frameEmaMs < 18 && this.idleHandle === null) {
       const ring = this.visibleChunkRange(ringPad);
       const centerCx = (ring.cx0 + ring.cx1) / 2;
       const centerCy = (ring.cy0 + ring.cy1) / 2;
@@ -3940,23 +4062,20 @@ export class Renderer {
       const dry = biomeInfoAt(pt.x, pt.y).terrain === "deserto"
         || biomeInfoAt(pt.x, pt.y).id === "savana";
       const washCol = dry
-        ? (pt.v > 0.5 ? "#d6b26e" : "#be965c")
-        : pt.v > 0.66 ? "#fff6c8" : pt.v > 0.33 ? "#6d9455" : "#8a6844";
-      // mancha de solo em aquarela: véus ovais desencontrados
+        ? (pt.v > 0.5 ? "#e8c84a" : "#d9a83e")
+        : pt.v > 0.66 ? "#7ed957" : pt.v > 0.33 ? "#35a02c" : "#a06a35";
+      // mancha de solo chapada: uma elipse plana (identidade
+      // vetorial; a grama da referência tem retalhos definidos)
       watercolorWash(ctx, pt.x, pt.y, pt.rx * 0.85, pt.ry * 0.8,
-        washCol, Math.floor(pt.x * 3 + pt.y), dry ? 0.42 : 0.36);
+        washCol, 0, dry ? 0.4 : 0.34);
     }
     // terra batida ao redor da Casa Central: lugar pisado, vivo
     if (boundsHit(bounds, capX() - 190, capY() - 180, capX() + 190, capY() + 190)) {
-      const worn = ctx.createRadialGradient(capX(), capY() + 18, 30, capX(), capY() + 18, 178);
-      worn.addColorStop(0, "rgba(196,164,110,0.5)");
-      worn.addColorStop(0.62, "rgba(196,164,110,0.26)");
-      worn.addColorStop(1, "rgba(196,164,110,0)");
-      ctx.fillStyle = worn;
+      ctx.fillStyle = "rgba(242,212,146,0.42)"; // terra batida chapada
       this.ell(capX(), capY() + 18, 182, 158);
       ctx.fill();
       const sr = mulberry(777);
-      for (let i = 0; i < 46; i++) {
+      for (let i = 0; i < 26; i++) {
         const ang = sr() * Math.PI * 2, rad = 62 + sr() * 104;
         const sx = capX() + Math.cos(ang) * rad, sy = capY() + 16 + Math.sin(ang) * rad * 0.86;
         if (isWaterAt(sx, sy)) continue;
@@ -4005,47 +4124,41 @@ export class Renderer {
         }
         // tufo: 4 lâminas verdes saturadas com luz
         const hh = 5 + v * 7;
-        ctx.strokeStyle = s.season === 3 ? "rgba(120,140,105,0.8)"
-          : v < 0.2 ? "rgba(56,102,46,0.9)" : "rgba(84,140,58,0.9)";
+        ctx.strokeStyle = s.season === 3 ? "rgba(120,160,130,0.85)"
+          : v < 0.2 ? "rgba(35,122,36,0.95)" : "rgba(63,174,46,0.95)";
         ctx.lineWidth = 1.7;
         ctx.beginPath();
         ctx.moveTo(x, y); ctx.quadraticCurveTo(x - 2, y - hh * 0.6, x - 3.6, y - hh);
         ctx.moveTo(x + 1.6, y); ctx.quadraticCurveTo(x + 1.8, y - hh * 0.7, x + 1.2, y - hh * 1.12);
         ctx.moveTo(x + 3.2, y); ctx.quadraticCurveTo(x + 4.6, y - hh * 0.6, x + 6, y - hh * 0.9);
         ctx.stroke();
-        if (s.season === 0 && v > 0.46) { // florzinha da primavera
-          ctx.fillStyle = ["#e88ab0", "#f6efdc", "#e8c85a", "#c9a8d8"][Math.floor(v * 23) % 4]!;
-          for (let i = 0; i < 4; i++) {
-            const a = (i / 4) * Math.PI * 2 + v * 5;
-            this.circ(x + 1.6 + Math.cos(a) * 2, y - hh - 1 + Math.sin(a) * 2, 1.7);
-            ctx.fill();
-          }
-          ctx.fillStyle = "#d9a441";
-          this.circ(x + 1.6, y - hh - 1, 1.2);
+        if (s.season === 0 && v > 0.46) { // florzinha chapada
+          ctx.fillStyle = ["#f27aa8", "#ffffff", "#f2b01e", "#b88ae8"][Math.floor(v * 23) % 4]!;
+          this.circ(x + 1.6, y - hh - 1, 2.6);
+          ctx.fill();
+          ctx.fillStyle = "#f2b01e";
+          this.circ(x + 1.6, y - hh - 1, 1.1);
           ctx.fill();
         } else if (v > 0.54) { // pedrinha no capim
-          ctx.fillStyle = "#a89a82";
+          ctx.fillStyle = "#9aa3a8";
           this.ell(x + 6, y + 1, 2.4, 1.6, v * 3);
           ctx.fill();
         }
       }
     }
-    // arbustos: copa redonda aquarelada com frutinhas de tinta
+    // arbustos: copa redonda chapada com frutinhas
     for (const b of bucket.bushes) {
       const col = b.v > 0.5 ? pal.tree2 : pal.tree;
       roundCanopy(ctx, b.x, b.y - b.r * 0.42, b.r * 0.92, col,
         mixColor(col, "#f2e8b8", 0.34), mixColor(col, "#2c4a2c", 0.34),
         Math.floor(b.x * 5 + b.y * 3));
       if (b.v > 0.45) {
-        ctx.fillStyle = s.season === 0 ? "#e88ab0" : "#c92f3d";
-        for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = s.season === 0 ? "#f27aa8" : "#e02e3d";
+        for (let i = 0; i < 5; i++) {
           const a = paperHash(b.x, i * 13.7, 43) * Math.PI * 2;
           this.circ(b.x + Math.cos(a) * b.r * 0.62,
-            b.y - b.r * 0.42 + Math.sin(a) * b.r * 0.45, 2.3);
+            b.y - b.r * 0.42 + Math.sin(a) * b.r * 0.45, 2.4);
           ctx.fill();
-          ctx.strokeStyle = "rgba(56,30,20,0.55)";
-          ctx.lineWidth = 0.9;
-          ctx.stroke();
         }
       }
     }
@@ -4062,7 +4175,7 @@ export class Renderer {
       ctx.stroke();
     }
     if (s.season === 0 && lod > 0) {
-      const cols = ["#e8a8bf", "#f6efdc", "#e8c85a", "#c9a8d8"];
+      const cols = ["#f27aa8", "#ffffff", "#f2b01e", "#b88ae8"];
       for (const f of bucket.flowers) {
         ctx.strokeStyle = "rgba(92,127,76,0.8)";
         ctx.lineWidth = 1.1;
@@ -4070,13 +4183,10 @@ export class Renderer {
         ctx.moveTo(f.x, f.y + 3.4);
         ctx.lineTo(f.x, f.y);
         ctx.stroke();
-        ctx.fillStyle = cols[Math.floor(f.v * 4)] ?? "#e8a8bf";
-        for (let i = 0; i < 4; i++) {
-          const a = (i / 4) * Math.PI * 2 + f.v * 3;
-          this.circ(f.x + Math.cos(a) * 1.9, f.y - 1 + Math.sin(a) * 1.9, 1.55);
-          ctx.fill();
-        }
-        ctx.fillStyle = "#d9a441";
+        ctx.fillStyle = cols[Math.floor(f.v * 4)] ?? "#f27aa8";
+        this.circ(f.x, f.y - 1, 2.7);
+        ctx.fill();
+        ctx.fillStyle = "#f2b01e";
         this.circ(f.x, f.y - 1, 1.15);
         ctx.fill();
       }
@@ -4113,16 +4223,16 @@ export class Renderer {
       ctx.lineTo(c.x + Math.cos(c.a + 0.8) * c.l * 0.55, c.y + Math.sin(c.a + 0.8) * c.l * 0.55);
       ctx.stroke();
     }
-    // pedras da encosta: rocha facetada, hachura e tinta
+    // pedras da encosta: rocha de duas faces chapadas
     for (const r of bucket.rocks) {
       inkRock(ctx, r.x, r.y + r.r * 0.55, r.r * 2, r.r * 1.35,
-        r.v > 0.5 ? "#a89a82" : "#978a74", Math.floor(r.x * 3 + r.y * 7));
+        r.v > 0.5 ? "#9aa3a8" : "#8a949c", Math.floor(r.x * 3 + r.y * 7));
     }
     // vitórias-régias do Lago Espelho
     for (const [lx, ly, lr] of [[-0.45, -0.28, 9], [0.28, 0.18, 11], [0.58, -0.36, 7.4], [-0.12, 0.42, 8], [-0.68, 0.24, 6.4]] as [number, number, number][]) {
       const px = LAKE.x + lx * LAKE.rx, py = LAKE.y + ly * LAKE.ry;
       if (!boundsHit(bounds, px - lr, py - lr, px + lr, py + lr) || !isWaterAt(px, py)) continue;
-      ctx.fillStyle = "#5c8f57";
+      ctx.fillStyle = "#2ea84e";
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.arc(px, py, lr, 0.5, Math.PI * 2 - 0.5);
@@ -4131,10 +4241,7 @@ export class Renderer {
       ctx.strokeStyle = "rgba(58,84,52,0.55)";
       ctx.lineWidth = 1.2;
       ctx.stroke();
-      ctx.fillStyle = "rgba(255,248,214,0.35)";
-      this.ell(px - lr * 0.3, py - lr * 0.34, lr * 0.42, lr * 0.24, -0.5);
-      ctx.fill();
-      ctx.fillStyle = "#e8a8bf";
+      ctx.fillStyle = "#f27aa8";
       this.circ(px + lr * 0.3, py - lr * 0.2, 2.2);
       ctx.fill();
     }
@@ -4148,8 +4255,8 @@ export class Renderer {
       ctx.moveTo(px, py);
       ctx.quadraticCurveTo(px + 5, py - ph * 0.6, px + 11, py - ph);
       ctx.stroke();
-      ctx.strokeStyle = "#5c8f57";
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#1fa84e";
+      ctx.lineWidth = 3.4;
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2 + 0.4;
         ctx.beginPath();
@@ -4168,17 +4275,14 @@ export class Renderer {
     const sunX = 1332, sunY = 54;
     if (boundsHit(bounds, sunX - 90, sunY - 90, sunX + 90, sunY + 90)) {
     const heat = 0.5 + s.crisis / 170;
-    const sg = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 86);
-    sg.addColorStop(0, `rgba(255,196,92,${heat.toFixed(3)})`);
-    sg.addColorStop(0.4, `rgba(242,138,56,${(heat * 0.5).toFixed(3)})`);
-    sg.addColorStop(1, "rgba(242,138,56,0)");
-    ctx.fillStyle = sg;
-    this.circ(sunX, sunY, 86);
+    // sol chapado: disco + anel, sem gradiente radial
+    ctx.fillStyle = `rgba(255,190,60,${(heat * 0.35).toFixed(3)})`;
+    this.circ(sunX, sunY, 44);
     ctx.fill();
-    ctx.fillStyle = "#eda83e";
+    ctx.fillStyle = "#ffb01e";
     this.circ(sunX, sunY, 22);
     ctx.fill();
-    ctx.strokeStyle = "rgba(170,96,36,0.55)";
+    ctx.strokeStyle = VECTOR.outline;
     ctx.lineWidth = 2;
     this.circ(sunX, sunY, 22);
     ctx.stroke();
@@ -4195,15 +4299,12 @@ export class Renderer {
       if (!src) continue;
       const [wx, wy] = src;
       if (!boundsHit(bounds, wx - 30, wy - 24, wx + 30, wy + 30)) continue;
-      inkRock(ctx, wx - 13, wy + 8, 26, 15, "#a89a82", Math.floor(wx));
-      inkRock(ctx, wx + 13, wy + 8, 24, 14, "#978a74", Math.floor(wy));
-      const fall = ctx.createLinearGradient(0, wy - 12, 0, wy + 16);
-      fall.addColorStop(0, "rgba(232,248,246,0.95)");
-      fall.addColorStop(1, "rgba(99,179,184,0.6)");
-      ctx.fillStyle = fall;
+      inkRock(ctx, wx - 13, wy + 8, 26, 15, "#9aa3a8", Math.floor(wx));
+      inkRock(ctx, wx + 13, wy + 8, 24, 14, "#8a949c", Math.floor(wy));
+      ctx.fillStyle = "#5fe3e0"; // queda turquesa chapada
       this.rr(wx - 6, wy - 12, 12, 27, 5);
       ctx.fill();
-      ctx.strokeStyle = "rgba(244,251,246,0.9)";
+      ctx.strokeStyle = "rgba(255,255,255,0.95)";
       ctx.lineWidth = 1.7;
       ctx.lineCap = "round";
       for (let i = 0; i < 5; i++) {
@@ -4231,7 +4332,7 @@ export class Renderer {
       if (!river.some(([x, y]) => inView(x, y))) continue;
       if (rv.flood > 0.04 && !rv.frozen) {
         this.taperedStroke(river, (36 + rv.flood * 20),
-          `rgba(99,179,184,${(0.14 + rv.flood * 0.18).toFixed(3)})`,
+          `rgba(63,216,221,${(0.16 + rv.flood * 0.18).toFixed(3)})`,
           0, this.viewBounds(90), "margem", false);
       }
       if (rv.frozen) {
@@ -4277,21 +4378,15 @@ export class Renderer {
             const x = a.x + (b.x - a.x) * f + a.nx * lane;
             const y = a.y + (b.y - a.y) * f + a.ny * lane;
             if (!inView(x, y)) continue;
-            const alpha = mark.alpha * (rv.frozen ? 0.3 : 0.5 + rv.foam * 0.4);
+            const alpha = mark.alpha * (rv.frozen ? 0.35 : 0.75 + rv.foam * 0.25);
             if (alpha < 0.02) continue;
             const tx = a.ny, ty = -a.nx; // tangente rio abaixo
             const len = (laneIdx === 1 || lanes.length === 1 ? 8.6 : 6.8)
               * (0.85 + rv.foam * 0.4);
-            // argola de tinta + fio de espuma deslocado
-            ctx.strokeStyle = `rgba(38,94,102,${(alpha * 0.75).toFixed(3)})`;
-            ctx.lineWidth = 1.9;
-            ctx.beginPath();
-            ctx.moveTo(x - tx * len, y - ty * len);
-            ctx.quadraticCurveTo(x + a.nx * 2.6, y + a.ny * 2.6,
-              x + tx * len, y + ty * len);
-            ctx.stroke();
-            ctx.strokeStyle = `rgba(244,251,246,${alpha.toFixed(3)})`;
-            ctx.lineWidth = 1.5;
+            // correnteza simples da referência: UM traço branco
+            // curvo por marca (antes: argola de tinta + espuma)
+            ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+            ctx.lineWidth = 2.1;
             ctx.beginPath();
             ctx.moveTo(x - tx * len * 0.7 - a.nx * 1.6, y - ty * len * 0.7 - a.ny * 1.6);
             ctx.quadraticCurveTo(x - a.nx * 0.4, y - a.ny * 0.4,
@@ -4438,24 +4533,13 @@ export class Renderer {
       if (!boundsHit(view, f.x, f.y, f.x + f.w, f.y + f.h)) continue;
       const crop = cropById(f.cropId);
       const active = f.stage !== "vazio" && f.stage !== "pousio";
-      // sombra e solo — com halo de terra mexida desvanecendo na grama,
-      // para o campo nascer do terreno em vez de colar por cima dele
+      // solo chapado com contorno definido (sem halo em gradiente)
       this.shadow(f.x + f.w / 2, f.y + f.h + 3, f.w / 2, 7, 0.16);
-      const halo = ctx.createRadialGradient(
-        f.x + f.w / 2, f.y + f.h / 2, Math.min(f.w, f.h) * 0.32,
-        f.x + f.w / 2, f.y + f.h / 2, Math.max(f.w, f.h) * 0.72,
-      );
-      halo.addColorStop(0, "rgba(150,116,72,0.34)");
-      halo.addColorStop(0.78, "rgba(150,116,72,0.16)");
-      halo.addColorStop(1, "rgba(150,116,72,0)");
-      ctx.fillStyle = halo;
-      this.ell(f.x + f.w / 2, f.y + f.h / 2, f.w * 0.72, f.h * 0.78);
-      ctx.fill();
       const soil = f.stage === "vazio"
-        ? mixColor("#c9ab76", pal.meadow2, 0.24)
+        ? mixColor("#e8cf96", pal.meadow2, 0.2)
         : f.stage === "pousio"
-          ? mixColor("#c4b183", pal.meadow, 0.5)
-          : mixColor("#7d5a36", pal.soil, 0.35 + f.soil * 0.45);
+          ? mixColor("#d9c48a", pal.meadow, 0.45)
+          : mixColor("#96683a", pal.soil, 0.3 + f.soil * 0.4);
       ctx.fillStyle = soil;
       this.rr(f.x, f.y, f.w, f.h, 9);
       ctx.fill();
@@ -4467,17 +4551,11 @@ export class Renderer {
         const rows = Math.max(3, Math.round(f.h / 17));
         for (let i = 0; i < rows; i++) {
           const y = f.y + 11 + i * ((f.h - 22) / Math.max(1, rows - 1));
-          ctx.strokeStyle = "rgba(74,52,33,0.36)";
-          ctx.lineWidth = 5;
+          ctx.strokeStyle = "rgba(74,44,20,0.5)";
+          ctx.lineWidth = 4.6;
           ctx.beginPath();
-          ctx.moveTo(f.x + 4, y + 3);
-          ctx.quadraticCurveTo(f.x + f.w / 2, y + 6, f.x + f.w - 4, y + 3);
-          ctx.stroke();
-          ctx.strokeStyle = "rgba(255,240,205,0.16)";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(f.x + 4, y - 2);
-          ctx.quadraticCurveTo(f.x + f.w / 2, y + 1, f.x + f.w - 4, y - 2);
+          ctx.moveTo(f.x + 4, y + 2);
+          ctx.lineTo(f.x + f.w - 4, y + 2);
           ctx.stroke();
         }
       }
@@ -4488,7 +4566,7 @@ export class Renderer {
       if (crop && active) this.drawCrop(f, crop.id, crop.colorYoung, crop.colorRipe);
       if (f.stage === "pousio" || f.stage === "vazio") {
         const seedR = mulberry(f.x * 7 + f.y * 13);
-        const tuftCount = Math.min(140, Math.round((f.w * f.h) / 480));
+        const tuftCount = Math.min(80, Math.round((f.w * f.h) / 700));
         for (let i = 0; i < tuftCount; i++) {
           const x = f.x + 8 + seedR() * (f.w - 16), y = f.y + 8 + seedR() * (f.h - 16);
           ctx.strokeStyle = f.stage === "pousio" ? "rgba(96,140,66,0.75)" : "rgba(120,150,80,0.55)";
@@ -4597,7 +4675,7 @@ export class Renderer {
         ctx.strokeStyle = "rgba(96,140,66,0.75)";
         ctx.lineWidth = 1.9;
         ctx.lineCap = "round";
-        const fringe = Math.min(90, Math.round((f.w + f.h) / 9));
+        const fringe = Math.min(48, Math.round((f.w + f.h) / 14));
         for (let i = 0; i < fringe; i++) {
           const side = Math.floor(seedF() * 4);
           const u = seedF();
@@ -4636,7 +4714,7 @@ export class Renderer {
         ctx.fillStyle = "rgba(46,34,22,0.72)";
         this.rr(f.x + 10, f.y + 6, f.w - 20, 7, 3.5);
         ctx.fill();
-        ctx.fillStyle = f.stage === "colhendo" ? "#d9a441" : f.stage === "plantando" ? "#c9a86a" : "#7fa35c";
+        ctx.fillStyle = f.stage === "colhendo" ? "#d9a441" : f.stage === "plantando" ? "#c9a86a" : "#57c93a";
         if (p > 0.02) {
           this.rr(f.x + 10, f.y + 6, (f.w - 20) * p, 7, 3.5);
           ctx.fill();
@@ -4688,8 +4766,12 @@ export class Renderer {
   }
 
   private drawCrop(
-    f: GameState["fields"][number], cropId: string, young: string, ripe: string,
+    f: GameState["fields"][number], cropId: string,
+    youngRaw: string, ripeRaw: string,
   ) {
+    // cultura chapada saturada (trigo dourado, verde vivo da
+    // referência) sem mudar as cores de data.ts
+    const young = flatColor(youngRaw), ripe = flatColor(ripeRaw);
     const ctx = this.ctx;
     // densidade fixa por área: plantar maior mostra mais plantas, do mesmo tamanho
     const cols = clamp(Math.round(f.w / 17), 5, 26);
@@ -4742,7 +4824,7 @@ export class Renderer {
           const y = f.y + 18 + r * ((f.h - 34) / (rows - 1));
           if (f.stage === "colhendo" && frac < f.progress) continue;
           if (shape === "arvore") {
-            // pomar pintado: tronco fino e copa redonda aquarelada
+            // pomar: tronco fino e copa redonda chapada
             const trunkH = 5 + g * 9;
             ctx.strokeStyle = PARCHMENT.timber;
             ctx.lineWidth = 3;
@@ -5499,7 +5581,7 @@ export class Renderer {
       ellF(-bw * 0.08, cyB - bh * 0.62, bw * 0.78, bh * 0.4,
         mixColor(pal.body, "#ffffff", 0.24));
       ctx.globalAlpha = 1;
-      // manchas de aquarela desencontradas (variante manda, seed não
+      // manchas chapadas da pelagem (variante manda, seed não
       // entra: a mesma textura serve para todo indivíduo igual)
       for (let i = 0; i < 4; i++) {
         const wx = -bw * 0.72 + paperHash(variant, i * 3.1, 61) * bw * 1.44;
@@ -6156,7 +6238,7 @@ export class Renderer {
     ctx.fillStyle = pal.plaza;
     this.ell(capX(), capY() + 8, r, r * 0.9);
     ctx.fill();
-    // calçamento riscado em tinta: anéis concêntricos de mapa antigo
+    // calçamento chapado: anéis concêntricos definidos
     for (const k of [0.82, 0.58, 0.34]) {
       ctx.strokeStyle = "rgba(122,92,56,0.32)";
       ctx.lineWidth = 1.4;
@@ -6222,7 +6304,7 @@ export class Renderer {
         ctx.moveTo(gx - ux * half, gy - uy * half - 24);
         ctx.quadraticCurveTo(gx, gy - 32, gx + ux * half, gy + uy * half - 24);
         ctx.stroke();
-        ctx.fillStyle = "#38662e";
+        ctx.fillStyle = "#237a24";
         this.poly([[gx - 6, gy - 31], [gx + 6, gy - 31],
           [gx + 6, gy - 17], [gx, gy - 21], [gx - 6, gy - 17]]);
         ctx.fill();
@@ -6307,7 +6389,7 @@ export class Renderer {
         ctx.strokeStyle = "#54391f";
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(x, y - 50); ctx.lineTo(x, y - 62); ctx.stroke();
-        ctx.fillStyle = "#38662e";
+        ctx.fillStyle = "#237a24";
         this.poly([[x, y - 62], [x + 15, y - 58.6 + wave], [x, y - 54.4]]);
         ctx.fill();
       }
@@ -6426,8 +6508,10 @@ export class Renderer {
     const inRect = (x: number, y: number, r: { x: number; y: number; w: number; h: number }, pad: number) =>
       x > r.x - pad && x < r.x + r.w + pad && y > r.y - pad && y < r.y + r.h + pad;
     const view = this.viewportWorld();
-    const vx0 = view.x - WORLD_OX - 110, vx1 = view.x - WORLD_OX + view.w + 110;
-    const vy0 = view.y - WORLD_OY - 130, vy1 = view.y - WORLD_OY + view.h + 90;
+    // culling justo: margem só para o sprite mais alto (pico/obra
+    // ~110 acima do pé); o anel antigo inflava a área coletada ~58%
+    const vx0 = view.x - WORLD_OX - 70, vx1 = view.x - WORLD_OX + view.w + 70;
+    const vy0 = view.y - WORLD_OY - 112, vy1 = view.y - WORLD_OY + view.h + 56;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
     const treeEnt = (t: Tree, kind: string): EntSprite => ({
       kind, x: t.x, y: t.y, sortY: t.y + t.r * 0.7,
@@ -6872,9 +6956,9 @@ export class Renderer {
   }
 
   private drawPeak(s: GameState, x: number, y: number, r: number) {
-    // Montanha de mapa antigo: triângulo com face clara à esquerda,
-    // face de sombra hachurada à direita, contorno de tinta, neve
-    // no cume e colinas de sopé — nada de pirâmide de blocos.
+    // Montanha vetorial da referência: triângulo azul-cinza com
+    // face clara à esquerda, UMA face de sombra à direita, neve
+    // branca no cume e contorno marrom uniforme — sem hachura.
     const ctx = this.ctx;
     this.shadow(x, y + r * 0.52, r * 0.95, r * 0.2, 0.2);
     const v = paperHash(x, y, 47);
@@ -6882,75 +6966,42 @@ export class Renderer {
     const apexY = y - r * 0.98;
     const baseY = y + r * 0.55;
     const leftX = x - r * 1.02, rightX = x + r * 1.02;
-    // colinas do sopé
-    ctx.fillStyle = "rgba(147,176,106,0.5)";
-    this.ell(x - r * 0.62, baseY - r * 0.04, r * 0.55, r * 0.2);
-    ctx.fill();
-    this.ell(x + r * 0.6, baseY - r * 0.02, r * 0.5, r * 0.18);
-    ctx.fill();
-    // face clara (esquerda) e face de sombra (direita)
-    ctx.fillStyle = s.season === 3 ? "#d8cbb2" : "#cbb489";
+    // face clara (esquerda) e sombra única (direita)
+    ctx.fillStyle = s.season === 3 ? "#b8c8d4" : VECTOR.mountain;
     this.poly([[leftX, baseY], [apexX, apexY], [x + r * 0.08, baseY]]);
     ctx.fill();
-    ctx.fillStyle = s.season === 3 ? "#8a7c66" : "#7d6c52";
+    ctx.fillStyle = s.season === 3 ? "#8aa2b2" : VECTOR.mountainShade;
     this.poly([[apexX, apexY], [rightX, baseY], [x + r * 0.08, baseY]]);
     ctx.fill();
-    // hachura de tinta na sombra + cristas secundárias
-    ctx.save();
-    this.poly([[apexX, apexY], [rightX, baseY], [x + r * 0.08, baseY]]);
-    ctx.clip();
-    inkHatch(ctx, x, apexY, r * 1.05, baseY - apexY, 1.05,
-      Math.max(3.6, r * 0.13), "rgba(56,42,26,0.52)", 1.2);
-    inkHatch(ctx, x - r * 0.55, apexY + r * 0.3, r * 0.6, baseY - apexY - r * 0.3,
-      0.7, Math.max(5, r * 0.2), "rgba(96,78,52,0.34)", 1);
-    ctx.restore();
-    ctx.strokeStyle = "rgba(74,60,44,0.45)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(apexX, apexY + r * 0.3);
-    ctx.lineTo(x - r * 0.42, baseY - r * 0.28);
-    ctx.moveTo(apexX + r * 0.06, apexY + r * 0.42);
-    ctx.lineTo(x + r * 0.5, baseY - r * 0.2);
-    ctx.stroke();
-    // neve no cume (mais funda no inverno), borda recortada
-    const snowK = s.season === 3 ? 0.42 : 0.26;
+    // neve branca no cume (mais funda no inverno), borda em zigue
+    const snowK = s.season === 3 ? 0.42 : 0.27;
     const snowY = apexY + (baseY - apexY) * snowK;
     const snowL = apexX + (leftX - apexX) * snowK;
     const snowR = apexX + (rightX - apexX) * snowK;
-    ctx.fillStyle = "#faf6ea";
+    ctx.fillStyle = VECTOR.snow;
     this.poly([
       [apexX, apexY], [snowR, snowY],
-      [apexX + r * 0.18, snowY - r * 0.07], [apexX + r * 0.02, snowY + r * 0.03],
-      [apexX - r * 0.16, snowY - r * 0.06], [snowL, snowY],
+      [apexX + r * 0.16, snowY - r * 0.08], [apexX + r * 0.02, snowY + r * 0.02],
+      [apexX - r * 0.15, snowY - r * 0.07], [snowL, snowY],
     ]);
     ctx.fill();
-    ctx.strokeStyle = "rgba(101,116,128,0.5)";
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
-    // contorno de tinta do triângulo inteiro
-    ctx.strokeStyle = PARCHMENT.inkLine;
-    ctx.lineWidth = 2.4;
+    // contorno uniforme do triângulo inteiro
+    ctx.strokeStyle = VECTOR.outline;
+    ctx.lineWidth = VECTOR.outlineWidth;
     ctx.lineJoin = "round";
     this.poly([[leftX, baseY], [apexX, apexY], [rightX, baseY]]);
     ctx.stroke();
-    // pinheirinhos do sopé (atlas: montanha com mata na base)
-    for (let i = 0; i < 4; i++) {
+    // pinheirinhos chapados do sopé
+    for (let i = 0; i < 3; i++) {
       const px2 = x + (paperHash(x, i * 19, 109) - 0.5) * r * 1.7;
-      const ph2 = r * (0.2 + paperHash(i, y, 113) * 0.14);
-      ctx.fillStyle = "#2f5c44";
+      const ph2 = r * (0.22 + paperHash(i, y, 113) * 0.14);
+      ctx.fillStyle = VECTOR.pine;
       this.poly([[px2 - ph2 * 0.42, baseY + 2], [px2, baseY + 2 - ph2],
         [px2 + ph2 * 0.42, baseY + 2]]);
       ctx.fill();
-      ctx.strokeStyle = "rgba(24,44,30,0.7)";
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = VECTOR.outline;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
-    }
-    // cascalho no sopé
-    ctx.fillStyle = "rgba(122,108,88,0.7)";
-    for (let i = 0; i < 4; i++) {
-      const gx = x + (paperHash(x + i * 7, y, 53) - 0.5) * r * 1.7;
-      this.ell(gx, baseY + 2 + paperHash(i, x, 59) * 4, 3.2, 1.9);
-      ctx.fill();
     }
   }
 
@@ -6967,20 +7018,18 @@ export class Renderer {
     this.ell(x, y - 3.4, 5.6, 2.6);
     ctx.fill();
     ctx.strokeStyle = "rgba(122,92,56,0.75)";
-    ctx.lineWidth = 1;
-    this.ell(x, y - 3.4, 3.4, 1.5);
-    ctx.stroke();
-    this.ell(x, y - 3.4, 1.5, 0.7);
+    ctx.lineWidth = 1.2;
+    this.ell(x, y - 3.4, 3.2, 1.4);
     ctx.stroke();
     // brotinho teimoso no toco velho
-    ctx.strokeStyle = "#5c8f57";
+    ctx.strokeStyle = "#2ea84e";
     ctx.lineWidth = 1.6;
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(x + 4, y - 4);
     ctx.quadraticCurveTo(x + 6, y - 8, x + 8.4, y - 8.6);
     ctx.stroke();
-    ctx.fillStyle = "#7fa35c";
+    ctx.fillStyle = "#57c93a";
     this.ell(x + 8.8, y - 8.8, 2.8, 1.7, -0.5);
     ctx.fill();
   }
@@ -7039,9 +7088,9 @@ export class Renderer {
   }
 
   private drawTree(s: GameState, pal: Palette, t: Tree) {
-    // Árvore de mapa antigo: tronco afunilado com raízes e galhos,
-    // copa redonda aquarelada por estação (pinheiro em camadas
-    // triangulares), balançando de leve com o vento.
+    // Árvore vetorial: tronco marrom simples, copa redonda
+    // chapada por estação (pinheiro em 3 tiers triangulares
+    // chapados), balançando de leve com o vento.
     const ctx = this.ctx;
     const beingChopped = this.agents.some((a) => a.mode === "work" && a.treeJob
       && Math.round(a.treeJob.x) === Math.round(t.x) && Math.round(a.treeJob.y) === Math.round(t.y));
@@ -7060,60 +7109,36 @@ export class Renderer {
     ctx.strokeStyle = "rgba(48,30,12,0.85)";
     ctx.lineWidth = 1.7;
     ctx.stroke();
-    // raízes expostas + galhos entrando na copa (folha de natureza)
+    // dois galhos entrando na copa (forma definida, sem veio)
     ctx.strokeStyle = "#54391f";
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.6;
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(t.x - t.r * 0.16, t.y + t.r * 0.74);
-    ctx.quadraticCurveTo(t.x - t.r * 0.44, t.y + t.r * 0.8, t.x - t.r * 0.58, t.y + t.r * 0.9);
-    ctx.moveTo(t.x + t.r * 0.16, t.y + t.r * 0.74);
-    ctx.quadraticCurveTo(t.x + t.r * 0.44, t.y + t.r * 0.8, t.x + t.r * 0.58, t.y + t.r * 0.9);
     ctx.moveTo(t.x, t.y - t.r * 0.1);
-    ctx.quadraticCurveTo(t.x - t.r * 0.4 + sway * 0.5, t.y - t.r * 0.44, t.x - t.r * 0.62 + sway, t.y - t.r * 0.72);
+    ctx.lineTo(t.x - t.r * 0.55 + sway, t.y - t.r * 0.66);
     ctx.moveTo(t.x, t.y - t.r * 0.12);
-    ctx.quadraticCurveTo(t.x + t.r * 0.42 + sway * 0.5, t.y - t.r * 0.46, t.x + t.r * 0.64 + sway, t.y - t.r * 0.7);
-    ctx.stroke();
-    ctx.strokeStyle = "rgba(48,30,12,0.65)";
-    ctx.lineWidth = 1.4;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(t.x - 1, t.y + t.r * 0.6);
-    ctx.quadraticCurveTo(t.x + sway * 0.2, t.y + t.r * 0.1, t.x + sway * 0.3, t.y - t.r * 0.3);
+    ctx.lineTo(t.x + t.r * 0.58 + sway, t.y - t.r * 0.64);
     ctx.stroke();
     if (t.pine) {
       const col = pal.pine;
-      for (let i = 0; i < 5; i++) {
-        const w = t.r * (2.2 - i * 0.4);
-        const yy = t.y + t.r * 0.46 - i * t.r * 0.42;
-        const cxp = t.x + sway * i * 0.4;
-        ctx.fillStyle = mixColor(col, i === 3 ? "#f2e8b8" : "#16301f", i === 3 ? 0.16 : i * 0.09);
-        // camada triangular com borda recortada (agulhas)
-        ctx.beginPath();
-        ctx.moveTo(cxp - w / 2, yy);
-        for (let k = 1; k <= 4; k++) {
-          ctx.lineTo(cxp - w / 2 + (w / 4) * k - w * 0.06, yy - t.r * 0.13);
-          ctx.lineTo(cxp - w / 2 + (w / 4) * k, yy - t.r * 0.02);
-        }
-        ctx.lineTo(cxp, yy - t.r * 0.78);
-        ctx.closePath();
+      // pinheiro da folha: 3 tiers triangulares chapados com
+      // contorno uniforme (antes: 5 camadas recortadas + fios de
+      // agulha por camada)
+      for (let i = 0; i < 3; i++) {
+        const w = t.r * (2.15 - i * 0.58);
+        const yy = t.y + t.r * 0.5 - i * t.r * 0.62;
+        const cxp = t.x + sway * i * 0.45;
+        ctx.fillStyle = i === 2 ? flatTint(col, 0.18) : flatShade(col, i * 0.1);
+        this.poly([[cxp - w / 2, yy], [cxp, yy - t.r * 0.95],
+          [cxp + w / 2, yy]]);
         ctx.fill();
-        ctx.strokeStyle = "rgba(24,44,30,0.8)";
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-        // agulhas: fios curtos descendo da camada
-        ctx.strokeStyle = "rgba(20,48,34,0.55)";
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        for (let k2 = 0; k2 < 6; k2++) {
-          const nx = cxp - w / 2 + (w / 6) * (k2 + 0.5);
-          ctx.moveTo(nx, yy - t.r * 0.06);
-          ctx.lineTo(nx - 1.6, yy + t.r * 0.1);
-        }
+        ctx.strokeStyle = VECTOR.outline;
+        ctx.lineWidth = 1.5;
+        ctx.lineJoin = "round";
         ctx.stroke();
       }
       if (s.season === 3) {
-        ctx.fillStyle = "rgba(250,246,234,0.8)";
+        ctx.fillStyle = "rgba(255,255,255,0.9)";
         this.ell(t.x + sway * 1.2, t.y - t.r * 1.78, t.r * 0.34, t.r * 0.14);
         ctx.fill();
         this.ell(t.x - t.r * 0.4, t.y - t.r * 0.5, t.r * 0.4, t.r * 0.12, 0.3);
@@ -7150,38 +7175,29 @@ export class Renderer {
     roundCanopy(ctx, cx, t.y - t.r * 0.92, t.r * 1.06, base,
       mixColor(base, "#f2e8b8", 0.3), mixColor(base, "#2c4a2c", 0.36),
       Math.floor(t.x * 13 + t.y * 7));
-    const fruit = s.season === 0 && t.v > 0.7 ? "#e8a8bf"
-      : s.season === 1 && t.v > 0.62 ? "#c94f3d"
-      : s.season === 2 && t.v > 0.55 ? "#d97a36" : null;
+    const fruit = s.season === 0 && t.v > 0.7 ? "#f27aa8"
+      : s.season === 1 && t.v > 0.62 ? "#e02e3d"
+      : s.season === 2 && t.v > 0.55 ? "#f07f26" : null;
     if (fruit) {
       ctx.fillStyle = fruit;
-      for (let i = 0; i < 11; i++) {
-        const ang = i * 0.72 + t.v * 7;
-        const fr = s.season === 0 ? 2.5 : 3;
-        this.circ(cx + Math.cos(ang) * t.r * 0.82,
-          t.y - t.r * 0.92 + Math.sin(ang) * t.r * 0.68, fr);
+      for (let i = 0; i < 7; i++) {
+        const ang = i * 0.9 + t.v * 7;
+        this.circ(cx + Math.cos(ang) * t.r * 0.8,
+          t.y - t.r * 0.92 + Math.sin(ang) * t.r * 0.66, 3);
         ctx.fill();
-        ctx.strokeStyle = "rgba(70,34,20,0.6)";
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = "rgba(255,250,230,0.75)";
-        this.circ(cx + Math.cos(ang) * t.r * 0.82 - 0.9,
-          t.y - t.r * 0.92 + Math.sin(ang) * t.r * 0.68 - 0.9, 0.9);
-        ctx.fill();
-        ctx.fillStyle = fruit;
       }
     }
     if (s.season === 3) {
-      ctx.fillStyle = "rgba(250,246,234,0.65)";
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
       this.ell(cx - t.r * 0.2, t.y - t.r * 1.86, t.r * 0.62, t.r * 0.17, -0.12);
       ctx.fill();
     }
   }
 
   private drawHouse(h: House) {
-    // Casinha de mapa antigo: parede creme com enxaimel, telhado
-    // trapezoidal de telha terracota (ou palha no oásis), porta em
-    // arco, janela de tinta acesa à noite e fumaça em espiral.
+    // Casinha vetorial da folha: parede creme chapada, telhado
+    // terracota (ou palha no oásis), porta em arco, janela acesa
+    // à noite e fumaça branca.
     const ctx = this.ctx;
     const w = h.w, d = w * 0.78;
     this.shadow(h.x + 3, h.y + d * 0.52, w * 0.56, 6.5, 0.28);
@@ -7227,11 +7243,11 @@ export class Renderer {
     ctx.lineTo(h.x + w * 0.22 + 8.6, wallY + wallH * 0.3 + 4.7);
     ctx.stroke();
     // quintal: canteiro florido + pedras do caminho + lenha
-    ctx.fillStyle = "#47703a";
+    ctx.fillStyle = "#2e8a34";
     this.ell(h.x - w * 0.34, wallY + wallH + 2.6, 10, 4.2);
     ctx.fill();
     for (let i = 0; i < 6; i++) {
-      ctx.fillStyle = ["#e88ab0", "#e8c85a", "#f6efdc"][i % 3]!;
+      ctx.fillStyle = ["#f27aa8", "#f2b01e", "#ffffff"][i % 3]!;
       this.circ(h.x - w * 0.34 - 7 + i * 2.9, wallY + wallH - 0.6 - (i % 2) * 2, 2);
       ctx.fill();
     }
@@ -7312,12 +7328,8 @@ export class Renderer {
       const p = clamp(b.built, 0, 1);
       const baseY = b.y + h / 2;
       const wallTop = b.y - h / 2 + 12;
-      // terra mexida ao redor do canteiro, com borda suave (sem emenda dura)
-      const dirt = ctx.createRadialGradient(b.x, b.y + 6, 8, b.x, b.y + 6, w * 0.95);
-      dirt.addColorStop(0, "rgba(166,128,82,0.55)");
-      dirt.addColorStop(0.72, "rgba(166,128,82,0.28)");
-      dirt.addColorStop(1, "rgba(166,128,82,0)");
-      ctx.fillStyle = dirt;
+      // terra mexida chapada ao redor do canteiro
+      ctx.fillStyle = "rgba(196,154,92,0.4)";
       this.ell(b.x, b.y + 8, w * 0.95, h * 0.78);
       ctx.fill();
       // fundação de pedra
@@ -7562,29 +7574,17 @@ export class Renderer {
       // obras miúdas do vale têm corpo próprio, sem cara de casinha
       this.drawBuildingDetail(s, b, w, h);
     } else {
-      // Casco de mapa antigo (vale para todo o catálogo; o detalhe
-      // de cada tipo desenha por cima): parede creme com enxaimel,
-      // fundação de pedra, telhado trapezoidal riscado pelo estilo
-      // do tipo (terracota/palha/ardósia/pedra/cobre), porta em
-      // arco e janelas de tinta acesas à noite.
+      // Casco vetorial (vale para todo o catálogo; o detalhe de
+      // cada tipo desenha por cima): parede creme chapada,
+      // fundação de pedra, telhado pelo estilo do tipo
+      // (terracota/palha/ardósia azul/pedra/cobre), porta em arco
+      // e janelas acesas à noite.
       const wallY = b.y - h / 2 + 12, wallH = h - 12;
       const stoneWall = b.type === "torre" || b.type === "muralha"
         || b.type === "quartel" || b.type === "templo"
         || b.type === "biblioteca" || b.type === "hospital";
       creamWall(ctx, b.x - w / 2, wallY, w, wallH,
-        stoneWall ? "#e6dcc4" : PARCHMENT.wallCream, !stoneWall);
-      if (stoneWall) {
-        // fiadas de pedra riscadas em tinta
-        ctx.strokeStyle = "rgba(122,108,88,0.5)";
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        for (let i = 1; i < 4; i++) {
-          const yy = wallY + (wallH / 4) * i;
-          ctx.moveTo(b.x - w / 2 + 2, yy);
-          ctx.lineTo(b.x + w / 2 - 2, yy);
-        }
-        ctx.stroke();
-      }
+        stoneWall ? "#f0e2c2" : PARCHMENT.wallCream, !stoneWall);
       ctx.fillStyle = PARCHMENT.stone;
       this.rr(b.x - w / 2 - 1.5, b.y + h / 2 - 7, w + 3, 7.5, 2.4);
       ctx.fill();
@@ -7627,7 +7627,7 @@ export class Renderer {
       // igual no Canvas e no bake, sem textura nova por indivíduo
       {
         const v = paperHash(Math.round(b.x), Math.round(b.y), 127);
-        ctx.fillStyle = "#c9b48c";
+        ctx.fillStyle = "#e3c184";
         for (let i = 0; i < 3; i++) {
           this.ell(b.x + (v - 0.5) * 6, b.y + h / 2 + 4 + i * 5.4,
             6.4 - i * 0.8, 2.7, (v - 0.5) * 0.5);
@@ -7638,10 +7638,10 @@ export class Renderer {
         }
         for (const side of [-1, 1]) {
           const fx = b.x + side * (w / 2 - 7);
-          ctx.fillStyle = "#47703a";
+          ctx.fillStyle = "#2e8a34";
           this.ell(fx, b.y + h / 2 - 1, 9, 4.6);
           ctx.fill();
-          const cols = ["#e88ab0", "#e8c85a", "#f6efdc", "#c94f5a"];
+          const cols = ["#f27aa8", "#f2b01e", "#ffffff", "#e02e3d"];
           for (let i = 0; i < 5; i++) {
             ctx.fillStyle = cols[Math.floor(paperHash(b.x + side, i * 7, 131) * 4)]!;
             this.circ(fx - 6 + i * 3.1, b.y + h / 2 - 3.4
@@ -7675,11 +7675,7 @@ export class Renderer {
         }
       }
     }
-    // véu de aquarela no pé da obra pronta: assenta no papel
-    if (b.built >= 1) {
-      watercolorWash(ctx, b.x, b.y + h / 2 + 3, w * 0.52, 6.5,
-        "#8a6844", Math.floor(b.x + b.y), 0.16);
-    }
+    // sem véu no pé da obra: a sombra chapada já assenta a casa
     if (isSelected) {
       ctx.strokeStyle = "#e8b84a";
       ctx.lineWidth = 4.6;
@@ -7699,7 +7695,7 @@ export class Renderer {
       case "templo": {
         // igreja da vila fortificada: torre de pedra, pináculo
         // azul-ardósia alto, sino, vitral em arco e cruz dourada
-        creamWall(ctx, b.x - 11, top - 26, 22, 40, "#eee0bc", false);
+        creamWall(ctx, b.x - 11, top - 26, 22, 40, PARCHMENT.wallCream, false);
         ctx.fillStyle = "#3a2c1c";
         ctx.beginPath();
         ctx.moveTo(b.x - 5.4, top + 2);
@@ -7711,7 +7707,7 @@ export class Renderer {
         ctx.fillStyle = "#d9a441";
         this.circ(b.x, top - 9, 3.2);
         ctx.fill();
-        roofSlope(ctx, b.x, top - 58, top - 24, 2.2, 15.5, "#4d6a8a", "ardosia");
+        roofSlope(ctx, b.x, top - 58, top - 24, 2.2, 15.5, PARCHMENT.slate, "ardosia");
         ctx.strokeStyle = "#c9973f";
         ctx.lineWidth = 2.6;
         ctx.lineCap = "round";
@@ -7738,7 +7734,7 @@ export class Renderer {
       }
       case "mercado": {
         for (let i = 0; i < 6; i++) {
-          ctx.fillStyle = i % 2 ? "#f2e4c0" : "#b0503f";
+          ctx.fillStyle = i % 2 ? "#f2e4c0" : "#d63a2a";
           ctx.fillRect(b.x - w / 2 + 3 + i * 10.4, b.y + h / 2 - 26, 10.4, 11);
         }
         ctx.strokeStyle = "rgba(120,60,40,0.5)";
@@ -7762,7 +7758,7 @@ export class Renderer {
         ctx.lineTo(b.x, top - 26);
         ctx.stroke();
         const wave = Math.sin(this.time * 5 + b.x) * 3;
-        ctx.fillStyle = "#b0503f";
+        ctx.fillStyle = "#d63a2a";
         this.poly([[b.x, top - 26], [b.x + 19, top - 21 + wave], [b.x, top - 15]]);
         ctx.fill();
         break;
@@ -7833,7 +7829,7 @@ export class Renderer {
         break;
       }
       case "hospital": {
-        ctx.fillStyle = "#b0503f";
+        ctx.fillStyle = "#d63a2a";
         this.rr(b.x - 3.2, b.y - 12, 6.4, 19, 2);
         ctx.fill();
         this.rr(b.x - 9.5, b.y - 5.8, 19, 6.4, 2);
@@ -7927,7 +7923,7 @@ export class Renderer {
             ctx.fillStyle = "#c9b48c";
             this.rr(b.x - 5, b.y + h / 2 - 2, 10, 20, 3);
             ctx.fill();
-            ctx.fillStyle = "#a89a82";
+            ctx.fillStyle = "#9aa3a8";
             this.rr(b.x - w / 2, b.y + h / 2 - 12, w, 12, 3);
             ctx.fill();
           }
@@ -8022,7 +8018,7 @@ export class Renderer {
         ctx.moveTo(b.x, top - 62);
         ctx.lineTo(b.x, top - 78);
         ctx.stroke();
-        ctx.fillStyle = "#b0503f";
+        ctx.fillStyle = "#d63a2a";
         this.poly([[b.x, top - 78], [b.x + 16, top - 73 + wave], [b.x, top - 67]]);
         ctx.fill();
         break;
@@ -8151,10 +8147,10 @@ export class Renderer {
       }
       case "tecelagem": {
         // tecidos coloridos secando na fachada
-        const cols = ["#b0503f", "#5f8a8c", "#e8b84a", "#7a4a72"];
+        const cols = ["#d63a2a", "#5f8a8c", "#e8b84a", "#7a4a72"];
         for (let i = 0; i < 4; i++) {
           const sway = Math.sin(this.time * 2.4 + i * 1.6 + b.x) * 2.2;
-          ctx.fillStyle = cols[i] ?? "#b0503f";
+          ctx.fillStyle = cols[i] ?? "#d63a2a";
           this.poly([
             [b.x - 24 + i * 13, b.y - 12],
             [b.x - 13 + i * 13, b.y - 12],
@@ -8170,7 +8166,7 @@ export class Renderer {
         ctx.fillStyle = "#f2ead8";
         this.rr(b.x - 11, top - 52, 22, 60, 4);
         ctx.fill();
-        ctx.fillStyle = "#b0503f";
+        ctx.fillStyle = "#d63a2a";
         ctx.fillRect(b.x - 11, top - 40, 22, 10);
         ctx.fillRect(b.x - 11, top - 20, 22, 10);
         ctx.strokeStyle = INK_SOFT;
@@ -9057,7 +9053,7 @@ export class Renderer {
           ctx.fillStyle = "#a87e52";
           this.rr(dx - 8, dy, 16, 4, 1.8);
           ctx.fill();
-          ctx.fillStyle = ["#b0503f", "#5f8a8c", "#e8b84a"][i]!;
+          ctx.fillStyle = ["#d63a2a", "#5f8a8c", "#e8b84a"][i]!;
           this.rr(dx + 5, dy - 6, 7, 8, 2.4);
           ctx.fill();
         }
@@ -9184,7 +9180,7 @@ export class Renderer {
     void s;
   }
 
-  // A Casa Central no Pergaminho Ilustrado: primeira casa do povoado
+  // A Casa Central vetorial: primeira casa do povoado
   // e prefeitura dele — base de pedra com juntas de tinta, parede
   // creme enxaimel, telhado de telha terracota em camadas com
   // cumeeira (ardósia nas torres altas, cúpula dourada no fim),
@@ -9221,15 +9217,12 @@ export class Renderer {
     // blocos de pedra do aro
     for (let i = 0; i < 10; i++) {
       const ang = (i / 10) * Math.PI * 2 + 0.31;
-      ctx.fillStyle = i % 2 ? PARCHMENT.stoneLight : "#978a74";
+      ctx.fillStyle = i % 2 ? PARCHMENT.stoneLight : PARCHMENT.stone;
       this.ell(rx + Math.cos(ang) * (rr2 + 2), ry + Math.sin(ang) * (rr2 + 2), 4.6, 3.2, ang);
       ctx.fill();
     }
     const waterPct = clamp(s.water / 160, 0.12, 1);
-    const wg = ctx.createRadialGradient(rx, ry, 3, rx, ry, rr2);
-    wg.addColorStop(0, PARCHMENT.turquoiseLight);
-    wg.addColorStop(1, PARCHMENT.turquoiseDeep);
-    ctx.fillStyle = wg;
+    ctx.fillStyle = PARCHMENT.turquoise; // água chapada da fonte
     this.circ(rx, ry, rr2 * (0.45 + waterPct * 0.55));
     ctx.fill();
     ctx.strokeStyle = "rgba(244,251,246,0.7)";
@@ -9269,7 +9262,7 @@ export class Renderer {
       rect(x - ww / 2 - 2.5, y + hh / 2 + 2, ww + 5, 2.6, "#6e4a26");
       if (tier >= 1) {
         for (let i = -1; i <= 1; i++) {
-          ctx.fillStyle = ["#c85a6a", "#e8c85a", "#7fa35c"][i + 1] ?? "#c85a6a";
+          ctx.fillStyle = ["#c85a6a", "#e8c85a", "#57c93a"][i + 1] ?? "#c85a6a";
           this.circ(x + i * (ww / 3), y + hh / 2 + 1.6, 1.9);
           ctx.fill();
         }
@@ -9344,7 +9337,7 @@ export class Renderer {
     };
     // base de pedra em degraus com juntas
     const stoneBase = (x: number, ww: number, hh: number) => {
-      rect(x - 3, baseY - hh, ww + 6, hh, "#978a74");
+      rect(x - 3, baseY - hh, ww + 6, hh, "#8a949c");
       rect(x - 3, baseY - hh, ww + 6, 2.6, "#b8ab94");
       ctx.strokeStyle = "rgba(70,60,46,0.55)";
       ctx.lineWidth = 1.2;
@@ -9382,7 +9375,7 @@ export class Renderer {
       ctx.fillStyle = gold;
       this.circ(x, y - len - 2, 2.4); ctx.fill();
       const wave = Math.sin(this.time * 4.6 + x * 0.05) * 2.4;
-      ctx.fillStyle = "#38662e";
+      ctx.fillStyle = "#237a24";
       this.poly([[x, y - len], [x + 24, y - len + 5.4 + wave], [x, y - len + 12.4]]);
       ctx.fill();
       ctx.fillStyle = "#f2c53a";
@@ -9398,7 +9391,7 @@ export class Renderer {
     const banner = (x: number, y: number, bh: number) => {
       const wave = Math.sin(this.time * 3.2 + x * 0.08) * 1.6;
       rect(x - 7, y - 2, 14, 2.6, beam);
-      ctx.fillStyle = "#38662e";
+      ctx.fillStyle = "#237a24";
       this.poly([
         [x - 6, y], [x + 6, y],
         [x + 6 + wave, y + bh], [x + wave, y + bh - 5], [x - 6 + wave, y + bh],
@@ -9590,13 +9583,13 @@ export class Renderer {
     const porchW = tier >= 3 ? 52 : 42;
     // caminho de pedras até a porta
     for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = i % 2 ? "#a89a82" : "#978a74";
+      ctx.fillStyle = i % 2 ? "#9aa3a8" : "#8a949c";
       this.ell(cx + (i % 2 ? 3 : -3), baseY + 9 + i * 8, 11 - i, 3.6);
       ctx.fill();
     }
     // degraus de pedra
     rect(cx - 17, baseY - 2, 34, 4.4, "#8f8271");
-    rect(cx - 13.5, baseY - 6, 27, 4.4, "#a89a82");
+    rect(cx - 13.5, baseY - 6, 27, 4.4, "#9aa3a8");
     // porta
     rect(cx - 10.5, baseY - 27, 21, 27, beam);
     for (let i = 0; i < 3; i++) {
@@ -9650,7 +9643,7 @@ export class Renderer {
       ctx.fillStyle = gold;
       this.circ(bx, by - 95, 3.4); ctx.fill();
       const wave = Math.sin(this.time * 3.4) * 2.6;
-      ctx.fillStyle = "#38662e";
+      ctx.fillStyle = "#237a24";
       this.poly([[bx, by - 92], [bx + 25, by - 88 + wave],
         [bx + 25, by - 58 + wave * 0.6], [bx + 12.5, by - 66],
         [bx, by - 58]]);
@@ -9836,8 +9829,8 @@ export class Renderer {
   // Boneco de blocos estilo Minecraft: cabeça, tronco, braços e pernas
   // quadrados, chapéu do ofício e ferramenta na mão. ~34 unidades.
 
-  // Aldeão do Pergaminho Ilustrado: silhueta arredondada de
-  // aquarela com tinta (cabeça redonda, tronco afunilado, membros
+  // Aldeão vetorial da folha de sprites: silhueta simples e
+  // definida, cor chapada com uma sombra (cabeça redonda, tronco
   // em cápsula), ofício/idade/patente legíveis de longe e pose
   // contínua na fase — andar, trabalhar, dançar na festa, treinar,
   // fugir do tempo com guarda-chuva. Mesma régua de sempre
@@ -10140,7 +10133,7 @@ export class Renderer {
       capsule(ctx, elX, elY, haX, haY, 4.2, a.skin);
       washEllipse(ctx, haX, haY, 2.5, 2.7, a.skin, 0, 3, 1);
     }
-    // túnica afunilada aquarelada
+    // túnica afunilada chapada
     const torsoPts: [number, number][] = [
       [-6.4, -19 - bob], [0, -20.2 - bob], [6.4, -19 - bob],
       [7.3, -10 - bob], [7.9, -3 - bob], [0, -1.7 - bob],
@@ -10176,7 +10169,7 @@ export class Renderer {
       ctx.quadraticCurveTo(0, -4.6 - bob, 7.6, -6.4 - bob);
       ctx.stroke();
     } else if (a.role === "crianca") { // lenço vermelho da referência
-      ctx.fillStyle = "#b0503f";
+      ctx.fillStyle = "#d63a2a";
       this.ell(0.6, -18.2 - bob, 4.2, 2.2, 0.15);
       ctx.fill();
       this.poly([[1.6, -17 - bob], [4.6, -16.6 - bob], [2.8, -12.8 - bob]]);
@@ -10308,7 +10301,7 @@ export class Renderer {
       ], a.hair, seedK, 1.3);
     }
     washEllipse(ctx, hx, hy, headRx, headRy, a.skin, 0, seedK + 2, 1.6);
-    // orelha, bochecha de aquarela e rosto de tinta
+    // orelha, bochecha rosada e rosto simples
     washEllipse(ctx, hx - headRx + 0.7, hy + 0.8, 1.7, 2.3, a.skin, 0, 3, 1);
     ctx.fillStyle = "rgba(232,140,110,0.4)";
     this.ell(hx + 1.2, hy + 2.6, 2.5, 1.8);
@@ -10458,7 +10451,7 @@ export class Renderer {
       const ballY = 5.6 - bounceK * 6.4;
       washEllipse(ctx, 12.6, ballY, 3.5, 3.5 - (1 - bounceK) * 0.5,
         "#e8e0cc", 0, 8, 1.2);
-      ctx.fillStyle = "#b0503f";
+      ctx.fillStyle = "#d63a2a";
       this.ell(11.4, ballY - 0.8, 1.7, 2.1, 0.5);
       ctx.fill();
       this.ell(14, ballY + 1, 1.4, 1.8, -0.4);
@@ -10475,7 +10468,7 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(5.6, -10.2, 2.6, Math.PI * 0.1, Math.PI * 1.15);
       ctx.stroke();
-      const canopy = a.role === "crianca" ? "#d99aab" : "#7fa35c";
+      const canopy = a.role === "crianca" ? "#d99aab" : "#57c93a";
       washBlob(ctx, [
         [-12.4, -35.4], [-6, -42.6], [2, -45.6], [10, -43.4],
         [18.4, -36.6], [12.6, -34.2], [6.4, -36.4], [0, -34.2],
@@ -10569,7 +10562,7 @@ export class Renderer {
           [hx + 6.4, hy + 5.6], [hx + 4.9, hy + 5.2],
         ], helm, 3, 1.1);
         if (a.rank !== "recruta") {
-          const plume = a.rank === "guarda-real" ? "#e8b84a" : "#b0503f";
+          const plume = a.rank === "guarda-real" ? "#e8b84a" : "#d63a2a";
           const swayP = Math.sin(a.phase) * 1.1;
           washBlob(ctx, [
             [hx - 1.4, hy - 5.4], [hx - 3.4 + swayP, hy - 12.6],
@@ -10595,7 +10588,7 @@ export class Renderer {
       }
       case "ferreiro": {
         // bandana com nó e fagulha no rosto
-        ctx.fillStyle = "#b0503f";
+        ctx.fillStyle = "#d63a2a";
         ctx.beginPath();
         ctx.ellipse(hx, hy + 1.4, 7, 4.6, 0, Math.PI, Math.PI * 2);
         ctx.quadraticCurveTo(hx, hy + 3.4, hx - 7, hy + 1.4);
@@ -10612,7 +10605,7 @@ export class Renderer {
         break;
       }
       case "construtor": {
-        dome("#b0503f", 7.4, 6.4);
+        dome("#d63a2a", 7.4, 6.4);
         brim("#9c4438", 9.6, 0.3);
         break;
       }
@@ -11087,7 +11080,7 @@ export class Renderer {
       this.shadow(x, y + 16, 30, 6, 0.3);
       // muralha de pedra com ameias e tinta
       creamWall(ctx, x - 30, y - 2, 60, 18, "#ddd2ba", false);
-      ctx.fillStyle = "#a89a82";
+      ctx.fillStyle = "#9aa3a8";
       for (let i = 0; i < 6; i++) {
         this.rr(x - 30 + i * 10.6, y - 10, 6.4, 8, 1.6);
         ctx.fill();
@@ -11146,19 +11139,28 @@ export class Renderer {
     const view = this.viewportWorld();
     const vx0 = view.x - WORLD_OX - 60, vx1 = view.x - WORLD_OX + view.w + 60;
     const vy0 = view.y - WORLD_OY - 60, vy1 = view.y - WORLD_OY + view.h + 60;
+    // teto pelo governador (era o resto de uma edição que deixou
+    // `out`/`cap` sem declarar e quebrou o typecheck): degrau
+    // baixo desenha menos sombras de chão, nunca trava o quadro
+    const cap = Math.round(60 + 200 * this.adaptiveQuality().particleMul);
+    let drawn = 0;
     const seen = new Set<object>();
     for (const bucket of this.visibleBuckets(70)) {
       for (const b of bucket.bushes) {
+        if (drawn >= cap) return;
         if (seen.has(b)) continue;
         seen.add(b);
         if (b.x < vx0 || b.x > vx1 || b.y < vy0 || b.y > vy1) continue;
         this.shadow(b.x, b.y + b.r * 0.55, b.r, b.r * 0.34, 0.18);
+        drawn += 1;
       }
       for (const r of bucket.rocks) {
+        if (drawn >= cap) return;
         if (seen.has(r)) continue;
         seen.add(r);
         if (r.x < vx0 || r.x > vx1 || r.y < vy0 || r.y > vy1) continue;
         this.shadow(r.x, r.y + r.r * 0.5, r.r, r.r * 0.4, 0.18);
+        drawn += 1;
       }
     }
   }
@@ -11261,8 +11263,8 @@ export class Renderer {
     ctx.textBaseline = "middle";
     const k = this.labelScale();
     const view = this.viewportWorld();
-    const vx0 = view.x - WORLD_OX - 180, vx1 = view.x - WORLD_OX + view.w + 180;
-    const vy0 = view.y - WORLD_OY - 140, vy1 = view.y - WORLD_OY + view.h + 140;
+    const vx0 = view.x - WORLD_OX - 110, vx1 = view.x - WORLD_OX + view.w + 110;
+    const vy0 = view.y - WORLD_OY - 90, vy1 = view.y - WORLD_OY + view.h + 90;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
     let labelsDrawn = 0;
     const label = (x: number, y: number, text: string, size = 13, color: string = PARCHMENT.ink) => {
@@ -11355,48 +11357,24 @@ export class Renderer {
       // terra batida só na terra: sobre a água quem aparece é a ponte
       for (const run of pathRuns(pts).runs) {
         if (run.water || run.points.length < 2) continue;
-        // caminho de terra de mapa antigo: véu de poeira, leito
-        // creme, bordas de tinta tracejadas e pontilhado central
-        this.smoothPath(run.points, 21, "rgba(201,171,118,0.20)");
-        this.smoothPath(run.points, 15.5, "rgba(176,141,90,0.42)");
-        this.smoothPath(run.points, 12, PARCHMENT.road);
-        this.smoothPath(run.points, 8.6, "#eedcae");
+        // caminho de terra vetorial da referência: leito de areia
+        // chapado, bordas marrons definidas e pontilhado central
+        // simples (antes: véu de poeira + 2 leitos + bordas
+        // tracejadas + sulcos + pedrinhas por amostra)
+        this.smoothPath(run.points, 13.5, PARCHMENT.road);
         const samples = this.samplePath(run.points, 13);
-        for (const side of [-6.4, 6.4]) {
-          ctx.strokeStyle = "rgba(96,68,38,0.8)";
-          ctx.lineWidth = 2;
-          ctx.setLineDash([7, 4]);
-          ctx.lineCap = "round";
-          ctx.beginPath();
+        ctx.strokeStyle = "rgba(140,100,54,0.9)";
+        ctx.lineWidth = 2;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        for (const side of [-6.8, 6.8]) {
           samples.forEach((pt, i) => {
             const x = pt.x + pt.nx * side, y = pt.y + pt.ny * side;
             if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
           });
-          ctx.stroke();
-          ctx.setLineDash([]);
         }
-        // sulcos de carroça (folha de natureza: caminho com trilhas)
-        for (const side of [-3.6, 3.6]) {
-          ctx.strokeStyle = "rgba(122,92,56,0.5)";
-          ctx.lineWidth = 2.1;
-          ctx.lineCap = "round";
-          ctx.beginPath();
-          samples.forEach((pt, i) => {
-            const x = pt.x + pt.nx * side, y = pt.y + pt.ny * side;
-            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-          });
-          ctx.stroke();
-        }
-        // pontilhado central: o traço clássico da rota no pergaminho
-        this.smoothPath(run.points, 2.6, "rgba(101,74,44,0.75)", [0.1, 9.5]);
-        // pedrinhas do leito, determinísticas por posição
-        ctx.fillStyle = "rgba(154,128,88,0.6)";
-        samples.forEach((pt, i) => {
-          if (i % 2) return;
-          const off = (paperHash(pt.x, pt.y, 61) - 0.5) * 7;
-          this.ell(pt.x + pt.nx * off, pt.y + pt.ny * off, 1.9, 1.2);
-          ctx.fill();
-        });
+        ctx.stroke();
+        this.smoothPath(run.points, 2.4, "rgba(140,100,54,0.65)", [0.1, 10.5]);
       }
       ctx.restore();
     };
@@ -11557,13 +11535,7 @@ export class Renderer {
       const w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
       ctx.save();
       if (ghost) ctx.globalAlpha = 0.75;
-      const pracaHalo = ctx.createRadialGradient(x + w / 2, y + h / 2, Math.min(w, h) * 0.3, x + w / 2, y + h / 2, Math.max(w, h) * 0.74);
-      pracaHalo.addColorStop(0, "rgba(176,150,104,0.4)");
-      pracaHalo.addColorStop(1, "rgba(176,150,104,0)");
-      ctx.fillStyle = pracaHalo;
-      this.ell(x + w / 2, y + h / 2, w * 0.74, h * 0.8);
-      ctx.fill();
-      ctx.fillStyle = "#cdb287";
+      ctx.fillStyle = "#e3c184"; // calçamento chapado da praça
       this.rr(x, y, w, h, 10);
       ctx.fill();
       ctx.strokeStyle = "rgba(101,74,44,0.7)";
@@ -11572,7 +11544,7 @@ export class Renderer {
       // pedras do calçamento em grade desencontrada
       ctx.fillStyle = "rgba(122,98,66,0.32)";
       const seedR = mulberry(Math.floor(x * 3 + y * 7));
-      const stones = Math.min(220, Math.round((w * h) / 900));
+      const stones = Math.min(110, Math.round((w * h) / 1600));
       for (let i = 0; i < stones; i++) {
         this.ell(x + 8 + seedR() * (w - 16), y + 8 + seedR() * (h - 16), 4.6 + seedR() * 3, 3 + seedR() * 2, seedR() * 3);
         ctx.fill();
@@ -11724,7 +11696,7 @@ export class Renderer {
     }
     if (gone) {
       // entulho: pedrinhas ovais e toco apagado até regenerar
-      ctx.fillStyle = node.kind === "mata" || node.kind === "arbusto" ? "#8a7a5a" : "#978a74";
+      ctx.fillStyle = node.kind === "mata" || node.kind === "arbusto" ? "#8a7a5a" : "#8a949c";
       for (const [ox, oy, w] of [[-11, 2, 9], [-2, 5, 11], [8, 1, 8], [1, -2, 7]] as [number, number, number][]) {
         this.ell(node.x + ox + w / 2, node.y + oy + 2.5, w / 2, 2.8);
         ctx.fill();
@@ -11739,7 +11711,7 @@ export class Renderer {
       const w = 26 + v * 10, h = 17 + v * 8;
       const ore = oreIdOf(node);
       const def = ore ? oreDef(ore) : undefined;
-      const col = safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9a9284");
+      const col = flatColor(safeHex(def?.color ?? RESOURCE_NODE_LABELS[node.kind]?.color, "#9aa3a8"));
       const accent = safeHex(def?.accent, mixColor(col, "#ffffff", 0.45));
       const rarity = ore ? oreRarityTier(ore) : 0;
       // brilho sutil de raro/lendário atrás da rocha (nunca farol)
@@ -11750,12 +11722,12 @@ export class Renderer {
         ctx.fill();
         ctx.globalAlpha = 1;
       }
-      // rocha facetada de mapa antigo (hachura na sombra, tinta no
-      // contorno); a cor real do minério entra por cima, reconhecível
-      inkRock(ctx, node.x, node.y + 6, w + 6, h + 12, "#a89a82",
+      // rocha vetorial de duas faces; a cor real do minério,
+      // saturada e chapada, entra por cima, reconhecível
+      inkRock(ctx, node.x, node.y + 6, w + 6, h + 12, "#9aa3a8",
         Math.floor(node.x * 3 + node.y * 7));
       inkRock(ctx, node.x - w * 0.16, node.y - h * 0.62, w * 0.58, h * 0.62,
-        "#b3a58c", Math.floor(node.y * 5 + node.x));
+        "#aeb8be", Math.floor(node.y * 5 + node.x));
       if (!ore && node.kind === "rocha") {
         ctx.strokeStyle = "rgba(80,74,64,0.7)";
         ctx.lineWidth = 1.6;
@@ -11876,7 +11848,7 @@ export class Renderer {
       case "mata": {
         // moita densa de copas redondas com galhos de lenha ao pé
         for (const [ox, oy, sz, col] of [
-          [-10, -6, 17, "#527a48"], [4, -11, 19, "#5c8f57"], [-3, -2, 16, "#6d9455"], [12, -1, 13, "#527a48"],
+          [-10, -6, 17, "#527a48"], [4, -11, 19, "#2ea84e"], [-3, -2, 16, "#6d9455"], [12, -1, 13, "#527a48"],
         ] as [number, number, number, string][]) {
           roundCanopy(ctx, node.x + ox, node.y + oy, sz * 0.58, col,
             mixColor(col, "#f2e8b8", 0.3), mixColor(col, "#2c4a2c", 0.34),
@@ -11893,7 +11865,7 @@ export class Renderer {
       }
       case "arbusto": {
         for (const [ox, oy, sz] of [[-8, -3, 14], [4, -6, 15], [-1, 0, 13]] as [number, number, number][]) {
-          roundCanopy(ctx, node.x + ox, node.y + oy, sz * 0.58, "#7fa35c",
+          roundCanopy(ctx, node.x + ox, node.y + oy, sz * 0.58, "#57c93a",
             "#aec48c", "#527a48", Math.floor(node.x + ox + node.y * 3));
         }
         ctx.fillStyle = "#c94f5a";
@@ -12009,9 +11981,8 @@ export class Renderer {
       return;
     }
     this.shadow(cave.x + 4, cave.y + 14, 40, 10, 0.3);
-    // monte de rocha facetado (discreto, de mapa antigo): tom varia
-    // com a variante, hachura na sombra e musgo no topo
-    const rock = ["#a89a82", "#b3a58c", "#978a74"][v] ?? "#a89a82";
+    // monte de rocha vetorial: duas faces chapadas e musgo no topo
+    const rock = ["#9aa3a8", "#b3a58c", "#8a949c"][v] ?? "#9aa3a8";
     inkRock(ctx, cave.x, cave.y + 14, 88, 58, mixColor(rock, "#4a3a28", 0.1),
       Math.floor(cave.x * 3 + cave.y));
     inkRock(ctx, cave.x - 4, cave.y - 18, 52, 34, rock,
@@ -12053,7 +12024,7 @@ export class Renderer {
     ctx.fill();
     for (const [ox, oy, w] of [[-26, 9, 10], [20, 10, 12], [30, 5, 8], [-34, 4, 8]] as [number, number, number][]) {
       inkRock(ctx, cave.x + ox + w / 2, cave.y + oy + 5.4, w, 6.4,
-        "#a89a82", Math.floor(cave.x + ox));
+        "#9aa3a8", Math.floor(cave.x + ox));
     }
   }
 
@@ -12547,7 +12518,7 @@ export class Renderer {
             ctx.beginPath();
             ctx.ellipse(sm.x, sm.y + 7.5, 13, 6.4, Math.atan2(sm.ty, sm.tx), 0, Math.PI);
             ctx.stroke();
-            ctx.fillStyle = "#978a74";
+            ctx.fillStyle = "#9aa3a8";
             this.ell(sm.x, sm.y + 6.4, 4.6, 5.4);
             ctx.fill();
             ctx.strokeStyle = PARCHMENT.inkLine;
@@ -12555,18 +12526,16 @@ export class Renderer {
             ctx.stroke();
           }
         }
-        strokePts(deck, 16.5, stoneBridge ? "#7d7060" : "#6e4a26");
-        strokePts(deck, 14, stoneBridge ? "#b3a58c" : "#8a6238");
+        strokePts(deck, 16.5, stoneBridge ? "#6b7680" : "#6e4a26");
+        strokePts(deck, 14, stoneBridge ? "#9aa3a8" : "#8a5a2b");
         resample(deck, 7.4).forEach((sm, i) => {
           ctx.save();
           ctx.translate(sm.x, sm.y);
           ctx.rotate(Math.atan2(sm.ty, sm.tx));
           ctx.fillStyle = stoneBridge
-            ? (i % 2 === 0 ? "#c2b498" : "#b3a58c")
-            : (i % 2 === 0 ? "#b0824f" : "#a1743f");
+            ? (i % 2 === 0 ? "#c3ccd1" : "#aeb8be")
+            : (i % 2 === 0 ? "#c98a4a" : "#b87a3e");
           ctx.fillRect(-3.1, -6.9, 6.2, 13.8);
-          ctx.fillStyle = "rgba(255,240,200,0.20)";
-          ctx.fillRect(-3.1, -6.9, 6.2, 2.2);
           ctx.fillStyle = "rgba(70,46,24,0.55)";
           ctx.fillRect(2.4, -6.9, 0.9, 13.8);
           ctx.restore();
@@ -12607,7 +12576,7 @@ export class Renderer {
           ctx.save();
           ctx.translate(end.p[0], end.p[1] + 1.5);
           ctx.rotate(ang);
-          ctx.fillStyle = "#a89a82";
+          ctx.fillStyle = "#9aa3a8";
           ctx.fillRect(-7, -10.5, 14, 21);
           ctx.fillStyle = "#c2b498";
           ctx.fillRect(-7, -10.5, 14, 4);
@@ -12738,7 +12707,7 @@ export class Renderer {
       // bandeirinha da coroa ondulando
       capsule(ctx, -20.5, -23.6, -20.5, -33.4, 2.2, "#4c3826", false);
       const wave = Math.sin(this.time * 5.2) * 2.2;
-      ctx.fillStyle = c.escort ? "#7fa35c" : "#d9a441";
+      ctx.fillStyle = c.escort ? "#57c93a" : "#d9a441";
       this.poly([[-20.5, -33.4], [-6.4, -30.4 + wave], [-20.5, -26.8]]);
       ctx.fill();
       inkOutline(ctx, 1.1, 0.4);
@@ -12895,7 +12864,7 @@ export class Renderer {
       ctx.translate(poi.x, poi.y);
       if (claimed) ctx.globalAlpha = 0.62;
       this.shadow(0, 16, 34, 9, 0.3);
-      const stone = "#a89a82", stoneDark = "#7d7060", stoneLight = "#c2b498";
+      const stone = "#9aa3a8", stoneDark = "#7d7060", stoneLight = "#c2b498";
       const block = (x: number, y: number, w: number, h: number, c: string) => {
         // pedra de ruína: face creme, sombra embaixo, tinta no contorno
         ctx.fillStyle = c;
@@ -12945,7 +12914,7 @@ export class Renderer {
             ctx.moveTo(ox, oy + r + 8);
             ctx.lineTo(ox, oy + r * 0.3);
             ctx.stroke();
-            roundCanopy(ctx, ox, oy - r * 0.28, r, "#5c8f57",
+            roundCanopy(ctx, ox, oy - r * 0.28, r, "#2ea84e",
               "#93b06a", "#42684a", Math.floor(ox * 7 + oy));
           }
           break;
@@ -12975,7 +12944,7 @@ export class Renderer {
           break;
         case "farol":
           block(-11, -52, 22, 68, "#f0e2c2");
-          ctx.fillStyle = "#b0503f"; ctx.fillRect(-11, -40, 22, 12); ctx.fillRect(-11, -16, 22, 12);
+          ctx.fillStyle = "#d63a2a"; ctx.fillRect(-11, -40, 22, 12); ctx.fillRect(-11, -16, 22, 12);
           block(-14, -60, 28, 9, stoneDark);
           ctx.fillStyle = claimed ? "#8a7a52" : "#ffd97a"; ctx.fillRect(-6, -70, 12, 11);
           ctx.fillStyle = "#3a2a1c"; ctx.fillRect(-4, -2, 8, 18);
@@ -13505,9 +13474,13 @@ export class Renderer {
     const explored = s.explored ?? "";
     mix(explored.length);
     for (let i = 0; i < explored.length; i += 97) mix(explored.charCodeAt(i));
+    // selecionar qualquer coisa NÃO reassava o overlay inteiro:
+    // só campo selecionado muda o desenho assado (contorno do campo)
+    const selField = selected && s.fields.some((f) => f.id === selected)
+      ? selected : "";
     return [
       WORLD.seedText, WORLD.sizeId, this.layer,
-      this.hideLabels ? 1 : 0, selected ?? "", (h >>> 0).toString(36),
+      this.hideLabels ? 1 : 0, selField, (h >>> 0).toString(36),
     ].join("|");
   }
 
@@ -13524,66 +13497,109 @@ export class Renderer {
     const ssBucket = this.chunkScaleBucket();
     const SS = this.chunkSS(lod, ssBucket);
     const r = this.visibleChunkRange(24);
+    const view = this.viewportWorld();
+    const centerX = view.x - WORLD_OX + view.w / 2;
+    const centerY = view.y - WORLD_OY + view.h / 2;
+    // Orçamento de rebake: assinatura mudou (dia, obra, seleção de
+    // campo) NÃO reassava os ~15 chunks visíveis num quadro só — era
+    // o engasgo de centenas de ms. Serve o canvas velho (stale) e
+    // reassava do centro para a borda até o orçamento do degrau;
+    // chunk sem canvas nenhum tem prioridade (buraco não pode).
+    const wanted: { cx: number; cy: number; id: string; dist: number }[] = [];
+    for (let cy = r.cy0; cy <= r.cy1; cy++) {
+      for (let cx = r.cx0; cx <= r.cx1; cx++) {
+        const b = chunkBounds(cx, cy);
+        wanted.push({
+          cx, cy, id: `ov:${cx},${cy}@${lod}.${ssBucket}`,
+          dist: Math.hypot((b.x0 + b.x1) / 2 - centerX,
+            (b.y0 + b.y1) / 2 - centerY),
+        });
+      }
+    }
+    wanted.sort((a, b) => a.dist - b.dist);
     const out: ChunkSprite[] = [];
     const prevPreview = this.preview;
     this.preview = null;
+    const budgetMs = this.adaptiveQuality().chunkBudgetMs;
+    const t0 = performance.now();
+    let baked = 0;
     try {
-      for (let cy = r.cy0; cy <= r.cy1; cy++) {
-        for (let cx = r.cx0; cx <= r.cx1; cx++) {
-          const id = `ov:${cx},${cy}@${lod}.${ssBucket}`;
-          const cached = this.overlayCache.get(id);
-          if (cached && cached.sig === sig) {
-            const b = chunkBounds(cx, cy);
-            out.push({ id, canvas: cached.canvas, x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
+      for (const w of wanted) {
+        const b = chunkBounds(w.cx, w.cy);
+        const cached = this.overlayCache.get(w.id);
+        const fresh = cached && cached.sig === sig;
+        const mustBake = !cached;
+        if (!fresh && (mustBake || baked === 0
+          || performance.now() - t0 < budgetMs)) {
+          const c = this.bakeOverlayChunk(s, pal, b, SS, selected);
+          if (c) {
+            baked += 1;
+            this.overlayCache.delete(w.id);
+            this.overlayCache.set(w.id, { sig, canvas: c });
+            out.push({ id: w.id, canvas: c, x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
             continue;
           }
-          const b = chunkBounds(cx, cy);
-          const w = b.x1 - b.x0, h = b.y1 - b.y0;
-          const c = document.createElement("canvas");
-          c.width = Math.max(1, Math.round(w * SS));
-          c.height = Math.max(1, Math.round(h * SS));
-          const cctx = c.getContext("2d");
-          if (!cctx) continue;
-          const mainCtx = this.ctx;
-          this.ctx = cctx;
-          try {
-            cctx.setTransform(SS, 0, 0, SS, -b.x0 * SS, -b.y0 * SS);
-            cctx.beginPath();
-            cctx.rect(b.x0, b.y0, w, h);
-            cctx.clip();
-            const layer = (name: string, fn: () => void) => {
-              try { fn(); } catch (err) { this.logSection(`overlay:${name}`, err); }
-            };
-            layer("land", () => this.drawLandRects(s, pal));
-            layer("territory", () => this.drawTerritory(s));
-            if (this.layer !== "nenhuma") layer("layer", () => this.drawLayer(s));
-            // grade de construção NÃO assa aqui: é Graphics dinâmico no
-            // Pixi (redesenha só quando câmera/zoom muda)
-            layer("trails", () => this.drawTrails(s));
-            layer("estradas", () => this.drawDrawings(s, "estrada"));
-            layer("pracas", () => this.drawDrawings(s, "praca"));
-            layer("fields", () => this.drawFields(s, pal, selected));
-            layer("zones", () => this.drawZones(s));
-            layer("cercas", () => this.drawDrawings(s, "cerca"));
-            layer("villages", () => this.drawVillages(s, selected));
-            layer("pois", () => this.drawPois(s));
-            layer("bridges", () => this.drawBridges(s));
-            layer("kingdoms", () => this.drawNeighborKingdoms(s));
-          } finally {
-            this.ctx = mainCtx;
-          }
-          this.overlayCache.set(id, { sig, canvas: c });
-          if (this.overlayCache.size > 96) {
-            const first = this.overlayCache.keys().next().value;
-            if (first !== undefined) this.overlayCache.delete(first);
-          }
-          out.push({ id, canvas: c, x: b.x0, y: b.y0, w, h });
+        }
+        if (cached) {
+          // LRU: uso recente vai para o fim do Map
+          this.overlayCache.delete(w.id);
+          this.overlayCache.set(w.id, cached);
+          out.push({ id: w.id, canvas: cached.canvas, x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
         }
       }
     } finally {
       this.preview = prevPreview;
     }
+    // teto de memória do overlay (antes 96 canvases ~576² = ~170MB):
+    // despeja o menos recente que não está na tela
+    const cap = this.adaptiveQuality().cacheCap;
+    if (this.overlayCache.size > cap) {
+      const visible = new Set(wanted.map((w) => w.id));
+      for (const id of this.overlayCache.keys()) {
+        if (this.overlayCache.size <= cap) break;
+        if (!visible.has(id)) this.overlayCache.delete(id);
+      }
+    }
     return out;
+  }
+
+  private bakeOverlayChunk(
+    s: GameState, pal: Palette, b: ChunkBounds, SS: number,
+    selected: string | null,
+  ): HTMLCanvasElement | null {
+    const w = b.x1 - b.x0, h = b.y1 - b.y0;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w * SS));
+    c.height = Math.max(1, Math.round(h * SS));
+    const cctx = c.getContext("2d");
+    if (!cctx) return null;
+    const mainCtx = this.ctx;
+    this.ctx = cctx;
+    try {
+      cctx.setTransform(SS, 0, 0, SS, -b.x0 * SS, -b.y0 * SS);
+      cctx.beginPath();
+      cctx.rect(b.x0, b.y0, w, h);
+      cctx.clip();
+      const layer = (name: string, fn: () => void) => {
+        try { fn(); } catch (err) { this.logSection(`overlay:${name}`, err); }
+      };
+      layer("land", () => this.drawLandRects(s, pal));
+      layer("territory", () => this.drawTerritory(s));
+      if (this.layer !== "nenhuma") layer("layer", () => this.drawLayer(s));
+      layer("trails", () => this.drawTrails(s));
+      layer("estradas", () => this.drawDrawings(s, "estrada"));
+      layer("pracas", () => this.drawDrawings(s, "praca"));
+      layer("fields", () => this.drawFields(s, pal, selected));
+      layer("zones", () => this.drawZones(s));
+      layer("cercas", () => this.drawDrawings(s, "cerca"));
+      layer("villages", () => this.drawVillages(s, selected));
+      layer("pois", () => this.drawPois(s));
+      layer("bridges", () => this.drawBridges(s));
+      layer("kingdoms", () => this.drawNeighborKingdoms(s));
+    } finally {
+      this.ctx = mainCtx;
+    }
+    return c;
   }
 
   // Sombras de chão da decoração (arbustos/pedras) como elipses.
@@ -13593,15 +13609,18 @@ export class Renderer {
     const vx0 = view.x - WORLD_OX - 60, vx1 = view.x - WORLD_OX + view.w + 60;
     const vy0 = view.y - WORLD_OY - 60, vy1 = view.y - WORLD_OY + view.h + 60;
     const seen = new Set<object>();
+    const cap = Math.round(110 * this.adaptiveQuality().particleMul);
     const out: { x: number; y: number; rx: number; ry: number; alpha: number }[] = [];
     for (const bucket of this.visibleBuckets(70)) {
       for (const b of bucket.bushes) {
+        if (out.length >= cap) return out;
         if (seen.has(b)) continue;
         seen.add(b);
         if (b.x < vx0 || b.x > vx1 || b.y < vy0 || b.y > vy1) continue;
         out.push({ x: b.x, y: b.y + b.r * 0.55, rx: b.r, ry: b.r * 0.34, alpha: 0.18 });
       }
       for (const r of bucket.rocks) {
+        if (out.length >= cap) return out;
         if (seen.has(r)) continue;
         seen.add(r);
         if (r.x < vx0 || r.x > vx1 || r.y < vy0 || r.y > vy1) continue;
@@ -13761,8 +13780,8 @@ export class Renderer {
   // Rótulos do mapa como lista (o Pixi desenha com Text + fundo).
   labelsSnapshot(s: GameState): LabelItem[] {
     const view = this.viewportWorld();
-    const vx0 = view.x - WORLD_OX - 180, vx1 = view.x - WORLD_OX + view.w + 180;
-    const vy0 = view.y - WORLD_OY - 140, vy1 = view.y - WORLD_OY + view.h + 140;
+    const vx0 = view.x - WORLD_OX - 110, vx1 = view.x - WORLD_OX + view.w + 110;
+    const vy0 = view.y - WORLD_OY - 90, vy1 = view.y - WORLD_OY + view.h + 90;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
     const out: LabelItem[] = [];
     if (inView(capX(), capY())) {
@@ -13883,7 +13902,8 @@ export class Renderer {
       }
     }
     cand.sort((p, q) => p.prio - q.prio);
-    return cand.slice(0, lightCapForLod(this.entityLod))
+    return cand.slice(0, Math.round(lightCapForLod(this.entityLod)
+      * (0.45 + 0.55 * this.adaptiveQuality().particleMul)))
       .map(({ x, y, r }) => ({ x, y, r }));
   }
 
@@ -14104,7 +14124,7 @@ export class Renderer {
     const ctx = this.ctx;
     const view = this.viewBounds(120);
     if (!boundsHit(view, market.x - 130, market.y - 60, market.x + 130, market.y + 110)) return;
-    const cols = ["#b0503f", "#5f8a8c", "#d9a441", "#9d6472", "#7fa35c", "#c47e44"];
+    const cols = ["#d63a2a", "#5f8a8c", "#d9a441", "#9d6472", "#57c93a", "#c47e44"];
     const stalls: [number, number][] = [
       [-72, 44], [-38, 58], [0, 64], [38, 58], [72, 44], [-54, 82], [54, 82],
     ];
@@ -14138,7 +14158,7 @@ export class Renderer {
       }
       ctx.restore();
       // mercadoria colorida na banca + caixote ao lado
-      const goods = ["#c94f3d", "#e8c85a", "#7fa35c", "#f0e2c2"];
+      const goods = ["#c94f3d", "#e8c85a", "#57c93a", "#f0e2c2"];
       for (let k = 0; k < 4; k++) {
         ctx.fillStyle = goods[(i + k) % goods.length]!;
         this.circ(x - 10 + k * 6.8, y + 3.4, 2.7);

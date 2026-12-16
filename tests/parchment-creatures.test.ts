@@ -1,4 +1,4 @@
-// Criaturas do Pergaminho Ilustrado (frente B): continuidade das
+// Criaturas vetoriais: continuidade das
 // animações (sem teleporte/pop), tokens de pose/clima da chave de
 // bake, teto de texturas de animal intacto e regressão do desenho
 // quadrado (helper box removido; gente/bicho sem retângulo).
@@ -115,7 +115,7 @@ describe("tetos e escala intactos", () => {
     expect(WORLD_SCALE.carroca).toEqual({ length: 27, height: 24 });
   });
 
-  it("pelagens aquareladas sem neon", () => {
+  it("pelagens chapadas vivas sem neon", () => {
     const sat = (hex: string) => {
       const [r, g, b] = [1, 3, 5].map(
         (i) => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -125,13 +125,13 @@ describe("tetos e escala intactos", () => {
     for (const kind of ANIMAL_KINDS) {
       for (let v = 0; v < 4; v++) {
         expect(sat(animalPalette(kind, v).body), `${kind}/${v}`)
-          .toBeLessThan(0.72);
+          .toBeLessThan(0.8);
       }
     }
   });
 });
 
-describe("helpers de aquarela das criaturas", () => {
+describe("helpers vetoriais das criaturas", () => {
   const fakeCtx = () => {
     const calls: string[] = [];
     const ctx = {
@@ -157,16 +157,16 @@ describe("helpers de aquarela das criaturas", () => {
     return ctx;
   };
 
-  it("wash recorta os véus na silhueta e contorna com tinta", () => {
+  it("forma chapada: base + 1 sombra recortada + contorno", () => {
     const ctx = fakeCtx();
     washEllipse(ctx as never, 0, 0, 8, 6, "#a87a52", 0, 2);
-    const clipAt = ctx.calls.indexOf("clip");
-    expect(clipAt).toBeGreaterThan(-1);
-    // todo fillRect (véu) acontece depois do clip
-    ctx.calls.forEach((c, i) => {
-      if (c === "fillRect") expect(i).toBeGreaterThan(clipAt);
-    });
-    expect(ctx.calls.slice(-3)).toContain("stroke"); // tinta por cima
+    // exatamente 2 fills (base e a sombra única), 1 clip, 1 stroke
+    // de contorno e nenhum véu em fillRect/grão
+    expect(ctx.calls.filter((c) => c === "fill").length).toBe(2);
+    expect(ctx.calls.filter((c) => c === "clip").length).toBe(1);
+    expect(ctx.calls.filter((c) => c === "stroke").length).toBe(1);
+    expect(ctx.calls).not.toContain("fillRect");
+    expect(ctx.calls.slice(-4)).toContain("stroke"); // contorno por cima
   });
 
   it("blob usa curvas, cápsula usa traço redondo, balão é nuvem", () => {
@@ -178,7 +178,8 @@ describe("helpers de aquarela das criaturas", () => {
     const ctx2 = fakeCtx();
     capsule(ctx2 as never, 0, 0, 10, 6, 5, "#8a6540");
     expect(ctx2.lineCap).toBe("round");
-    expect(ctx2.calls.filter((c) => c === "stroke").length).toBe(3);
+    // contorno + cor chapada (o fio de luz da aquarela saiu)
+    expect(ctx2.calls.filter((c) => c === "stroke").length).toBe(2);
 
     const ctx3 = fakeCtx();
     paperBubble(ctx3 as never, 50, 40, 18, 15, 42, 58, 1);
@@ -186,12 +187,12 @@ describe("helpers de aquarela das criaturas", () => {
     expect(ctx3.calls).toContain("clip");
   });
 
-  it("washBlob posiciona o wash no centro da forma (balão longe da origem)", () => {
+  it("washBlob posiciona a sombra no centro da forma (balão longe da origem)", () => {
     const ctx = fakeCtx();
     washBlob(ctx as never,
       [[690, 390], [710, 390], [710, 410], [690, 410]], "#faf0d4", 1);
     expect(ctx.calls).toContain("clip");
-    expect(ctx.calls[ctx.calls.length - 1]).toBe("stroke");
+    expect(ctx.calls.slice(-4)).toContain("stroke"); // contorno por cima
   });
 });
 
