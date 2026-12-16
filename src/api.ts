@@ -1,4 +1,4 @@
-// Saves locais do Malorian (versão web standalone).
+// Saves locais do Maloria (versão web standalone).
 //
 // Mesma interface que o App usava com as server actions do ambiente
 // Muse (listWorlds/saveWorld/loadWorld/renameWorld/duplicateWorld/
@@ -30,6 +30,8 @@ interface BackupRecord {
   createdAt: string;
 }
 
+// Nome antigo do banco mantido de propósito: é onde os mundos já
+// salvos moram — trocar apagaria os saves de quem já joga.
 const DB_NAME = "malorian-web";
 const DB_VERSION = 1;
 const BACKUP_KEEP = 5;

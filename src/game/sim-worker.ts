@@ -1,4 +1,4 @@
-// Web Worker de simulação do Malorian.
+// Web Worker de simulação do Maloria.
 //
 // Recebe o estado serializável do reino em lote (um dia por pedido no
 // ritmo normal do jogo), roda o tick diário fora da thread da tela e

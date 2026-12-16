@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Malorian — jogo de estratégia de governar um reino em estações (web, PixiJS + Canvas 2D)",
+  "description": "Maloria — jogo de estratégia de governar um reino em estações (web, PixiJS + Canvas 2D)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

@@ -1,4 +1,4 @@
-// Núcleo orientado a dados do motor de Malorian.
+// Núcleo orientado a dados do motor de Maloria.
 //
 // O jogo continua desenhando exatamente os mesmos blocos, NPCs e menus —
 // o que muda é o caminho quente por baixo: entidades frequentes moram em

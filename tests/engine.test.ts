@@ -1,4 +1,4 @@
-// Testes do motor de Malorian — pacote "mundo vivo e sustentável".
+// Testes do motor de Maloria — pacote "mundo vivo e sustentável".
 // Rodar: npm test
 import { describe, expect, test } from "vitest";
 import { CAPITAL, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, applyWorld, isWaterAt } from "../src/game/data";

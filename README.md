@@ -1,6 +1,8 @@
-# Malorian
+# Maloria
 
-Jogo de estratégia de governar um reino em estações: mapa animado de blocos visto de cima, aldeões que executam suas ordens (plantar, colher, construir, patrulhar), campos que crescem estágio a estágio, clima, diplomacia, comércio e a documentação completa das regras dentro do próprio jogo (manual de 36 capítulos).
+Jogo de estratégia de governar um reino em estações: mapa animado de blocos visto de cima, aldeões que executam suas ordens (plantar, colher, construir, patrulhar), campos que crescem estágio a estágio, clima, diplomacia e comércio. A tela inicial traz um card breve de como o mundo de Maloria funciona.
+
+O jogo se chamava Malorian e foi renomeado para **Maloria**; as chaves antigas de save (`malorian-*` no localStorage e o banco `malorian-web` no IndexedDB) foram mantidas de propósito para não apagar mundos já salvos.
 
 Esta é a **versão web standalone**: roda em qualquer host estático (GitHub Pages, por exemplo), sem servidor. Os mundos salvos ficam no navegador do jogador (IndexedDB).
 
@@ -13,7 +15,7 @@ npm install     # instala as dependências públicas
 npm run dev     # desenvolvimento (Vite)
 npm run build   # typecheck + build de produção em dist/
 npm run preview # serve o build de produção localmente
-npm test        # testes do motor (Vitest, 31 testes)
+npm test        # testes do motor (Vitest, 61 testes)
 npm run smoke   # boot test do bundle em happy-dom (após o build)
 ```
 
@@ -63,7 +65,7 @@ jobs:
 
 ## Arquitetura
 
-- `src/App.tsx` — interface React (menu, HUD, painéis, manual, configurações).
+- `src/App.tsx` — interface React (menu, HUD, painéis, configurações).
 - `src/game/engine.ts` — regras do reino (economia, população, eventos, forja, diplomacia). Puro e testável.
 - `src/game/data.ts` — mundo procedural por seed (biomas, rios, regiões, vizinhos).
 - `src/game/pathfinding.ts` — navegação do povo em chunks (pontes, cercas, margem seca).

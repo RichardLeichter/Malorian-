@@ -196,20 +196,20 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
 }
 .backdrop-in { animation: backdrop-in 0.7s ease both; }
 
-/* Logotipo MALORIAN: nome em fonte quadrada de blocos sobre um arco de
+/* Logotipo MALORIA: nome em fonte quadrada de blocos sobre um arco de
    céu com mini ciclo diurno de 36s — o sol quadrado nasce à esquerda,
    atravessa por trás das letras e se põe à direita; a lua quadrada faz
    o caminho oposto, o céu muda de cor e as estrelas acendem à noite.
    Sol, lua e nuvens se movem só por transform (compositor/GPU), numa
    elipse amostrada em 24 pontos: sem animar left/top, sem tranco de
    layout e sem mudança brusca de ritmo entre quadros-chave. */
-.malorian-logo {
+.maloria-logo {
   position: relative;
   margin-inline: auto;
   width: min(94vw, 600px);
   container-type: inline-size;
 }
-.malorian-sky {
+.maloria-sky {
   position: relative;
   height: clamp(158px, 36vw, 208px);
   overflow: hidden;
@@ -219,9 +219,9 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
     inset 0 0 0 3px rgba(43, 30, 18, 0.35),
     inset 0 -26px 34px rgba(20, 14, 8, 0.35),
     0 18px 42px rgba(0, 0, 0, 0.5);
-  animation: malorian-sky 36s linear infinite;
+  animation: maloria-sky 36s linear infinite;
 }
-@keyframes malorian-sky {
+@keyframes maloria-sky {
   0% { background-color: #f0a35e; }
   4% { background-color: #c9b183; }
   9% { background-color: #8fd0e8; }
@@ -241,7 +241,7 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
   98% { background-color: #9a6a72; }
   100% { background-color: #f0a35e; }
 }
-.malorian-sun, .malorian-moon {
+.maloria-sun, .maloria-moon {
   position: absolute;
   left: 50%;
   top: 84%;
@@ -251,20 +251,20 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
   backface-visibility: hidden;
   clip-path: polygon(14% 0, 86% 0, 100% 14%, 100% 86%, 86% 100%, 14% 100%, 0 86%, 0 14%);
 }
-.malorian-sun {
+.maloria-sun {
   width: clamp(30px, 7vw, 40px);
   height: clamp(30px, 7vw, 40px);
   background: linear-gradient(140deg, #ffedb0 0%, #ffc93e 55%, #ff9d1c 100%);
   box-shadow: 0 0 26px rgba(255, 196, 64, 0.85);
-  animation: malorian-orbit 36s linear infinite;
+  animation: maloria-orbit 36s linear infinite;
 }
-.malorian-sun::after {
+.maloria-sun::after {
   content: "";
   position: absolute;
   inset: 24%;
   background: rgba(255, 248, 205, 0.9);
 }
-@keyframes malorian-orbit {
+@keyframes maloria-orbit {
   0.000% { transform: translate3d(calc(-50% + -43.000cqw), calc(-50% + 0.000cqw), 0); opacity: 0.400; }
   4.167% { transform: translate3d(calc(-50% + -41.535cqw), calc(-50% + -5.306cqw), 0); opacity: 1.000; }
   8.333% { transform: translate3d(calc(-50% + -37.239cqw), calc(-50% + -10.250cqw), 0); opacity: 1.000; }
@@ -291,14 +291,14 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
   95.833% { transform: translate3d(calc(-50% + -41.535cqw), calc(-50% + 5.306cqw), 0); opacity: 0.000; }
   100.000% { transform: translate3d(calc(-50% + -43.000cqw), calc(-50% + 0.000cqw), 0); opacity: 0.400; }
 }
-.malorian-moon {
+.maloria-moon {
   width: clamp(24px, 5.6vw, 32px);
   height: clamp(24px, 5.6vw, 32px);
   background: linear-gradient(140deg, #f6f8ff 0%, #ccd6f2 60%, #9fb0dd 100%);
   box-shadow: 0 0 20px rgba(205, 218, 255, 0.75);
-  animation: malorian-orbit 36s linear -18s infinite;
+  animation: maloria-orbit 36s linear -18s infinite;
 }
-.malorian-moon::after {
+.maloria-moon::after {
   content: "";
   position: absolute;
   left: 22%;
@@ -308,28 +308,28 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
   background: rgba(130, 148, 196, 0.75);
   box-shadow: 150% 130% 0 rgba(130, 148, 196, 0.6), 40% 260% 0 -1px rgba(130, 148, 196, 0.55);
 }
-.malorian-stars {
+.maloria-stars {
   position: absolute;
   inset: 0;
   z-index: 1;
   opacity: 0;
-  animation: malorian-stars 36s linear infinite;
+  animation: maloria-stars 36s linear infinite;
 }
-@keyframes malorian-stars {
+@keyframes maloria-stars {
   0%, 45% { opacity: 0; }
   58%, 88% { opacity: 1; }
   97%, 100% { opacity: 0; }
 }
-.malorian-star {
+.maloria-star {
   position: absolute;
   background: #fdf6d8;
-  animation: malorian-twinkle 1.8s ease-in-out infinite alternate;
+  animation: maloria-twinkle 1.8s ease-in-out infinite alternate;
 }
-@keyframes malorian-twinkle {
+@keyframes maloria-twinkle {
   from { opacity: 0.35; }
   to { opacity: 1; }
 }
-.malorian-cloud {
+.maloria-cloud {
   position: absolute;
   left: 0;
   z-index: 2;
@@ -338,52 +338,52 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
   background: rgba(255, 255, 255, 0.82);
   will-change: transform;
   backface-visibility: hidden;
-  animation: malorian-cloud-drift 42s linear infinite;
+  animation: maloria-cloud-drift 42s linear infinite;
 }
-.malorian-cloud::before, .malorian-cloud::after {
+.maloria-cloud::before, .maloria-cloud::after {
   content: "";
   position: absolute;
   background: inherit;
 }
-.malorian-cloud::before { left: 10px; top: -8px; width: 22px; height: 8px; }
-.malorian-cloud::after { left: 30px; top: -5px; width: 15px; height: 5px; }
-.malorian-cloud-2 {
+.maloria-cloud::before { left: 10px; top: -8px; width: 22px; height: 8px; }
+.maloria-cloud::after { left: 30px; top: -5px; width: 15px; height: 5px; }
+.maloria-cloud-2 {
   top: 30%;
   opacity: 0.7;
-  animation-name: malorian-cloud-drift-small;
+  animation-name: maloria-cloud-drift-small;
   animation-duration: 58s;
   animation-delay: -24s;
 }
-.malorian-cloud-1 { top: 16%; animation-delay: -9s; }
-@keyframes malorian-cloud-drift {
+.maloria-cloud-1 { top: 16%; animation-delay: -9s; }
+@keyframes maloria-cloud-drift {
   from { transform: translate3d(-76px, 0, 0); }
   to { transform: translate3d(calc(100cqw + 28px), 0, 0); }
 }
-@keyframes malorian-cloud-drift-small {
+@keyframes maloria-cloud-drift-small {
   from { transform: translate3d(-76px, 0, 0) scale(0.68); }
   to { transform: translate3d(calc(100cqw + 28px), 0, 0) scale(0.68); }
 }
 /* Horizonte de blocos: colinas em degraus e faixa de grama/terra onde o
    sol e a lua se põem atrás. */
-.malorian-hill {
+.maloria-hill {
   position: absolute;
   bottom: 0;
   z-index: 3;
   background: #33512e;
 }
-.malorian-hill-left {
+.maloria-hill-left {
   left: 0;
   width: 38%;
   height: 44px;
   clip-path: polygon(0 100%, 0 42%, 22% 42%, 22% 62%, 48% 62%, 48% 82%, 76% 82%, 76% 100%);
 }
-.malorian-hill-right {
+.maloria-hill-right {
   right: 0;
   width: 38%;
   height: 44px;
   clip-path: polygon(100% 100%, 100% 42%, 78% 42%, 78% 62%, 52% 62%, 52% 82%, 24% 82%, 24% 100%);
 }
-.malorian-ground {
+.maloria-ground {
   position: absolute;
   left: 0;
   right: 0;
@@ -394,7 +394,7 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
     repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 9px, transparent 9px 18px),
     linear-gradient(180deg, #5d8f43 0 7px, #6e4c2a 7px 100%);
 }
-.malorian-name {
+.maloria-name {
   position: absolute;
   inset: 0;
   z-index: 4;
@@ -416,9 +416,9 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
 @media (prefers-reduced-motion: reduce) {
   .toast-in, .modal-in, .sun-glow, .hero-kenburns, .bell-wiggle, .backdrop-drift, .backdrop-in { animation: none; }
   /* Logotipo parado no meio-dia: sol no alto, sem lua nem estrelas. */
-  .malorian-sky { animation: none; background-color: #5fb6e4; }
-  .malorian-sun { animation: none; transform: translate3d(-50%, calc(-50% - 20.5cqw), 0); opacity: 1; }
-  .malorian-moon, .malorian-stars, .malorian-cloud { display: none; }
+  .maloria-sky { animation: none; background-color: #5fb6e4; }
+  .maloria-sun { animation: none; transform: translate3d(-50%, calc(-50% - 20.5cqw), 0); opacity: 1; }
+  .maloria-moon, .maloria-stars, .maloria-cloud { display: none; }
 }
 
 .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -433,7 +433,7 @@ button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
 
 /* Botões da tela inicial na estética nova de blocos: tábuas de madeira
    com bevel quadrado (topo claro, base escura), fonte quadrada igual à
-   do logotipo MALORIAN e sombra dura de bloco — nada de pílula lisa. */
+   do logotipo MALORIA e sombra dura de bloco — nada de pílula lisa. */
 .btn-block, .btn-block-ghost {
   position: relative;
   font-family: var(--font-block);
@@ -590,3 +590,353 @@ canvas:focus-visible {
     max(0.75rem, env(safe-area-inset-bottom))
     max(0.75rem, env(safe-area-inset-left));
 }
+
+/* ==================================================================
+   Design Maloria (aprovado nos mockups): madeira dourada e escura,
+   pergaminho marrom translúcido, verde-musgo nas ações principais,
+   pregos/detalhes dourados, fonte pixel só nos títulos, sombras
+   macias e espaçamento generoso. Esta seção é o sistema de design:
+   tokens + componentes. Ajustar aqui muda o jogo inteiro.
+   ================================================================== */
+:root {
+  --wood-gold-1: #e3b96e;
+  --wood-gold-2: #c08a3e;
+  --wood-gold-3: #96682c;
+  --wood-dark-1: #6b4a2a;
+  --wood-dark-2: #4a3319;
+  --wood-dark-3: #382612;
+  --moss-1: #8fae4a;
+  --moss-2: #6d8a33;
+  --moss-3: #4f6623;
+  --parchment-card: rgba(62, 44, 26, 0.88);
+  --gold-line: rgba(232, 196, 118, 0.65);
+  --gold-soft: #f0cd82;
+  --radius-card: 22px;
+  --radius-btn: 18px;
+  --shadow-soft: 0 14px 34px rgba(0, 0, 0, 0.45);
+  --shadow-btn: 0 4px 0 rgba(36, 26, 14, 0.85), 0 12px 24px rgba(0, 0, 0, 0.42);
+}
+
+/* Painéis/gavetas/HUD: pergaminho marrom translúcido com fio de ouro */
+.panel-leather, .glass-panel {
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.045) 0 2px, transparent 2px 86px),
+    linear-gradient(165deg, rgba(92, 66, 38, 0.94) 0%, rgba(64, 46, 27, 0.94) 55%, rgba(48, 34, 20, 0.96) 100%);
+  border: 1px solid var(--gold-line);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.3), inset 0 -3px 0 rgba(0, 0, 0, 0.26), var(--shadow-soft);
+}
+.glass {
+  background: linear-gradient(160deg, rgba(122, 90, 50, 0.62), rgba(60, 43, 24, 0.7));
+  border: 1.5px solid var(--gold-line);
+  box-shadow: inset 0 1px 0 rgba(255, 243, 214, 0.35), 0 3px 0 rgba(43, 30, 18, 0.5), 0 8px 20px rgba(0, 0, 0, 0.36);
+}
+button.glass[aria-pressed="true"], button.glass[aria-expanded="true"] {
+  background: linear-gradient(180deg, var(--moss-1), var(--moss-2) 60%, var(--moss-3));
+  border-color: var(--gold-soft);
+}
+
+/* Botão primário dourado (HUD/painéis) */
+.btn-royal {
+  background:
+    repeating-linear-gradient(90deg, rgba(46, 33, 16, 0.1) 0 2px, transparent 2px 72px),
+    linear-gradient(180deg, var(--wood-gold-1) 0%, var(--wood-gold-2) 52%, var(--wood-gold-3) 100%);
+  border: 1.5px solid rgba(255, 230, 170, 0.85);
+  box-shadow: inset 0 2px 0 rgba(255, 248, 220, 0.7), inset 0 -3px 0 rgba(96, 62, 24, 0.5), 0 3px 0 rgba(84, 56, 24, 0.85), 0 8px 18px rgba(0, 0, 0, 0.35);
+}
+.btn-royal:hover { filter: brightness(1.08); }
+.btn-royal:active { transform: translateY(2px); }
+
+/* Botão secundário: pergaminho translúcido, borda dourada fina */
+.btn-ghost {
+  background: linear-gradient(160deg, rgba(138, 104, 60, 0.34), rgba(74, 54, 32, 0.42));
+  border: 1px solid rgba(232, 196, 118, 0.5);
+}
+.btn-ghost:hover { border-color: rgba(240, 205, 130, 0.85); }
+.btn-ghost[aria-pressed="true"] {
+  background: linear-gradient(180deg, rgba(227, 185, 110, 0.75), rgba(166, 116, 52, 0.8));
+  border-color: var(--gold-soft);
+}
+
+/* Botões grandes da tela principal: tábua dourada com pregos nos
+   cantos (radial-gradients), cantos bem arredondados, sombra macia */
+.btn-block, .btn-block-ghost {
+  border-radius: var(--radius-btn);
+  border: 2px solid rgba(122, 84, 38, 0.95);
+  box-shadow:
+    inset 0 3px 0 rgba(255, 248, 220, 0.65),
+    inset 0 -5px 0 rgba(84, 56, 24, 0.45),
+    var(--shadow-btn);
+}
+.btn-block {
+  background-color: var(--wood-gold-2);
+  background-image:
+    radial-gradient(circle, #ffe9a8 0 2px, #b9823e 3px, #6e4a1e 4.5px, transparent 5.5px),
+    radial-gradient(circle, #ffe9a8 0 2px, #b9823e 3px, #6e4a1e 4.5px, transparent 5.5px),
+    radial-gradient(circle, #ffe9a8 0 2px, #b9823e 3px, #6e4a1e 4.5px, transparent 5.5px),
+    radial-gradient(circle, #ffe9a8 0 2px, #b9823e 3px, #6e4a1e 4.5px, transparent 5.5px),
+    repeating-linear-gradient(90deg, rgba(46, 33, 16, 0.09) 0 2px, transparent 2px 76px),
+    linear-gradient(180deg, var(--wood-gold-1) 0%, var(--wood-gold-2) 52%, var(--wood-gold-3) 100%);
+  background-size: 14px 14px, 14px 14px, 14px 14px, 14px 14px, auto, auto;
+  background-position: 7px 7px, calc(100% - 7px) 7px, 7px calc(100% - 7px), calc(100% - 7px) calc(100% - 7px), 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+.btn-block-ghost {
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 2px, transparent 2px 70px),
+    linear-gradient(180deg, var(--wood-dark-1) 0%, var(--wood-dark-2) 55%, var(--wood-dark-3) 100%);
+  border-color: rgba(201, 151, 63, 0.75);
+}
+.btn-block:hover, .btn-block-ghost:hover { filter: brightness(1.08); }
+.btn-block:active, .btn-block-ghost:active {
+  transform: translateY(3px);
+  box-shadow: inset 0 3px 0 rgba(255, 248, 220, 0.5), inset 0 -3px 0 rgba(84, 56, 24, 0.45), 0 1px 0 rgba(36, 26, 14, 0.85), 0 6px 14px rgba(0, 0, 0, 0.4);
+}
+/* ícone em quadradinho escuro com desenho dourado */
+.btn-block-icon {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 13px;
+  border: 1.5px solid rgba(232, 196, 118, 0.7);
+  background: linear-gradient(180deg, rgba(56, 38, 18, 0.92), rgba(38, 26, 13, 0.95));
+  color: var(--gold-soft);
+  box-shadow: inset 0 2px 0 rgba(255, 240, 200, 0.28), inset 0 -3px 0 rgba(0, 0, 0, 0.5);
+}
+
+/* Ação principal verde-musgo: Jogar, Entregar, Confirmar */
+.btn-play {
+  position: relative;
+  font-family: var(--font-block);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fdf6da;
+  text-shadow: 0 2px 0 rgba(38, 48, 14, 0.55);
+  background:
+    repeating-linear-gradient(90deg, rgba(38, 48, 14, 0.12) 0 2px, transparent 2px 64px),
+    linear-gradient(180deg, var(--moss-1) 0%, var(--moss-2) 55%, var(--moss-3) 100%);
+  border: 2px solid rgba(240, 205, 130, 0.8);
+  border-radius: 16px;
+  box-shadow: inset 0 3px 0 rgba(255, 248, 220, 0.5), inset 0 -5px 0 rgba(38, 48, 14, 0.45), var(--shadow-btn);
+  transition: filter 0.12s ease, transform 0.08s ease, box-shadow 0.08s ease;
+}
+.btn-play:hover { filter: brightness(1.09); }
+.btn-play:active { transform: translateY(3px); box-shadow: inset 0 3px 0 rgba(255,248,220,0.45), 0 1px 0 rgba(36,26,14,0.85), 0 6px 14px rgba(0,0,0,0.4); }
+.btn-play:disabled { filter: grayscale(0.55) brightness(0.78); cursor: not-allowed; }
+.btn-play:focus-visible { outline: 3px solid var(--accent-bright); outline-offset: 2px; }
+
+/* Cartão da tela principal (Seus mundos) e linha de cada mundo */
+.menu-card {
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.04) 0 2px, transparent 2px 90px),
+    linear-gradient(165deg, rgba(84, 62, 38, 0.9) 0%, var(--parchment-card) 60%, rgba(50, 36, 21, 0.92) 100%);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  backdrop-filter: blur(10px) saturate(1.2);
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-card);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.3), var(--shadow-soft);
+  color: var(--text);
+}
+.world-row {
+  background: linear-gradient(160deg, rgba(0, 0, 0, 0.26), rgba(0, 0, 0, 0.16));
+  border: 1px solid rgba(232, 196, 118, 0.28);
+  border-radius: 18px;
+}
+.world-thumb {
+  border: 2px solid rgba(232, 196, 118, 0.75);
+  border-radius: 14px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+/* Coluna do menu: celular aprovado; telas maiores ganham respiro
+   sem esticar (banner do nome ocupa o topo, menu centralizado). */
+.menu-column { width: min(100%, 600px); }
+@media (min-width: 768px) {
+  .menu-column { width: min(100%, 680px); }
+}
+@media (min-width: 1280px) {
+  .menu-column { width: min(100%, 720px); }
+}
+
+/* Logotipo: placa em arco com moldura de madeira dourada */
+.maloria-logo {
+  width: min(100%, 600px);
+  padding: 9px;
+  border-radius: 50% 50% 24px 24px / 104px 104px 24px 24px;
+  background:
+    repeating-linear-gradient(90deg, rgba(46, 33, 16, 0.14) 0 2px, transparent 2px 84px),
+    linear-gradient(180deg, var(--wood-gold-1) 0%, var(--wood-gold-2) 55%, var(--wood-gold-3) 100%);
+  border: 2px solid rgba(122, 84, 38, 0.95);
+  box-shadow: inset 0 3px 0 rgba(255, 248, 220, 0.65), inset 0 -6px 0 rgba(84, 56, 24, 0.5), 0 18px 42px rgba(0, 0, 0, 0.5);
+}
+.maloria-sky {
+  border: none;
+  border-radius: 50% 50% 17px 17px / 96px 96px 17px 17px;
+  box-shadow: inset 0 0 0 2px rgba(43, 30, 18, 0.3), inset 0 -26px 34px rgba(20, 14, 8, 0.32);
+}
+.maloria-name {
+  color: #fdf3d8;
+  text-shadow:
+    0 3px 0 #c9973f,
+    0 6px 0 rgba(94, 62, 24, 0.95),
+    0 12px 26px rgba(10, 8, 4, 0.65);
+}
+/* grama pixel com dentinhos sobre a terra */
+.maloria-ground {
+  height: 26px;
+  background:
+    repeating-linear-gradient(90deg, #7db356 0 4px, #5d8f43 4px 8px, transparent 8px 12px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.18) 0 9px, transparent 9px 18px),
+    linear-gradient(180deg, #5d8f43 0 9px, #6e4c2a 9px 100%);
+  background-size: auto 12px, auto, auto;
+  background-repeat: repeat-x, repeat, no-repeat;
+}
+
+/* Telas maiores (tablet/PC): a faixa do nome completa a parte de
+   cima da tela — banner largo em vez do semicírculo — e o menu fica
+   centralizado embaixo (coluna .menu-column). Fácil de ajustar:
+   só este bloco muda o comportamento >=768px. */
+@media (min-width: 768px) {
+  .maloria-logo {
+    width: 100vw;
+    margin-inline: calc(50% - 50vw);
+    margin-top: -2.5rem;
+    padding: 0 0 10px;
+    border: none;
+    border-bottom: 3px solid rgba(122, 84, 38, 0.95);
+    border-radius: 0 0 34px 34px;
+    box-shadow: inset 0 -6px 0 rgba(84, 56, 24, 0.45), 0 18px 42px rgba(0, 0, 0, 0.45);
+  }
+  .maloria-sky {
+    height: clamp(210px, 30vh, 280px);
+    border-radius: 0 0 26px 26px;
+  }
+  .maloria-name {
+    font-size: clamp(4rem, 9vw, 6.5rem);
+    padding-bottom: 22px;
+  }
+  .maloria-ground { height: 34px; }
+  .maloria-hill { height: 64px; }
+}
+@media (min-width: 1280px) {
+  .maloria-sky { height: clamp(240px, 32vh, 320px); }
+  .maloria-name { font-size: clamp(5rem, 7.5vw, 7.5rem); }
+}
+
+
+/* ==================================================================
+   Design Maloria em TODOS os menus (rodada 2026-12-15): o mesmo
+   sistema da tela principal — madeira dourada/escura, pergaminho
+   marrom translúcido, verde-musgo nas ações principais, fio e
+   pregos dourados, raios/sombras dos tokens — aplicado a HUD, doca,
+   gavetas, Construir, Cartas, configurações, seleção, criação,
+   importar/exportar/backups, diálogos, toasts, confirmação,
+   minimapa e medidor. Só visual: mecânicas e alvos intactos.
+   ================================================================== */
+
+/* HUD superior e doca inferior: tábua com fio de ouro na borda do mapa */
+.hud-bar {
+  border-bottom: 2px solid rgba(122, 84, 38, 0.9);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.3), inset 0 -2px 0 rgba(232, 196, 118, 0.35), 0 10px 26px rgba(0, 0, 0, 0.4);
+}
+.dock-nav {
+  border-top: 2px solid rgba(122, 84, 38, 0.9);
+  box-shadow: inset 0 2px 0 rgba(232, 196, 118, 0.35), 0 -10px 26px rgba(0, 0, 0, 0.4);
+}
+.dock-nav button[aria-pressed="true"] {
+  background: linear-gradient(180deg, rgba(143, 174, 74, 0.5), rgba(79, 102, 35, 0.55));
+  color: #fdf6da;
+  box-shadow: inset 0 3px 0 var(--gold-soft);
+}
+/* abas da gaveta de governo: ativa em verde-musgo com fio dourado */
+.tab-nav button[aria-pressed="true"] {
+  background: linear-gradient(180deg, var(--moss-1), var(--moss-2) 60%, var(--moss-3));
+  border-color: var(--gold-soft);
+  color: #fdf6da;
+  text-shadow: 0 1px 2px rgba(38, 48, 14, 0.6);
+}
+
+/* Controle de tempo: pausa/velocidade e o popover do celular */
+.speed-btn { color: var(--parchment-dim); transition: background 0.12s ease, color 0.12s ease; }
+.speed-btn:hover { color: #fff6dd; }
+.speed-btn-active {
+  background: linear-gradient(180deg, var(--moss-1), var(--moss-2) 60%, var(--moss-3));
+  color: #fdf6da;
+  box-shadow: inset 0 2px 0 rgba(255, 248, 220, 0.55), inset 0 -3px 0 rgba(38, 48, 14, 0.5), 0 0 0 1.5px rgba(240, 205, 130, 0.8);
+  text-shadow: 0 1px 2px rgba(38, 48, 14, 0.6);
+}
+.speed-popover { border-radius: var(--radius-card); }
+.speed-option-active, .btn-ghost.speed-option-active {
+  background: linear-gradient(180deg, var(--moss-1), var(--moss-2) 60%, var(--moss-3));
+  border-color: var(--gold-soft);
+  color: #fdf6da;
+  text-shadow: 0 1px 2px rgba(38, 48, 14, 0.6);
+  box-shadow: inset 0 2px 0 rgba(255, 248, 220, 0.5), inset 0 -3px 0 rgba(38, 48, 14, 0.45), 0 3px 0 rgba(36, 26, 14, 0.7);
+}
+
+/* Card "Como Maloria funciona" (substitui o manual na tela inicial) */
+.about-card { border-radius: var(--radius-card); }
+.about-icon {
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1.5px solid rgba(232, 196, 118, 0.65);
+  background: linear-gradient(180deg, rgba(56, 38, 18, 0.92), rgba(38, 26, 13, 0.95));
+  color: var(--gold-soft);
+  box-shadow: inset 0 2px 0 rgba(255, 240, 200, 0.28), inset 0 -3px 0 rgba(0, 0, 0, 0.5);
+}
+
+/* Toast, barra de confirmação, minimapa e medidor no mesmo sistema */
+.toast-pill {
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.05) 0 2px, transparent 2px 80px),
+    linear-gradient(165deg, rgba(92, 66, 38, 0.96), rgba(52, 37, 21, 0.97));
+  border: 1.5px solid var(--gold-line);
+  border-radius: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.32), var(--shadow-soft);
+}
+.confirm-bar { border-radius: var(--radius-card); }
+.minimap-btn {
+  border: 2px solid rgba(232, 196, 118, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 243, 214, 0.35), 0 4px 0 rgba(43, 30, 18, 0.55), 0 10px 22px rgba(0, 0, 0, 0.42);
+}
+.perf-meter {
+  background: linear-gradient(160deg, rgba(0, 0, 0, 0.34), rgba(0, 0, 0, 0.22));
+  border: 1px solid rgba(232, 196, 118, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.14);
+}
+
+/* Gavetas/painéis/diálogos: cantos e fio consistentes em qualquer menu */
+.panel-leather, .glass-panel { border-radius: var(--radius-card); }
+header.panel-leather, nav.panel-leather { border-radius: 0; }
+[role="dialog"] .panel-leather { border-radius: var(--radius-card); }
+
+/* Campos de texto, seleção e controles dentro de qualquer menu */
+.panel-leather input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+.glass-panel input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+.menu-card input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+.panel-leather select, .glass-panel select,
+.panel-leather textarea, .glass-panel textarea {
+  background: linear-gradient(160deg, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.3));
+  border: 1.5px solid rgba(232, 196, 118, 0.45);
+  border-radius: 13px;
+  color: var(--text);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.panel-leather input:focus, .glass-panel input:focus, .menu-card input:focus,
+.panel-leather select:focus, .glass-panel select:focus,
+.panel-leather textarea:focus, .glass-panel textarea:focus {
+  border-color: var(--gold-soft);
+  outline: 2px solid rgba(240, 205, 130, 0.45);
+  outline-offset: 1px;
+}
+input[type="checkbox"], input[type="radio"] { accent-color: var(--moss-2); }
+input[type="range"] { accent-color: var(--wood-gold-2); }
+
+/* Títulos de seção dentro dos menus: fio dourado discreto embaixo */
+.panel-leather h3.font-display, .glass-panel h3.font-display {
+  text-shadow: 0 1px 0 rgba(46, 33, 16, 0.6);
+}
+/* Central de Cartas encosta na borda direita: só os cantos de dentro arredondam */
+.panel-leather.border-l { border-radius: var(--radius-card) 0 0 var(--radius-card); }

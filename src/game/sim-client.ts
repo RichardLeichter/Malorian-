@@ -156,7 +156,7 @@ function ensureWorker(): Worker | null {
     // Se o navegador bloquear, o erro cai no fallback declarado.
     worker = new Worker(new URL("./sim-worker.ts", import.meta.url), {
       type: "module",
-      name: "malorian-simulacao",
+      name: "maloria-simulacao",
     });
   } catch (err) {
     failWorker(err instanceof Error ? err.message : "Worker bloqueado pelo navegador");

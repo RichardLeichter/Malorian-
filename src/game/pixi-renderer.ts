@@ -1,4 +1,4 @@
-// Renderizador PixiJS do Malorian (modo GPU/WebGL).
+// Renderizador PixiJS do Maloria (modo GPU/WebGL).
 //
 // A cena é a mesma do Canvas 2D — mesma câmera, mesmos agentes,
 // mesmos chunks — mas composta na GPU:

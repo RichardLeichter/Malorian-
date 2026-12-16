@@ -66,7 +66,6 @@ type GameState, type JobId, type ToolKind, type ZoneKind,
 import { Renderer, FISHING_SPOTS, type AgentInfo, type MapLayer, type QualityMode } from "./game/render";
 import { advanceGameDays, isSimTickPending, runPlayerCommand, simDiagnostics, warmSimWorker } from "./game/sim-client";
 import { AmbientSound } from "./game/sound";
-import { MANUAL } from "./game/manual";
 
 // Ritmo de senhorio de verdade: 1 dia completo (madrugada, amanhecer,
 // manhã, tarde, entardecer e noite) = 10 minutos reais no 1x — a estação
@@ -74,6 +73,16 @@ import { MANUAL } from "./game/manual";
 // e 30x (dia de 20s, estação de ~10min) atravessa a estação inteira.
 const DAY_SECONDS = 600;
 type Speed = 0 | 1 | 2 | 4 | 12 | 30;
+// Todas as velocidades num lugar só: HUD (fileira no desktop, popover
+// no celular) e aba Menu leem daqui — nenhuma opção some por largura.
+const SPEED_OPTIONS: { value: Speed; label: string; hint: string; aria: string; title: string }[] = [
+  { value: 0, label: "Pausa", hint: "tempo parado", aria: "Pausar o tempo", title: "Pausar (espaço)" },
+  { value: 1, label: "1x", hint: "dia de 10min", aria: "Velocidade normal: um dia a cada 10 minutos reais, estação de cerca de 5 horas", title: "1x · dia = 10min, estação ≈ 5h (tecla 1)" },
+  { value: 2, label: "2x", hint: "dia de 5min", aria: "Velocidade dupla: dia de 5 minutos, estação de cerca de 2 horas e meia", title: "2x · dia = 5min, estação ≈ 2h30 (tecla 2)" },
+  { value: 4, label: "4x", hint: "dia de 2min30", aria: "Velocidade quádrupla: dia de 2 minutos e meio, estação de cerca de 1 hora e 15", title: "4x · dia = 2min30, estação ≈ 1h15 (tecla 3)" },
+  { value: 12, label: "12x", hint: "dia de 50s", aria: "Velocidade alta: dia de 50 segundos, estação de cerca de 25 minutos", title: "12x · dia = 50s, estação ≈ 25min (tecla 4)" },
+  { value: 30, label: "30x", hint: "estação em ~10min", aria: "Velocidade máxima: dia de 20 segundos, estação de cerca de 10 minutos, para atravessar a estação", title: "30x · dia = 20s, estação ≈ 10min (tecla 5)" },
+];
 // Fase do dia a partir da hora do reino (0..24)
 function dayPhase(hour: number): { name: string; icon: "moon" | "sunrise" | "sun" | "sunset" } {
   if (hour < 5.5) return { name: "Madrugada", icon: "moon" };
@@ -224,6 +233,7 @@ let activeRenderer: Renderer | null = null;
 // Cópia local de emergência do save: escrita síncrona a cada ação e ao
 // esconder/fechar a aba. Se o servidor não confirmar a tempo, a tela
 // inicial oferece recuperar esta cópia — progresso não some no ar.
+// Chave antiga mantida: a cópia de emergência de quem já joga está nela.
 const LOCAL_SAVE_KEY = "malorian-save-backup-v1";
 interface LocalSaveCopy {
   worldId: number | null; name: string; state: string;
@@ -281,7 +291,6 @@ export function App() {
     try { localStorage.setItem("malorian-qualidade", mode); } catch { /* vale na visita */ }
   }, []);
   const [screen, setScreen] = useState<"menu" | "game">("menu");
-  const [manualOpen, setManualOpen] = useState(false);
   const gameRef = useRef<GameState | null>(null);
   const [snap, setSnap] = useState<GameState | null>(null);
   const [speed, setSpeed] = useState<Speed>(1);
@@ -419,7 +428,6 @@ export function App() {
     setSelected(null);
     setPanelOpen(false); // mapa livre: a gaveta só abre quando o jogador pede
     setInboxOpen(false);
-    setManualOpen(false);
     if (fresh || !inboxSeeded.current) {
       inboxSeeded.current = true;
       setNotices((prev) => (!fresh && prev.length) ? prev : [
@@ -563,7 +571,6 @@ export function App() {
           openingId={openingId}
           onPlay={(id) => void playWorld(id)}
           onNew={newWorldGame}
-          onManual={() => setManualOpen(true)}
           onRename={(id, name) => {
             void api.renameWorld({ id, name }).then(() => {
               if (activeWorldIdRef.current === id) activeWorldNameRef.current = name;
@@ -629,7 +636,6 @@ export function App() {
             onToast={pushToasts}
           />
         )}
-        {manualOpen && <ManualView onClose={() => setManualOpen(false)} />}
         <FeedbackPill feedback={feedback} />
       </>
     );
@@ -653,8 +659,6 @@ export function App() {
         refreshSnap={refreshSnap}
         autosave={autosave}
         saveNote={saveNote}
-        onManual={() => setManualOpen(true)}
-        manualOpen={manualOpen}
         autoPause={autoPause}
         setAutoPause={setAutoPause}
         onExitToMenu={() => { setScreen("menu"); void queryClient.invalidateQueries({ queryKey: ["worlds"] }); }}
@@ -677,7 +681,6 @@ export function App() {
           onGoTab={(tabId) => { setTab(tabId); setPanelOpen(true); setInboxOpen(false); }}
         />
       )}
-      {manualOpen && <ManualView onClose={() => setManualOpen(false)} />}
       <FeedbackPill feedback={feedback} />
     </>
   );
@@ -688,7 +691,7 @@ function FeedbackPill({ feedback }: { feedback: { id: number; text: string } | n
   return (
     <div
       key={feedback.id}
-      className="toast-in pointer-events-none fixed bottom-[calc(148px+env(safe-area-inset-bottom))] left-1/2 z-[70] flex w-max max-w-[min(92vw,430px)] -translate-x-1/2 items-center gap-2 rounded-2xl border border-[#8a6a45]/70 bg-[#2b2118]/94 py-2.5 pl-3 pr-4 shadow-xl backdrop-blur-md md:bottom-6"
+      className="toast-pill toast-in pointer-events-none fixed bottom-[calc(148px+env(safe-area-inset-bottom))] left-1/2 z-[70] flex w-max max-w-[min(92vw,430px)] -translate-x-1/2 items-center gap-2 rounded-2xl border border-[#8a6a45]/70 bg-[#2b2118]/94 py-2.5 pl-3 pr-4 shadow-xl backdrop-blur-md md:bottom-6"
       role="status" aria-live="polite"
     >
       <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-bright)]" aria-hidden />
@@ -784,13 +787,13 @@ function WorldBackdrop(props: {
       width={920}
       height={644}
       role="img"
-      aria-label="Mapa de um mundo de Malorian: biomas, rios, costa e o ponto dourado onde a vila nasce"
+      aria-label="Mapa de um mundo de Maloria: biomas, rios, costa e o ponto dourado onde a vila nasce"
       className="backdrop-drift backdrop-in absolute inset-0 h-full w-full object-cover"
     />
   );
 }
 
-// Logotipo do jogo: MALORIAN em fonte quadrada de blocos, com um mini
+// Logotipo do jogo: MALORIA em fonte quadrada de blocos, com um mini
 // ciclo diurno atrás do nome — sol quadrado nascendo, atravessando por
 // trás das letras e se pondo; lua quadrada no caminho oposto, céu
 // mudando de cor e estrelas à noite (animação em theme.css).
@@ -801,28 +804,28 @@ const LOGO_STARS: Array<[number, number, number, number]> = [
   [92, 20, 3, 1.5], [12, 48, 2, 1.0], [88, 46, 2, 0.7], [50, 38, 2, 1.9],
 ];
 
-function MalorianLogo() {
+function MaloriaLogo() {
   return (
-    <div className="malorian-logo">
-      <div className="malorian-sky" aria-hidden="true">
-        <div className="malorian-stars">
+    <div className="maloria-logo">
+      <div className="maloria-sky" aria-hidden="true">
+        <div className="maloria-stars">
           {LOGO_STARS.map(([left, top, size, delay], i) => (
             <span
               key={i}
-              className="malorian-star"
+              className="maloria-star"
               style={{ left: `${left}%`, top: `${top}%`, width: size, height: size, animationDelay: `${delay}s` }}
             />
           ))}
         </div>
-        <div className="malorian-sun" />
-        <div className="malorian-moon" />
-        <div className="malorian-cloud malorian-cloud-1" />
-        <div className="malorian-cloud malorian-cloud-2" />
-        <div className="malorian-hill malorian-hill-left" />
-        <div className="malorian-hill malorian-hill-right" />
-        <div className="malorian-ground" />
+        <div className="maloria-sun" />
+        <div className="maloria-moon" />
+        <div className="maloria-cloud maloria-cloud-1" />
+        <div className="maloria-cloud maloria-cloud-2" />
+        <div className="maloria-hill maloria-hill-left" />
+        <div className="maloria-hill maloria-hill-right" />
+        <div className="maloria-ground" />
       </div>
-      <h1 className="malorian-name">MALORIAN</h1>
+      <h1 className="maloria-name">MALORIA</h1>
     </div>
   );
 }
@@ -942,6 +945,38 @@ function OpenErrorPanel(props: {
   );
 }
 
+
+// Card que substitui o antigo manual: o essencial de como o mundo de
+// Maloria funciona, em poucas linhas, no mesmo design da tela inicial.
+function AboutMaloriaCard() {
+  const rows: [typeof Crown, string, string][] = [
+    [Crown, "Você governa", "um reino vivo que anda pelas estações — cada uma muda o que a terra dá e o que o povo precisa."],
+    [Users, "O povo trabalha", "aldeões plantam, colhem, constroem, caçam e trazem pedidos para você decidir."],
+    [Sprout, "Construa a vila", "demarque campos, levante casas e feche um cercado: animais só moram dentro dele, e os vaqueiros capturam os selvagens."],
+    [Coins, "Cuide das contas", "comida, madeira e ouro sustentam o reino — celeiro cheio no outono é inverno tranquilo."],
+    [Mail, "Ouça as cartas", "pedidos, problemas e festas chegam na Central de Cartas, no sino."],
+    [CalendarDays, "O ano gira", "primavera planta, verão cresce, outono colhe, inverno cobra. E o reino segue, estação após estação."],
+  ];
+  return (
+    <section aria-label="Como o mundo de Maloria funciona" className="menu-card about-card p-4">
+      <h2 className="flex items-center gap-2 px-0.5 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
+        <Sparkles className="h-4.5 w-4.5 shrink-0 text-[var(--accent-bright)]" aria-hidden />
+        Como Maloria funciona
+      </h2>
+      <ul className="mt-2.5 space-y-2">
+        {rows.map(([Icon, title, text]) => (
+          <li key={title} className="flex items-start gap-2.5">
+            <span className="about-icon" aria-hidden><Icon className="h-4 w-4" /></span>
+            <p className="min-w-0 text-[13px] font-medium leading-snug text-[var(--parchment-dim)]">
+              <strong className="font-black text-[var(--text)]">{title}: </strong>{text}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 // Tela inicial limpa estilo Minecraft: logotipo, continuar o mundo mais
 // recente, a lista de mundos salvos (miniatura, nome, resumo e última
 // vez jogado) e criar mundo novo. Sem seed à vista: seed mora nas
@@ -953,7 +988,6 @@ function MenuScreen(props: {
   openingId: number | null;
   onPlay: (id: number) => void;
   onNew: (g: GameState) => void;
-  onManual: () => void;
   onRename: (id: number, name: string) => void;
   onDuplicate: (id: number) => void;
   onDelete: (id: number) => void;
@@ -1031,9 +1065,9 @@ function MenuScreen(props: {
         {fs ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize className="h-4 w-4" aria-hidden />}
         {fs ? "Sair" : "Tela cheia"}
       </button>
-      <div className="relative mx-auto flex w-full max-w-xl flex-1 flex-col justify-end px-3 pb-safe pt-safe sm:px-4">
+      <div className="menu-column relative mx-auto flex flex-1 flex-col justify-end px-3 pb-safe pt-safe sm:px-4">
         <div className="pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-10 md:pb-10">
-          <MalorianLogo />
+          <MaloriaLogo />
 
           {props.loading && (
             <p className="mt-6 text-center font-semibold text-[#e8d9b0]">Carregando seus mundos…</p>
@@ -1069,11 +1103,11 @@ function MenuScreen(props: {
               {latest && (
                 <button type="button" disabled={props.openingId !== null}
                   onClick={() => { immersive(); props.onPlay(latest.id); }}
-                  className="btn-block flex w-full items-center gap-3 px-4 py-3.5 text-left text-[15px] leading-tight disabled:opacity-70 sm:text-[17px]"
+                  className="btn-block flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] leading-tight disabled:opacity-70 sm:text-[17px]"
                   aria-label={`Continuar o reinado de ${latest.name}: ${latest.summary.replace(/\balmas\b/g, "aldeões")}`}>
                   <span className="btn-block-icon" aria-hidden><Play className="h-5 w-5" /></span>
                   <span className="min-w-0 flex-1">
-                    <span className="block leading-tight">{props.openingId === latest.id ? "Abrindo…" : `Continuar · ${latest.name}`}</span>
+                    <span className="block uppercase leading-tight tracking-wide">{props.openingId === latest.id ? "Abrindo…" : `Continuar · ${latest.name}`}</span>
                     <span className="btn-block-sub mt-0.5 block text-[13px] font-semibold leading-snug opacity-90">
                       {latest.summary.replace(/\balmas\b/g, "aldeões")}
                     </span>
@@ -1085,19 +1119,19 @@ function MenuScreen(props: {
               )}
 
               {props.worlds.length > 0 && (
-                <section aria-label="Seus mundos salvos" className="glass-panel rounded-2xl p-2.5">
-                  <h2 className="px-1 pb-1.5 font-display text-[15px] font-bold">
+                <section aria-label="Seus mundos salvos" className="menu-card p-3.5">
+                  <h2 className="px-1 pb-2.5 font-display text-[15px] font-bold uppercase tracking-[0.08em]">
                     Seus mundos <span className="text-[var(--dim)]">({props.worlds.length})</span>
                   </h2>
                   <ul className="scroll-thin max-h-[42dvh] space-y-2 overflow-y-auto pr-0.5 sm:max-h-[36dvh]">
                     {props.worlds.map((world) => (
-                      <li key={world.id} className="rounded-xl bg-black/30 p-2">
+                      <li key={world.id} className="world-row p-2.5">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
                           {world.thumbnail ? (
                             <img src={world.thumbnail} alt={`Foto do mundo ${world.name}`}
-                              className="h-16 w-[104px] shrink-0 rounded-lg border border-[rgba(201,151,63,0.5)] object-cover sm:h-[54px] sm:w-24" />
+                              className="world-thumb h-20 w-[124px] shrink-0 object-cover sm:h-[72px] sm:w-[116px]" />
                           ) : (
-                            <span aria-hidden className="grid h-16 w-[104px] shrink-0 place-items-center rounded-lg border border-[rgba(201,151,63,0.5)] bg-[linear-gradient(160deg,#3f5a34,#2a3d24)] sm:h-[54px] sm:w-24">
+                            <span aria-hidden className="world-thumb grid h-20 w-[124px] shrink-0 place-items-center bg-[linear-gradient(160deg,#3f5a34,#2a3d24)] sm:h-[72px] sm:w-[116px]">
                               <Globe2 className="h-6 w-6 text-[#a8d86a]" />
                             </span>
                           )}
@@ -1111,7 +1145,7 @@ function MenuScreen(props: {
                           <button type="button" disabled={props.openingId !== null}
                             onClick={() => { immersive(); props.onPlay(world.id); }}
                             aria-label={`Jogar no mundo ${world.name}`}
-                            className="btn-block flex w-full shrink-0 items-center justify-center gap-1.5 px-3.5 py-2.5 text-[14px] disabled:opacity-70 min-[520px]:w-auto">
+                            className="btn-play flex w-full shrink-0 items-center justify-center gap-1.5 px-5 py-3 text-[14px] uppercase disabled:opacity-70 min-[520px]:w-auto">
                             <Play className="h-4 w-4" aria-hidden /> {props.openingId === world.id ? "Abrindo…" : "Jogar"}
                           </button>
                         </div>
@@ -1190,28 +1224,22 @@ function MenuScreen(props: {
               )}
 
               <button type="button" onClick={() => setShowNew(true)}
-                className={`${latest ? "btn-block-ghost" : "btn-block"} flex w-full items-center gap-3 px-4 py-3.5 text-left text-[15px] leading-tight sm:text-[17px]`}>
+                className={`${latest ? "btn-block-ghost" : "btn-block"} flex w-full items-center gap-3.5 px-5 py-4 text-left text-[15px] uppercase leading-tight tracking-wide sm:text-[17px]`}>
                 <span className="btn-block-icon" aria-hidden><Crown className="h-5 w-5" /></span>
                 <span className="min-w-0 flex-1">{latest ? "Criar mundo novo" : "Começar a governar"}</span>
               </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={props.onManual}
-                  className="btn-block-ghost flex items-center justify-center gap-2.5 px-3 py-3 text-center text-[13.5px] leading-tight sm:gap-3 sm:px-4 sm:text-[15px]">
-                  <span className="btn-block-icon" aria-hidden><BookOpen className="h-5 w-5" /></span>
-                  <span className="min-w-0">Manual</span>
-                </button>
-                <label className="btn-block-ghost flex cursor-pointer items-center justify-center gap-2.5 px-3 py-3 text-center text-[13.5px] leading-tight sm:gap-3 sm:px-4 sm:text-[15px]">
-                  <span className="btn-block-icon" aria-hidden><Upload className="h-5 w-5" /></span>
-                  <span className="min-w-0">Importar mundo</span>
-                  <input type="file" accept="application/json,.json" className="sr-only"
-                    aria-label="Importar mundo de arquivo JSON para a lista"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) props.onImport(f);
-                      e.target.value = "";
-                    }} />
-                </label>
-              </div>
+              <label className="btn-block-ghost flex w-full cursor-pointer items-center justify-center gap-3 px-4 py-3.5 text-center text-[14px] uppercase leading-tight tracking-wide sm:text-[15px]">
+                <span className="btn-block-icon" aria-hidden><Upload className="h-5 w-5" /></span>
+                <span className="min-w-0">Importar mundo</span>
+                <input type="file" accept="application/json,.json" className="sr-only"
+                  aria-label="Importar mundo de arquivo JSON para a lista"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) props.onImport(f);
+                    e.target.value = "";
+                  }} />
+              </label>
+              <AboutMaloriaCard />
             </div>
           )}
 
@@ -1471,7 +1499,7 @@ function InboxPanel(props: {
                         <button type="button" disabled={!can}
                           onClick={() => props.doAction((g) => fulfillRequest(g, r.id))}
                           aria-label={`Entregar ${requestNeedLabel(r)} para ${r.from}`}
-                          className="btn-royal flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px]">
+                          className="btn-play flex flex-1 items-center justify-center gap-1.5 px-3 py-3 text-[13px]">
                           <Check className="h-4 w-4" aria-hidden /> Entregar
                         </button>
                         <button type="button"
@@ -1669,8 +1697,6 @@ interface GameScreenProps {
   renderMode: RenderMode;
   setRenderMode: (mode: RenderMode) => void;
   saveNote: string;
-  onManual: () => void;
-  manualOpen: boolean;
   onExitToMenu: () => void;
   onNewGame: (g: GameState) => void;
   autoPause: AutoPause;
@@ -2698,6 +2724,7 @@ function GameScreen(props: GameScreenProps) {
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [objectiveHidden, setObjectiveHidden] = useState(false);
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [minimapOpen, setMinimapOpen] = useState(() => {
     try { return localStorage.getItem("reino-minimap") !== "0"; } catch { return true; }
   });
@@ -2709,7 +2736,8 @@ function GameScreen(props: GameScreenProps) {
   const fishingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Um menu flutuante por vez: abrir qualquer um fecha todos os outros.
   // Era assim que menus ficavam presos sobrepostos sem fechar.
-  const closeFloating = (except?: "build" | "map" | "resources" | "selection" | "panel" | "fishing") => {
+  const closeFloating = (except?: "build" | "map" | "resources" | "selection" | "panel" | "fishing" | "speed") => {
+    if (except !== "speed") setSpeedMenuOpen(false);
     if (except !== "build") setBuildMenuOpen(false);
     if (except !== "map") setMapMenuOpen(false);
     if (except !== "resources") setResourcesOpen(false);
@@ -2753,11 +2781,9 @@ function GameScreen(props: GameScreenProps) {
   if (!soundRef.current) soundRef.current = new AmbientSound();
   const [soundOn, setSoundOn] = useState(soundRef.current.enabled);
   const pendingDemolishRef = useRef<string | null>(null);
-  const { snap, gameRef, speed, manualOpen } = props;
+  const { snap, gameRef, speed } = props;
   const speedRef = useRef(speed);
   speedRef.current = speed;
-  const manualRef = useRef(manualOpen);
-  manualRef.current = manualOpen;
   const selectedRef = useRef(props.selected);
   selectedRef.current = props.selected;
   const pushRef = useRef(props.notify);
@@ -2807,7 +2833,7 @@ function GameScreen(props: GameScreenProps) {
       const simT0 = performance.now();
       const g = gameRef.current;
       if (!g) return;
-      const blocked = manualRef.current || g.pendingEvent !== null ||
+      const blocked = g.pendingEvent !== null ||
         (g.gameOver !== null && !g.continueSandbox);
       const effSpeed = blocked ? 0 : speedRef.current;
       if (effSpeed > 0) {
@@ -2891,10 +2917,10 @@ function GameScreen(props: GameScreenProps) {
         perfStore.simMs = perfStore.simMs * 0.9 + simMs * 0.1;
         perfStore.simWorstMs = Math.max(simMs, perfStore.simWorstMs * 0.995);
       }
-      // manual ou mapa grande cobrindo tudo: não desenha o canvas de
-      // baixo (a simulação segue; o desenho volta ao fechar)
+      // mapa grande cobrindo tudo: não desenha o canvas de baixo
+      // (a simulação segue; o desenho volta ao fechar)
       renderer.simTickPending = isSimTickPending();
-      const covered = manualRef.current || journeyOpenRef.current;
+      const covered = journeyOpenRef.current;
       if (!covered) {
         const drawT0 = performance.now();
         const frameDt = dt * (effSpeed === 0 ? 0.35 : Math.min(effSpeed, 2));
@@ -3649,6 +3675,7 @@ function GameScreen(props: GameScreenProps) {
         else if (fishing) closeFishing();
         else if (buildMenuOpen) setBuildMenuOpen(false);
         else if (mapMenuOpen) setMapMenuOpen(false);
+        else if (speedMenuOpen) setSpeedMenuOpen(false);
         else if (resourcesOpen) setResourcesOpen(false);
         else if (layerMenuOpen) setLayerMenuOpen(false);
         else if (props.selected) props.setSelected(null);
@@ -3690,7 +3717,7 @@ function GameScreen(props: GameScreenProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [buildMenuOpen, layerMenuOpen, photo, props, fishing, mapMenuOpen, resourcesOpen, journeyOpen, gridMode]);
+  }, [buildMenuOpen, layerMenuOpen, photo, props, fishing, mapMenuOpen, resourcesOpen, journeyOpen, gridMode, speedMenuOpen]);
 
   if (!snap) return <div className="flex min-h-dvh items-center justify-center">Carregando o reino…</div>;
   const nextObjective = OBJECTIVES.find((o) => !snap.objectivesDone.includes(o.id));
@@ -3764,7 +3791,7 @@ function GameScreen(props: GameScreenProps) {
       onOpenBuildMenu={() => { closeFloating("build"); setBuildMenuOpen(true); }} />
   );
   const tabNav = (
-    <nav className="scroll-thin flex gap-1 overflow-x-auto p-2 pb-1" aria-label="Seções do governo">
+    <nav className="tab-nav scroll-thin flex gap-1 overflow-x-auto p-2 pb-1" aria-label="Seções do governo">
       {tabs.map((t) => (
         <button
           key={t.id} type="button" aria-pressed={props.tab === t.id}
@@ -3791,10 +3818,10 @@ function GameScreen(props: GameScreenProps) {
     <div className="relative flex h-dvh flex-col bg-[var(--bg)]">
       {/* barra superior enxuta: calendário, essencial e o sino.
           Todo o resto mora no botão de detalhes — o mapa respira. */}
-      <header className={`panel-leather relative z-30 px-2 pb-1.5 pt-safe md:px-3 ${photo ? "hidden" : ""}`}>
+      <header className={`hud-bar panel-leather relative z-30 px-2 pb-1.5 pt-safe md:px-3 ${photo ? "hidden" : ""}`}>
         <div className="flex items-center gap-1.5">
           <span className="font-block hidden shrink-0 text-[13px] font-bold tracking-[0.08em] text-[var(--accent-bright)] [text-shadow:0_2px_0_rgba(94,62,24,0.9)] lg:block" aria-hidden="true">
-            MALORIAN
+            MALORIA
           </span>
           <div className="flex min-w-0 items-center gap-1.5" title={`${tierName(snap)} · ${WEATHER_LABELS[snap.weather]?.name ?? snap.weather} · ${forecast(snap)}`}>
             <div className="min-w-0 leading-tight">
@@ -3841,31 +3868,65 @@ function GameScreen(props: GameScreenProps) {
           </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-1 min-[560px]:ml-0">
-            <div className="flex items-center rounded-full bg-black/30 p-0.5" role="group" aria-label="Velocidade do tempo">
-              <button type="button" aria-label="Pausar" title="Pausar (espaço)" aria-pressed={speed === 0} onClick={() => props.setSpeed(0)}
-                className={`grid h-10 min-w-9 place-items-center rounded-full px-1.5 ${speed === 0 ? "bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
-                <Pause className="h-4 w-4" aria-hidden />
-              </button>
-              <button type="button" aria-label="Velocidade normal: um dia a cada 10 minutos reais, estação de cerca de 5 horas" title="1x · dia = 10min, estação ≈ 5h (tecla 1)" aria-pressed={speed === 1} onClick={() => props.setSpeed(1)}
-                className={`grid h-10 min-w-9 place-items-center rounded-full px-1.5 ${speed === 1 ? "bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
-                <Play className="h-4 w-4" aria-hidden />
-              </button>
-              <button type="button" aria-label="Velocidade dupla: dia de 5 minutos, estação de cerca de 2 horas e meia" title="2x · dia = 5min, estação ≈ 2h30 (tecla 2)" aria-pressed={speed === 2} onClick={() => props.setSpeed(2)}
-                className={`h-10 min-w-9 rounded-full px-1.5 text-[11.5px] font-black ${speed === 2 ? "bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
-                2x
-              </button>
-              <button type="button" aria-label="Velocidade quádrupla: dia de 2 minutos e meio, estação de cerca de 1 hora e 15" title="4x · dia = 2min30, estação ≈ 1h15 (tecla 3)" aria-pressed={speed === 4} onClick={() => props.setSpeed(4)}
-                className={`hidden h-10 min-w-9 rounded-full px-1.5 text-[11.5px] font-black min-[480px]:block ${speed === 4 ? "bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
-                4x
-              </button>
-              <button type="button" aria-label="Velocidade alta: dia de 50 segundos, estação de cerca de 25 minutos" title="12x · dia = 50s, estação ≈ 25min (tecla 4)" aria-pressed={speed === 12} onClick={() => props.setSpeed(12)}
-                className={`hidden h-10 min-w-9 rounded-full px-1.5 text-[11.5px] font-black min-[520px]:block ${speed === 12 ? "bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
-                12x
-              </button>
-              <button type="button" aria-label="Velocidade máxima: dia de 20 segundos, estação de cerca de 10 minutos, para atravessar a estação" title="30x · dia = 20s, estação ≈ 10min (tecla 5)" aria-pressed={speed === 30} onClick={() => props.setSpeed(30)}
-                className={`hidden h-10 min-w-9 rounded-full px-1.5 text-[11.5px] font-black min-[680px]:block ${speed === 30 ? "bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
-                30x
-              </button>
+            {/* Tempo: no desktop a fileira inteira fica à vista; no
+                celular, pausa + velocidade atual abrem um popover com
+                TODAS as opções (4x/12x/30x não somem mais). */}
+            <div className="speed-control relative">
+              <div className="hidden items-center gap-0.5 rounded-full bg-black/30 p-0.5 min-[680px]:flex" role="group" aria-label="Velocidade do tempo">
+                {SPEED_OPTIONS.map((opt) => (
+                  <button key={opt.value} type="button" aria-label={opt.aria} title={opt.title}
+                    aria-pressed={speed === opt.value} onClick={() => props.setSpeed(opt.value)}
+                    className={`speed-btn grid h-10 min-w-9 place-items-center rounded-full px-1.5 text-[11.5px] font-black ${speed === opt.value ? "speed-btn-active" : ""}`}>
+                    {opt.value === 0 ? <Pause className="h-4 w-4" aria-hidden />
+                      : opt.value === 1 ? <Play className="h-4 w-4" aria-hidden /> : opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-0.5 rounded-full bg-black/30 p-0.5 min-[680px]:hidden" role="group" aria-label="Velocidade do tempo">
+                <button type="button" aria-label="Pausar o tempo" title="Pausar" aria-pressed={speed === 0}
+                  onClick={() => { props.setSpeed(0); setSpeedMenuOpen(false); }}
+                  className={`speed-btn grid h-10 min-w-10 place-items-center rounded-full px-1.5 ${speed === 0 ? "speed-btn-active" : ""}`}>
+                  <Pause className="h-4 w-4" aria-hidden />
+                </button>
+                <button type="button" aria-haspopup="true" aria-expanded={speedMenuOpen}
+                  aria-label={`Velocidade do tempo: ${speed === 0 ? "pausado" : `${speed}x`}. Tocar para escolher pausa, 1x, 2x, 4x, 12x ou 30x`}
+                  onClick={() => {
+                    if (speedMenuOpen) setSpeedMenuOpen(false);
+                    else { closeFloating("speed"); setSpeedMenuOpen(true); }
+                  }}
+                  className={`speed-btn flex h-10 min-w-14 items-center justify-center gap-0.5 rounded-full px-2 text-[12.5px] font-black ${speed > 0 ? "speed-btn-active" : ""}`}>
+                  {speed === 0 ? "Pausa" : `${speed}x`}
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${speedMenuOpen ? "rotate-180" : ""}`} aria-hidden />
+                </button>
+              </div>
+              {speedMenuOpen && (
+                <>
+                  <button type="button" aria-label="Fechar o menu de velocidade" onClick={() => setSpeedMenuOpen(false)}
+                    className="fixed inset-0 z-40 cursor-default" />
+                  <section className="speed-popover glass-panel modal-in absolute right-0 top-[calc(100%+8px)] z-50 w-[min(300px,calc(100vw-16px))] rounded-3xl p-3"
+                    role="dialog" aria-label="Escolher a velocidade do tempo">
+                    <h3 className="mb-2 flex items-center gap-1.5 px-0.5 font-display text-[13px] font-black uppercase tracking-wide">
+                      <Gauge className="h-4 w-4 text-[var(--accent-bright)]" aria-hidden /> Ritmo do reino
+                    </h3>
+                    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Velocidades do tempo">
+                      {SPEED_OPTIONS.map((opt) => (
+                        <button key={opt.value} type="button" aria-label={opt.aria} title={opt.title}
+                          aria-pressed={speed === opt.value}
+                          onClick={() => { props.setSpeed(opt.value); setSpeedMenuOpen(false); }}
+                          className={`speed-option btn-ghost min-h-11 rounded-2xl px-1.5 py-2 text-center ${speed === opt.value ? "speed-option-active" : ""}`}>
+                          <span className="flex items-center justify-center gap-1 text-[14px] font-black leading-tight">
+                            {opt.value === 0 ? <Pause className="h-3.5 w-3.5" aria-hidden /> : null}{opt.label}
+                          </span>
+                          <span className="mt-0.5 block text-[10.5px] font-semibold leading-tight opacity-80">{opt.hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mt-2 px-0.5 text-[11.5px] font-medium leading-snug text-[var(--dim)]">
+                      12x e 30x atravessam a espera: o reino avança de verdade, dia após dia.
+                    </p>
+                  </section>
+                </>
+              )}
             </div>
             <button type="button" aria-expanded={resourcesOpen}
               aria-label={resourcesOpen ? "Fechar detalhes dos recursos" : "Ver todos os recursos do reino"}
@@ -4215,7 +4276,7 @@ function GameScreen(props: GameScreenProps) {
                     type="button"
                     aria-label="Minimapa com névoa de exploração: toque para abrir o mapa do mundo em tela cheia"
                     title="Mapa do mundo (J)"
-                    className="glass relative overflow-hidden rounded-2xl p-0.5"
+                    className="minimap-btn glass relative overflow-hidden rounded-2xl p-0.5"
                     onClick={() => { closeFloating(); setJourneyOpen(true); }}
                   >
                     <canvas ref={minimapRef} width={126} height={88} className="block h-[52px] w-[76px] rounded-[14px] md:h-[66px] md:w-[96px]" aria-hidden />
@@ -4263,7 +4324,7 @@ function GameScreen(props: GameScreenProps) {
                   botões — a prévia continua visível no mapa atrás */}
               {pendingDraw && (
                 <section
-                  className="glass-panel modal-in absolute bottom-2 left-2 right-[68px] z-20 rounded-3xl p-3 md:left-1/2 md:right-auto md:w-[460px] md:-translate-x-1/2"
+                  className="confirm-bar glass-panel modal-in absolute bottom-2 left-2 right-[68px] z-20 rounded-3xl p-3 md:left-1/2 md:right-auto md:w-[460px] md:-translate-x-1/2"
                   aria-label="Confirmar o desenho no mapa"
                 >
                   <p className="text-[13.5px] font-black leading-snug">{pendingDraw.info}</p>
@@ -4284,7 +4345,7 @@ function GameScreen(props: GameScreenProps) {
                     </button>
                     <button type="button" onClick={confirmPendingDraw} disabled={!pendingDraw.ok}
                       aria-label={pendingDraw.ok ? `Confirmar: ${pendingDraw.info}` : `Não dá para confirmar: ${pendingDraw.reason}`}
-                      className="btn-royal flex min-h-11 flex-[1.4] items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13.5px]">
+                      className="btn-play flex min-h-11 flex-[1.4] items-center justify-center gap-1.5 px-3 py-2.5 text-[13.5px]">
                       <Check className="h-4.5 w-4.5" aria-hidden /> Confirmar
                     </button>
                   </div>
@@ -4410,7 +4471,7 @@ function GameScreen(props: GameScreenProps) {
         </section>
       )}
       {/* doca enxuta do celular: cinco destinos, o resto vive na gaveta */}
-      <nav className={`panel-leather z-20 flex pb-safe md:hidden ${photo ? "hidden" : ""}`} aria-label="Atalhos do governo">
+      <nav className={`dock-nav panel-leather z-20 flex pb-safe md:hidden ${photo ? "hidden" : ""}`} aria-label="Atalhos do governo">
         {([
           ["reino", "Reino", Crown],
           ["terra", "Terra", Beef],
@@ -6861,7 +6922,7 @@ function PerfMeter(props: { snap: GameState; quality: QualityMode; onToast: (tex
   ] : [];
   const copyDiagnostic = () => {
     const text = [
-      `Malorian diagnóstico · mundo ${size.label.toLowerCase()} ${size.width}×${size.height}`,
+      `Maloria diagnóstico · mundo ${size.label.toLowerCase()} ${size.width}×${size.height}`,
       `qualidade ${props.quality} · FPS ${perfStore.fps ? perfStore.fps.toFixed(0) : "—"}`,
       `desenho ${perfStore.drawMs.toFixed(1)}ms (pior ${perfStore.drawWorstMs.toFixed(1)}ms) · simulação ${perfStore.simMs.toFixed(2)}ms (pior ${perfStore.simWorstMs.toFixed(1)}ms)`,
       `motor ${info?.renderer ?? "Canvas 2D em camadas"} · gargalo ${info?.bottleneck ?? "—"} ${info ? info.bottleneckMs.toFixed(1) : "—"}ms · simulação ${simLabel} · WASM não usado${sim ? ` · tick ${sim.lastTickMs.toFixed(1)}ms · ida e volta ${sim.lastRoundTripMs.toFixed(1)}ms · dias no Worker ${sim.ticks} · fallbacks ${sim.fallbacks}` : ""}${sim?.lastError ? ` · último erro: ${sim.lastError}` : ""}`,
@@ -6895,7 +6956,7 @@ function PerfMeter(props: { snap: GameState; quality: QualityMode; onToast: (tex
         </span>
       </button>
       {on && (
-        <div className="mt-2 rounded-lg bg-black/30 p-2.5">
+        <div className="perf-meter mt-2 rounded-2xl p-2.5">
           <dl className="space-y-1 text-[12.5px] font-medium">
             {rows.map(([label, value]) => (
               <div key={label} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -6968,20 +7029,13 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
           velocidade; espaço pausa. O jogo pode pausar sozinho quando algo exige a sua decisão:
         </p>
         <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label="Velocidade do tempo">
-          {([
-            [0, "Pausa", "tempo parado"],
-            [1, "1x", "dia de 10min"],
-            [2, "2x", "dia de 5min"],
-            [4, "4x", "dia de 2min30"],
-            [12, "12x", "dia de 50s"],
-            [30, "30x", "estação em ~10min"],
-          ] as [Speed, string, string][]).map(([value, label, hint]) => (
-            <button key={value} type="button" aria-pressed={props.speed === value}
-              onClick={() => props.setSpeed(value)}
-              aria-label={`Velocidade ${label}: ${hint}`}
-              className={`btn-ghost rounded-lg px-2 py-2 text-center ${props.speed === value ? "ring-2 ring-[var(--accent-bright)]" : ""}`}>
-              <span className="block text-sm font-black">{label}</span>
-              <span className="block text-[11px] font-semibold text-[var(--dim)]">{hint}</span>
+          {SPEED_OPTIONS.map((opt) => (
+            <button key={opt.value} type="button" aria-pressed={props.speed === opt.value}
+              onClick={() => props.setSpeed(opt.value)}
+              aria-label={opt.aria} title={opt.title}
+              className={`speed-option btn-ghost min-h-11 rounded-2xl px-2 py-2 text-center ${props.speed === opt.value ? "speed-option-active" : ""}`}>
+              <span className="block text-sm font-black">{opt.label}</span>
+              <span className="block text-[11px] font-semibold opacity-80">{opt.hint}</span>
             </button>
           ))}
         </div>
@@ -7084,9 +7138,6 @@ function MenuPanel(props: GameScreenProps & { snap: GameState }) {
           <Save className="h-5 w-5" aria-hidden /> Salvar agora
         </button>
         {props.saveNote && <p className="text-center text-[12.5px] text-[var(--dim)]">{props.saveNote} · autosave ao agir, a cada 25s e a cada estação</p>}
-        <button type="button" onClick={props.onManual} className="btn-ghost flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold">
-          <BookOpen className="h-5 w-5" aria-hidden /> Manual completo
-        </button>
         <div className="flex gap-2">
           <button type="button" onClick={exportSave}
             className="btn-ghost flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-3 text-sm font-semibold"
@@ -7195,108 +7246,5 @@ function GameOverModal(props: GameScreenProps & { snap: GameState }) {
         </button>
       </div>
     </ModalShell>
-  );
-}
-
-// -------------------------------------------------------------------- manual
-function ManualView(props: { onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [props]);
-  const [query, setQuery] = useState("");
-  const [openId, setOpenId] = useState<string | null>(MANUAL[0]?.id ?? null);
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return MANUAL;
-    return MANUAL.filter((ch) =>
-      ch.title.toLowerCase().includes(q) || ch.body.some((para) => para.toLowerCase().includes(q)));
-  }, [query]);
-
-  return (
-    <div className="fixed inset-0 z-[65] overflow-y-auto bg-[var(--bg)]" role="dialog" aria-modal="true" aria-label="Manual completo do jogo">
-      <div className="relative overflow-hidden border-b border-[rgba(201,151,63,0.45)] bg-[linear-gradient(180deg,#3a2c1c,#2a1e12)]">
-        {/* cabeçalho leve de blocos: sol quadrado, colinas em degraus e
-            faixa de grama/terra — a mesma identidade do logotipo, sem
-            imagem pesada */}
-        <div aria-hidden className="pointer-events-none absolute inset-0">
-          <span className="absolute left-[8%] top-5 block h-9 w-9 bg-[linear-gradient(140deg,#ffedb0,#ffc93e_55%,#ff9d1c)] shadow-[0_0_22px_rgba(255,196,64,0.65)] [clip-path:polygon(14%_0,86%_0,100%_14%,100%_86%,86%_100%,14%_100%,0_86%,0_14%)]" />
-          <span className="absolute right-[10%] top-8 block h-6 w-6 bg-[linear-gradient(140deg,#f6f8ff,#ccd6f2_60%,#9fb0dd)] opacity-80 [clip-path:polygon(14%_0,86%_0,100%_14%,100%_86%,86%_100%,14%_100%,0_86%,0_14%)]" />
-          <span className="absolute bottom-0 left-0 block h-10 w-[34%] bg-[#33512e] [clip-path:polygon(0_100%,0_42%,22%_42%,22%_62%,48%_62%,48%_82%,76%_82%,76%_100%)]" />
-          <span className="absolute bottom-0 right-0 block h-10 w-[34%] bg-[#33512e] [clip-path:polygon(100%_100%,100%_42%,78%_42%,78%_62%,52%_62%,52%_82%,24%_82%,24%_100%)]" />
-          <span className="absolute inset-x-0 bottom-0 block h-[18px] bg-[repeating-linear-gradient(90deg,rgba(0,0,0,0.16)_0_9px,transparent_9px_18px),linear-gradient(180deg,#5d8f43_0_6px,#6e4c2a_6px_100%)]" />
-        </div>
-        <button
-          type="button" onClick={props.onClose} aria-label="Fechar manual"
-          className="btn-ghost absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-10 grid h-11 w-11 place-items-center rounded-xl bg-black/50 backdrop-blur-sm"
-        >
-          <X className="h-5 w-5" aria-hidden />
-        </button>
-        <div className="relative px-14 pb-9 pt-[max(2.5rem,calc(env(safe-area-inset-top)+1.5rem))] text-center sm:px-4">
-          <h2 className="font-display text-3xl font-black text-[#f5e7c3] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)] md:text-4xl">
-            Manual de{" "}
-            <span className="font-block tracking-[0.04em] [text-shadow:0_3px_0_rgba(94,62,24,0.95),0_6px_16px_rgba(0,0,0,0.8)]">MALORIAN</span>
-          </h2>
-          <p className="mt-1 text-sm font-semibold text-[#e8d9b0] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
-            {MANUAL.length} capítulos, como o jogo está hoje — busque e leia aqui mesmo.
-          </p>
-        </div>
-      </div>
-
-      <main className="mx-auto w-full max-w-3xl px-4 pb-[max(3rem,env(safe-area-inset-bottom))] pt-4">
-        <label className="relative block">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-[var(--dim)]" aria-hidden />
-          <input
-            aria-label="Buscar no manual" placeholder="Buscar: forja, meta de reserva, backup, plantar…"
-            value={query} onChange={(e) => setQuery(e.target.value)}
-            className="w-full rounded-xl border border-[var(--border)] bg-black/30 py-3 pl-10 pr-3 text-base text-[var(--text)] outline-none focus:border-[var(--accent-bright)]"
-          />
-        </label>
-
-        <div className="mt-4 space-y-2.5">
-          {filtered.length === 0 && (
-            <p className="py-8 text-center text-[var(--dim)]">Nada no manual com “{query}”. Tente “forja”, “reserva” ou “água”.</p>
-          )}
-          {filtered.map((ch) => {
-            const open = openId === ch.id || query.trim().length > 0;
-            return (
-              <article key={ch.id} className="panel-leather overflow-hidden rounded-2xl">
-                <button
-                  type="button" aria-expanded={open}
-                  onClick={() => setOpenId(open && !query ? null : ch.id)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-                >
-                  <span className="font-display text-[15px] font-bold md:text-base">{ch.title}</span>
-                  <span aria-hidden className="text-[var(--accent-bright)]">{open ? "−" : "+"}</span>
-                </button>
-                {open && (
-                  <div className="px-4 pb-4">
-                    {ch.body.map((para, i) => {
-                      if (para.startsWith("## ")) {
-                        return <h3 key={i} className="font-display mb-1.5 mt-4 font-bold text-[var(--accent-bright)]">{para.slice(3)}</h3>;
-                      }
-                      if (para.startsWith("• ")) {
-                        return (
-                          <p key={i} className="mb-1.5 flex gap-2 leading-relaxed text-[15px]">
-                            <span aria-hidden className="text-[var(--accent-bright)]">•</span>
-                            <span>{para.slice(2)}</span>
-                          </p>
-                        );
-                      }
-                      return <p key={i} className="mb-2.5 leading-relaxed text-[15px]">{para}</p>;
-                    })}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-
-        <button type="button" onClick={props.onClose} className="btn-royal mt-6 w-full rounded-xl px-5 py-3.5 text-lg">
-          Voltar ao reino
-        </button>
-      </main>
-    </div>
   );
 }

@@ -80,8 +80,16 @@ console.log("=== TELA INICIAL (texto) ===");
 console.log(text.slice(0, 1500));
 console.log("=== ERROS ===");
 console.log(errors.join("\n") || "(nenhum)");
-if (!/Malorian/i.test(text)) {
+if (!/Maloria/i.test(text)) {
   console.error("FALHA: tela inicial não montou");
+  process.exit(1);
+}
+if (!/Como Maloria funciona/i.test(text)) {
+  console.error("FALHA: card de como Maloria funciona não apareceu na tela inicial");
+  process.exit(1);
+}
+if (/\bManual\b/.test(text)) {
+  console.error("FALHA: o Manual deveria ter sido retirado da tela inicial");
   process.exit(1);
 }
 
@@ -104,6 +112,11 @@ await clickByText(/Fundar|Criar|Começar|Governar|Nascer/);
 await new Promise((r) => setTimeout(r, 4000));
 console.log("=== JOGO ===");
 console.log((document.body.innerText ?? "").slice(0, 900));
+const gameText = document.body.innerText ?? document.body.textContent ?? "";
+if (!/Velocidade do tempo|Ritmo do reino/.test(document.body.innerHTML) && !/1x|Pausa/.test(gameText)) {
+  console.error("FALHA: controle de velocidade não apareceu no HUD");
+  process.exit(1);
+}
 const canvases = document.querySelectorAll("canvas").length;
 console.log("canvases:", canvases);
 console.log("renderizador salvo:", window.localStorage.getItem("malorian-renderizador"));

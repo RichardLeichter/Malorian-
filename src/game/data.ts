@@ -1,4 +1,4 @@
-// Dados do mundo de Malorian: culturas, construções, leis,
+// Dados do mundo de Maloria: culturas, construções, leis,
 // tecnologias, vizinhos e o banco de eventos de corte.
 
 export const SEASONS = ["Primavera", "Verão", "Outono", "Inverno"] as const;

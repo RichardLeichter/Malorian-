@@ -1,4 +1,4 @@
-// Motor de simulação de Malorian.
+// Motor de simulação de Maloria.
 // Estado serializável (salva no servidor), tick diário, estações, eventos,
 // leis, tecnologia, diplomacia, guerra, expedições e crônica.
 
