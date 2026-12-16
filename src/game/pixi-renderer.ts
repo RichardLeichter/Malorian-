@@ -21,8 +21,11 @@ import {
   Application, CanvasSource, Container, Graphics, Sprite, Text, Texture,
 } from "pixi.js";
 import {
-  CAPITAL, RIVERS, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W,
+  CAPITAL, RIVERS, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, isWaterAt,
 } from "./data";
+import {
+  BUILD_GRID_STEP, gridLinesInRange, pointInView, snapToBuildGrid,
+} from "./engine-core";
 import type { GameState } from "./engine";
 import { FISHING_SPOTS, type ChunkSprite, type EntSprite, type Renderer } from "./render";
 import { supplySources } from "./engine";
@@ -30,7 +33,28 @@ import { supplySources } from "./engine";
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
 
+// Constantes do caminho quente (nada de tupla/array novo por quadro)
+const WATER_PASSES: [number, number, number, number][] = [
+  [46, 0.5, 2.6, 13], [30, 0.34, 2, 9], [34, 0.38, 2, 10],
+];
+const CLOUD_LOBES: [number, number][] = [[0, 1], [-0.45, 0.62], [0.48, 0.7]];
+const FOG_LOBES: [number, number][] = [[0, 1], [-52, 0.66], [54, 0.72]];
+const BUTTERFLY_COLORS = [0xe8a8bf, 0xf2c53a, 0xa8c8e8, 0xf6efdc];
+const PARTICLE_COLORS = [
+  0x82b4d2, 0xcf6e30, 0xffffff, 0xf0b8cc,
+  0xffcd82, 0xffc454, 0xd6c096, 0xffd97a,
+];
+
+const cssColorCache = new Map<string, { color: number; alpha: number }>();
 function cssColor(css: string): { color: number; alpha: number } {
+  const hit = cssColorCache.get(css);
+  if (hit) return hit;
+  const parsed = parseCssColor(css);
+  if (cssColorCache.size > 128) cssColorCache.clear();
+  cssColorCache.set(css, parsed);
+  return parsed;
+}
+function parseCssColor(css: string): { color: number; alpha: number } {
   const rgba = /rgba?\(([^)]+)\)/.exec(css);
   if (rgba) {
     const parts = (rgba[1] ?? "").split(",").map((p) => parseFloat(p));
@@ -106,6 +130,7 @@ class SpritePool {
     }
   }
   get active(): number { return this.index; }
+  get total(): number { return this.sprites.length; }
 }
 
 interface ChunkEntry {
@@ -120,6 +145,12 @@ export class PixiRenderer {
   private backdropCanvas: HTMLCanvasElement | null = null;
   private terrainLayer = new Container();
   private overlayLayer = new Container();
+  private gridGfx = new Graphics();
+  private gridCacheKey = "";
+  private gridCover: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  private scratchSeen = new Set<string>();
+  private borderCacheKey = "";
+  private lastLabel = "";
   private waterGfx = new Graphics();
   private scenesUnder = new Container();
   private entityLayer = new Container();
@@ -141,8 +172,8 @@ export class PixiRenderer {
   private textureCache = new Map<string, { texture: Texture; used: number }>();
   private sceneCache = new Map<string, { texture: Texture; bucket: number; region: string }>();
   private sceneSprites = new Map<string, Sprite>();
-  private labelPool: { bg: Graphics; text: Text }[] = [];
-  private floaterPool: Text[] = [];
+  private labelPool: { bg: Graphics; text: Text; styleKey: string }[] = [];
+  private floaterPool: { text: Text; styleKey: string }[] = [];
   private shadowTexture: Texture;
   private glowTexture: Texture;
   private dotTexture: Texture;
@@ -158,9 +189,16 @@ export class PixiRenderer {
   ) {
     this.app = app;
     this.entityLayer.sortableChildren = true;
+    // culling é manual e rigoroso (viewport+anel em render.ts): o
+    // cullable do Pixi usaria bounds da camada inteira e só custaria
+    for (const layer of [
+      this.terrainLayer, this.overlayLayer, this.entityLayer,
+      this.scenesUnder, this.scenesOver, this.labelLayer,
+    ]) layer.cullable = false;
     this.world.addChild(
       this.terrainLayer,
       this.overlayLayer,
+      this.gridGfx,
       this.waterGfx,
       this.scenesUnder,
       this.entityLayer,
@@ -218,7 +256,11 @@ export class PixiRenderer {
       height: Math.max(2, renderer.viewH),
       background: 0x241a10,
       preference: "webgl",
-      antialias: true,
+      powerPreference: "high-performance",
+      // MSAA só compensa em DPR baixo: em tela retina a resolução
+      // adaptativa (FrameGovernor) já entrega a borda, e o antialias
+      // custaria banda de GPU em todo quadro no zoom afastado
+      antialias: (window.devicePixelRatio || 1) < 1.5,
       autoDensity: true,
       resolution: clamp(window.devicePixelRatio || 1, 1, 2),
     });
@@ -295,23 +337,26 @@ export class PixiRenderer {
     }
   }
 
+  // Cache de texturas assadas com teto + despejo LRU sem alocar: a ordem
+  // do Map É a ordem de uso (hit move para o fim), despejo sai pela
+  // frente e nunca destrói textura usada neste quadro.
+  private static TEXTURE_CAP = 640;
   private textureFor(ent: EntSprite): Texture {
     const cached = this.textureCache.get(ent.key);
     if (cached) {
       cached.used = this.frameCount;
+      this.textureCache.delete(ent.key);
+      this.textureCache.set(ent.key, cached);
       return cached.texture;
     }
     const canvas = this.renderer.bakeEnt(ent, 2);
     const texture = canvasTexture(canvas);
     this.textureCache.set(ent.key, { texture, used: this.frameCount });
-    if (this.textureCache.size > 720) {
-      // despeja as variantes menos recentes (textura volta se precisar)
-      const entries = [...this.textureCache.entries()]
-        .sort((a, b) => a[1].used - b[1].used);
-      for (const [key, entry] of entries.slice(0, 120)) {
-        entry.texture.destroy(true);
-        this.textureCache.delete(key);
-      }
+    while (this.textureCache.size > PixiRenderer.TEXTURE_CAP) {
+      const oldest = this.textureCache.entries().next().value;
+      if (!oldest || oldest[1].used >= this.frameCount) break;
+      oldest[1].texture.destroy(true);
+      this.textureCache.delete(oldest[0]);
     }
     return texture;
   }
@@ -321,7 +366,8 @@ export class PixiRenderer {
     map: Map<string, ChunkEntry>,
     chunks: ChunkSprite[],
   ) {
-    const seen = new Set<string>();
+    const seen = this.scratchSeen;
+    seen.clear();
     for (const chunk of chunks) {
       seen.add(chunk.id);
       let entry = map.get(chunk.id);
@@ -344,6 +390,18 @@ export class PixiRenderer {
     for (const [id, entry] of map) {
       if (!seen.has(id)) entry.sprite.visible = false;
     }
+    // teto de chunks/texturas residentes: explorar o mundo inteiro não
+    // pode acumular sprite+textura para sempre (era vazamento lento)
+    if (map.size > 96) {
+      for (const [id, entry] of map) {
+        if (map.size <= 80) break;
+        if (seen.has(id)) continue;
+        entry.sprite.removeFromParent();
+        entry.sprite.texture.destroy(true);
+        entry.sprite.destroy();
+        map.delete(id);
+      }
+    }
   }
 
   frame(s: GameState, selected: string | null, _dt: number) {
@@ -352,8 +410,8 @@ export class PixiRenderer {
     this.frameCount += 1;
     const viewW = Math.max(2, r.viewW);
     const viewH = Math.max(2, r.viewH);
-    const info = r.perfInfo();
-    const resolution = clamp(info.internalW / viewW, 0.5, 2);
+    // resolução adaptativa do FrameGovernor sem montar perfInfo/quadro
+    const resolution = clamp(r.internalWidth() / viewW, 0.5, 2);
     if (
       Math.abs(this.app.renderer.width / this.app.renderer.resolution - viewW) > 1
       || Math.abs(this.app.renderer.height / this.app.renderer.resolution - viewH) > 1
@@ -399,6 +457,7 @@ export class PixiRenderer {
 
     section("estradas/campos/água", () => {
       this.syncChunks(this.overlayLayer, this.overlayChunkMap, r.overlayChunks(s, selected));
+      this.drawBuildGrid();
       this.drawWater();
       this.drawVale(s);
     });
@@ -419,22 +478,123 @@ export class PixiRenderer {
       this.drawDayNight(s);
     });
 
-    // véu da estação + moldura de pergaminho
-    this.borderGfx.clear();
-    const veil = cssColor(r.seasonOverlay(s));
-    this.borderGfx
-      .rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
-      .fill({ color: veil.color, alpha: veil.alpha });
-    this.borderGfx
-      .rect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3)
-      .stroke({ width: 3, color: 0x5a4026, alpha: 0.65 });
+    // véu da estação + moldura: Graphics reutilizado, redesenha só
+    // quando o véu muda (estação), não a cada quadro
+    const veilCss = r.seasonOverlay(s);
+    if (veilCss !== this.borderCacheKey) {
+      this.borderCacheKey = veilCss;
+      this.borderGfx.clear();
+      const veil = cssColor(veilCss);
+      this.borderGfx
+        .rect(-WORLD_OX, -WORLD_OY, WORLD_W, WORLD_H)
+        .fill({ color: veil.color, alpha: veil.alpha });
+      this.borderGfx
+        .rect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3)
+        .stroke({ width: 3, color: 0x5a4026, alpha: 0.65 });
+    }
 
     this.spritesDrawn =
-      this.entityPool.active + this.shadowPool.active + this.particlePool.active;
-    r.rendererLabel =
+      this.entityPool.active + this.shadowPool.active
+      + this.particlePool.active + this.glowPool.active
+      + this.cloudPool.active;
+    // draw calls aproximados: sprites ativos (texturas distintas quebram
+    // lote) + camadas Graphics/Text fixas. O Pixi não expõe o contador
+    // real sem hack frágil nos internos do renderer — não fingimos.
+    r.notePixiStats(this.spritesDrawn, this.spritesDrawn + 18);
+    const label =
       `PixiJS 8 (WebGL, sprites em lote) · ${this.spritesDrawn} sprites · `
       + `${this.textureCache.size} texturas assadas`;
+    if (label !== this.lastLabel) {
+      this.lastLabel = label;
+      r.rendererLabel = label;
+    }
     this.app.render();
+  }
+
+  // Equivalente Pixi do perfInfo: mesmos contadores do Canvas (LOD,
+  // desenhadas x total) + sprites/texturas residentes deste modo.
+  perfInfo() {
+    return {
+      ...this.renderer.perfInfo(),
+      spritesActive: this.spritesDrawn,
+      spritesPooled: this.entityPool.total + this.shadowPool.total
+        + this.particlePool.total + this.glowPool.total + this.cloudPool.total,
+      texturesCached: this.textureCache.size,
+      textureCap: PixiRenderer.TEXTURE_CAP,
+      terrainChunksResident: this.terrainChunks.size,
+      overlayChunksResident: this.overlayChunkMap.size,
+      resolution: this.app.renderer.resolution,
+    };
+  }
+
+  // Grade de construção no Pixi: Graphics reutilizado em coordenadas do
+  // mundo, alinhado EXATAMENTE aos cruzamentos de snap (origem Casa
+  // Central, passo BUILD_GRID_STEP — mesma conta do Canvas/App). Cobre
+  // viewport + margem de 2 passos e só redesenha quando a câmera sai da
+  // cobertura, o zoom muda de faixa (espessura) ou a grade liga/desliga:
+  // arrastar dentro da cobertura custa zero (a GPU só compõe).
+  private drawBuildGrid() {
+    const r = this.renderer;
+    const g = this.gridGfx;
+    if (!r.buildGrid || r.hideLabels) {
+      if (this.gridCacheKey !== "off") {
+        this.gridCacheKey = "off";
+        this.gridCover = null;
+        g.clear();
+        g.visible = false;
+      }
+      return;
+    }
+    g.visible = true;
+    const view = r.viewportWorld();
+    const vx0 = view.x - WORLD_OX, vy0 = view.y - WORLD_OY;
+    const vx1 = vx0 + view.w, vy1 = vy0 + view.h;
+    const scaleBucket = Math.round(r.scale * 20);
+    const cover = this.gridCover;
+    if (cover && this.gridCacheKey === `on:${scaleBucket}`
+      && vx0 >= cover.x0 && vy0 >= cover.y0
+      && vx1 <= cover.x1 && vy1 <= cover.y1) return;
+    const pad = BUILD_GRID_STEP * 2;
+    const x0 = vx0 - pad, y0 = vy0 - pad, x1 = vx1 + pad, y1 = vy1 + pad;
+    this.gridCover = { x0, y0, x1, y1 };
+    this.gridCacheKey = `on:${scaleBucket}`;
+    const STEP = BUILD_GRID_STEP;
+    const ox = CAPITAL.x, oy = CAPITAL.y;
+    const xs = gridLinesInRange(ox, x0, x1, STEP);
+    const ys = gridLinesInRange(oy, y0, y1, STEP);
+    const inv = 1 / Math.max(0.45, r.scale);
+    g.clear();
+    // um traço em lote por classe: miúdas, mestras (200), eixos
+    for (const [cls, color, alpha, width] of [
+      [0, 0xfff4d2, 0.17, 1],
+      [1, 0xfff0c8, 0.42, 1.7],
+      [2, 0xe8b84a, 0.75, 1.7],
+    ] as [number, number, number, number][]) {
+      for (let i = 0; i < xs.count; i++) {
+        const x = xs.first + i * STEP;
+        const k = Math.round((x - ox) / STEP);
+        if ((k === 0 ? 2 : k % 5 === 0 ? 1 : 0) !== cls) continue;
+        g.moveTo(x, y0); g.lineTo(x, y1);
+      }
+      for (let i = 0; i < ys.count; i++) {
+        const y = ys.first + i * STEP;
+        const k = Math.round((y - oy) / STEP);
+        if ((k === 0 ? 2 : k % 5 === 0 ? 1 : 0) !== cls) continue;
+        g.moveTo(x0, y); g.lineTo(x1, y);
+      }
+      g.stroke({ width: width * inv, color, alpha });
+    }
+    // pontinhos nos cruzamentos mestres
+    const MAJOR = STEP * 5;
+    const mx = gridLinesInRange(ox, x0, x1, MAJOR);
+    const my = gridLinesInRange(oy, y0, y1, MAJOR);
+    const dotR = 2.2 * inv;
+    for (let i = 0; i < mx.count; i++) {
+      for (let j = 0; j < my.count; j++) {
+        g.rect(mx.first + i * MAJOR - dotR / 2, my.first + j * MAJOR - dotR / 2, dotR, dotR);
+      }
+    }
+    g.fill({ color: 0xfff0c8, alpha: 0.55 });
   }
 
   private drawEntities(s: GameState, pal: ReturnType<Renderer["paletteFor"]>, selected: string | null) {
@@ -484,9 +644,7 @@ export class PixiRenderer {
 
   private drawScenes(s: GameState, which: "under" | "over") {
     const r = this.renderer;
-    const scenes = r.dynamicScenes(s).filter((scene) =>
-      which === "under" ? scene.key === "caravans" : scene.key !== "caravans",
-    );
+    const allScenes = r.dynamicScenes(s);
     const layer = which === "under" ? this.scenesUnder : this.scenesOver;
     const view = r.viewportWorld();
     const region = {
@@ -497,8 +655,10 @@ export class PixiRenderer {
     };
     const bucket = Math.floor(r.timeNow() * 6);
     const regionKey = `${Math.round(region.x / 40)},${Math.round(region.y / 40)},${Math.round(region.w)}`;
-    const seen = new Set<string>();
-    for (const scene of scenes) {
+    const seen = this.scratchSeen;
+    seen.clear();
+    for (const scene of allScenes) {
+      if (which === "under" ? scene.key !== "caravans" : scene.key === "caravans") continue;
       seen.add(scene.key);
       let sprite = this.sceneSprites.get(scene.key);
       if (!sprite) {
@@ -536,9 +696,7 @@ export class PixiRenderer {
     for (const river of RIVERS) {
       if (river.length < 2) continue;
       if (!river.some(([x, y]) => x > vx0 && x < vx1 && y > vy0 && y < vy1)) continue;
-      for (const [speed, alpha, width, dash] of [
-        [46, 0.5, 2.6, 13], [30, 0.34, 2, 9], [34, 0.38, 2, 10],
-      ] as [number, number, number, number][]) {
+      for (const [speed, alpha, width, dash] of WATER_PASSES) {
         // correnteza tracejada andando rio abaixo
         let dist = -((time * speed) % (dash * 2 + 9));
         for (let i = 0; i + 1 < river.length; i++) {
@@ -606,16 +764,23 @@ export class PixiRenderer {
     const t = r.timeNow();
     const g = this.lifeGfx;
     g.clear();
+    const view = r.viewportWorld();
+    const viewRect = {
+      x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
+      x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
+    };
+    const lod = r.lodNow();
     // sombras de nuvem deslizando
     this.cloudPool.begin();
     for (let i = 0; i < 5; i++) {
       const cx = ((t * (7 + i * 1.6) + i * 379) % (WORLD_W + 560)) - 280 - WORLD_OX;
       const cy = 90 + i * 168 + Math.sin(t * 0.07 + i * 2.1) * 34;
       const rx = 150 + i * 26;
-      for (const [ox, oy, k] of [[0, 0, 1], [-rx * 0.45, 12, 0.62], [rx * 0.48, 9, 0.7]] as [number, number, number][]) {
+      if (!pointInView(cx, cy, viewRect, rx)) continue;
+      for (const [fx, k] of CLOUD_LOBES) {
         const cloud = this.cloudPool.next(this.shadowTexture);
         cloud.anchor.set(0.5);
-        cloud.position.set(cx + ox, cy + oy);
+        cloud.position.set(cx + fx * rx, cy + (fx === 0 ? 0 : fx < 0 ? 12 : 9));
         cloud.width = rx * k * 2;
         cloud.height = rx * 0.68 * k;
         cloud.tint = 0x2e3a28;
@@ -623,12 +788,13 @@ export class PixiRenderer {
       }
     }
     this.cloudPool.end();
-    // borboletas
-    if (s.season <= 1 && !r.isNight()) {
-      const cols = [0xe8a8bf, 0xf2c53a, 0xa8c8e8, 0xf6efdc];
+    // borboletas (somem no LOD longe)
+    if (lod > 0 && s.season <= 1 && !r.isNight()) {
+      const cols = BUTTERFLY_COLORS;
       for (let i = 0; i < 12; i++) {
         const bx = 180 + ((i * 173) % 980) + Math.sin(t * 0.7 + i * 2.6) * 26;
         const by = 300 + ((i * 131) % 470) + Math.cos(t * 0.9 + i * 1.9) * 18;
+        if (!pointInView(bx, by, viewRect, 20)) continue;
         const flap = Math.abs(Math.sin(t * 11 + i * 2)) * 0.8 + 0.25;
         g.ellipse(bx - 3 * flap, by, 3.4 * flap, 2.4)
           .fill({ color: cols[i % 4]!, alpha: 0.9 });
@@ -646,6 +812,7 @@ export class PixiRenderer {
         const side = i === 0 ? 0 : i % 2 ? 1 : -1;
         const bx = fx - row * 17;
         const by = fy + side * row * 11 + Math.sin(t * 2 + i) * 2;
+        if (!pointInView(bx, by, viewRect, 60)) continue;
         const flap = Math.sin(t * 9 + i * 1.4) * 3.6;
         g.moveTo(bx + 20, by + 44 + flap * 0.4);
         g.quadraticCurveTo(bx + 26, by + 40, bx + 32, by + 44 + flap * 0.4);
@@ -656,11 +823,12 @@ export class PixiRenderer {
         g.stroke({ width: 2.1, color: 0x2c2622, alpha: 0.85, cap: "round" });
       }
     }
-    // vaga-lumes ao cair da noite
-    if (r.isNight() || r.hour() > 17.8) {
+    // vaga-lumes ao cair da noite (somem no LOD longe)
+    if (lod > 0 && (r.isNight() || r.hour() > 17.8)) {
       for (let i = 0; i < 26; i++) {
         const x = CAPITAL.x - 330 + ((i * 211) % 660) + Math.sin(t * 0.8 + i * 2.7) * 20;
         const y = CAPITAL.y - 250 + ((i * 157) % 520) + Math.cos(t * 0.6 + i * 1.8) * 14;
+        if (!pointInView(x, y, viewRect, 20)) continue;
         const pulse = Math.max(0, Math.sin(t * 2.2 + i * 2.9));
         if (pulse < 0.25) continue;
         g.circle(x, y, 1.9).fill({ color: 0xf0e68c, alpha: pulse * 0.9 });
@@ -688,7 +856,10 @@ export class PixiRenderer {
     const g = this.dynamicGfx;
     const t = r.timeNow();
     g.clear();
-    // prévia de desenho (estrada/cerca/campo/praça/zonas)
+    // prévia de desenho (estrada/cerca/campo/praça/zonas): retângulo
+    // para campo/praça/zona (antes virava só uma linha no Pixi), traço
+    // para estrada/cerca — cerca sobre a água vermelha (inválida ali,
+    // igual ao Canvas), vértices com ponto de snap se a grade ligada.
     const pv = r.preview;
     if (pv && pv.points.length > 1) {
       const colors: Record<string, number> = {
@@ -697,14 +868,37 @@ export class PixiRenderer {
       };
       const color = colors[pv.kind] ?? 0xe8b84a;
       const pts = pv.points;
-      g.moveTo(pts[0]![0], pts[0]![1]);
-      for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
-      g.stroke({ width: pv.kind === "estrada" ? 13 : 5, color, alpha: 0.55, cap: "round", join: "round" });
-      g.moveTo(pts[0]![0], pts[0]![1]);
-      for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
-      g.stroke({ width: 2.4, color: 0xfff3d6, alpha: 0.9, cap: "round", join: "round" });
+      const isRect = pv.kind === "campo" || pv.kind === "praca"
+        || pv.kind === "desmatar" || pv.kind === "reflorestar"
+        || pv.kind.startsWith("zona-");
+      if (isRect) {
+        const a = pts[0]!, b = pts[pts.length - 1]!;
+        const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+        const w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
+        g.roundRect(x, y, w, h, 9)
+          .fill({ color, alpha: 0.3 })
+          .stroke({ width: 3, color, alpha: 0.95 });
+      } else {
+        // segmentos: cerca sobre água = inválida (vermelho), resto na cor
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const [x1, y1] = pts[i]!, [x2, y2] = pts[i + 1]!;
+          const invalid = pv.kind === "cerca"
+            && isWaterAt((x1 + x2) / 2, (y1 + y2) / 2);
+          g.moveTo(x1, y1); g.lineTo(x2, y2);
+          g.stroke({
+            width: pv.kind === "estrada" ? 13 : 5,
+            color: invalid ? 0xe05a3c : color,
+            alpha: invalid ? 0.9 : 0.55, cap: "round", join: "round",
+          });
+        }
+        g.moveTo(pts[0]![0], pts[0]![1]);
+        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i]![0], pts[i]![1]);
+        g.stroke({ width: 2.4, color: 0xfff3d6, alpha: 0.9, cap: "round", join: "round" });
+      }
       for (const [x, y] of pts) {
-        g.circle(x, y, 4).fill({ color: 0xfff3d6, alpha: 0.95 });
+        const px = r.buildGrid ? snapToBuildGrid(x, y, CAPITAL.x, CAPITAL.y).x : x;
+        const py = r.buildGrid ? snapToBuildGrid(x, y, CAPITAL.x, CAPITAL.y).y : y;
+        g.circle(px, py, 4).fill({ color: 0xfff3d6, alpha: 0.95 });
       }
     }
     // fantasma da obra + raios de abastecimento
@@ -745,6 +939,14 @@ export class PixiRenderer {
       g.roundRect(ghost.x - 32, ghost.y - 26, 64, 55, 8)
         .fill({ color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.16 })
         .stroke({ width: 3, color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95 });
+      // mira no cruzamento de snap (válido verde / inválido vermelho)
+      if (r.buildGrid) {
+        const snapped = snapToBuildGrid(ghost.x, ghost.y, CAPITAL.x, CAPITAL.y);
+        g.moveTo(snapped.x - 11, snapped.y); g.lineTo(snapped.x + 11, snapped.y);
+        g.moveTo(snapped.x, snapped.y - 11); g.lineTo(snapped.x, snapped.y + 11);
+        g.stroke({ width: 2.2, color: ghost.valid ? 0x8fbf5a : 0xe06a4a, alpha: 0.95, cap: "round" });
+        g.circle(snapped.x, snapped.y, 3.4).fill({ color: 0xfff3d6, alpha: 0.95 });
+      }
     }
     // seleção: pessoa, ponto de recurso, Casa Central, obra, região
     if (selected?.startsWith("npc:")) {
@@ -795,19 +997,26 @@ export class PixiRenderer {
         });
         text.anchor.set(0.5);
         this.labelLayer.addChild(bg, text);
-        item = { bg, text };
+        item = { bg, text, styleKey: "" };
         this.labelPool.push(item);
       }
       const fontSize = label.size * k;
       if (item.text.text !== label.text) item.text.text = label.text;
-      item.text.style.fontFamily = label.font;
-      item.text.style.fontSize = fontSize;
-      item.text.style.fontWeight = String(label.weight) as "700";
-      item.text.style.fill = cssColor(label.color).color;
-      if (label.bg) {
-        item.text.style.stroke = { color: 0x000000, width: 0 };
-      } else {
-        item.text.style.stroke = { color: 0xf3e6c4, width: 4 * k, alpha: 0.85 };
+      // estilo de Text só quando muda: atribuir fontSize/fill/stroke a
+      // cada quadro invalida a textura do rótulo e reassava o texto
+      const styleKey = `${label.font}|${Math.round(fontSize * 4)}|${label.weight}`
+        + `|${label.color}|${label.bg ? 1 : 0}|${Math.round(k * 20)}`;
+      if (item.styleKey !== styleKey) {
+        item.styleKey = styleKey;
+        item.text.style.fontFamily = label.font;
+        item.text.style.fontSize = fontSize;
+        item.text.style.fontWeight = String(label.weight) as "700";
+        item.text.style.fill = cssColor(label.color).color;
+        if (label.bg) {
+          item.text.style.stroke = { color: 0x000000, width: 0 };
+        } else {
+          item.text.style.stroke = { color: 0xf3e6c4, width: 4 * k, alpha: 0.85 };
+        }
       }
       item.text.position.set(label.x, label.y);
       item.text.visible = true;
@@ -836,12 +1045,22 @@ export class PixiRenderer {
 
   private drawFloaters() {
     const r = this.renderer;
+    if (r.lodNow() === 0) { // sem texto flutuante no LOD longe
+      for (const item of this.floaterPool) item.text.visible = false;
+      return;
+    }
     const k = r.labelScale();
-    const floaters = r.floatersList();
-    floaters.forEach((f, i) => {
-      let text = this.floaterPool[i];
-      if (!text) {
-        text = new Text({
+    const view = r.viewportWorld();
+    const viewRect = {
+      x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
+      x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
+    };
+    let slot = 0;
+    for (const f of r.floatersList()) {
+      if (!pointInView(f.x, f.y, viewRect, 80)) continue;
+      let item = this.floaterPool[slot];
+      if (!item) {
+        const text = new Text({
           text: "",
           style: {
             fontFamily: "Nunito, system-ui, sans-serif",
@@ -851,17 +1070,23 @@ export class PixiRenderer {
         });
         text.anchor.set(0.5);
         this.labelLayer.addChild(text);
-        this.floaterPool.push(text);
+        item = { text, styleKey: "" };
+        this.floaterPool.push(item);
       }
-      if (text.text !== f.text) text.text = f.text;
-      text.style.fontSize = 15 * k;
-      text.style.fill = cssColor(f.color).color;
-      text.position.set(f.x, f.y);
-      text.alpha = clamp(f.life / 0.7, 0, 1);
-      text.visible = true;
-    });
-    for (let i = floaters.length; i < this.floaterPool.length; i++) {
-      this.floaterPool[i]!.visible = false;
+      slot += 1;
+      if (item.text.text !== f.text) item.text.text = f.text;
+      const styleKey = `${Math.round(k * 20)}|${f.color}`;
+      if (item.styleKey !== styleKey) {
+        item.styleKey = styleKey;
+        item.text.style.fontSize = 15 * k;
+        item.text.style.fill = cssColor(f.color).color;
+      }
+      item.text.position.set(f.x, f.y);
+      item.text.alpha = clamp(f.life / 0.7, 0, 1);
+      item.text.visible = true;
+    }
+    for (let i = slot; i < this.floaterPool.length; i++) {
+      this.floaterPool[i]!.text.visible = false;
     }
   }
 
@@ -870,11 +1095,17 @@ export class PixiRenderer {
     const t = r.timeNow();
     const g = this.weatherGfx;
     g.clear();
+    const view = r.viewportWorld();
+    const viewRect = {
+      x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
+      x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
+    };
     if (s.weather === "neblina") {
       for (let i = 0; i < 14; i++) {
         const fx = 40 + ((i * 97 + t * (6 + (i % 3) * 2.4)) % 460);
         const fy = 210 + (i % 5) * 74 + Math.sin(t * 0.24 + i * 1.7) * 13;
-        for (const [ox, k] of [[0, 1], [-52, 0.66], [54, 0.72]] as [number, number][]) {
+        if (!pointInView(fx, fy, viewRect, 140)) continue;
+        for (const [ox, k] of FOG_LOBES) {
           g.ellipse(fx + ox, fy, 74 * k, 17 * k)
             .fill({ color: 0xeef2ee, alpha: 0.16 });
         }
@@ -885,6 +1116,7 @@ export class PixiRenderer {
       for (let i = 0; i < 34; i++) {
         const x = 920 + ((i * 137 + t * 330) % 520);
         const y = 470 + ((i * 89) % 380) + Math.sin(t * 3 + i) * 7;
+        if (!pointInView(x, y, viewRect, 50)) continue;
         g.moveTo(x, y);
         g.lineTo(x + 34 + (i % 4) * 9, y - 3);
       }
@@ -894,6 +1126,7 @@ export class PixiRenderer {
       for (let i = 0; i < 16; i++) {
         const x = ((i * 211 + t * 190) % (WORLD_W + 160)) - 80 - WORLD_OX;
         const y = 70 + ((i * 149) % 720);
+        if (!pointInView(x, y, viewRect, 70)) continue;
         g.moveTo(x, y);
         g.quadraticCurveTo(x + 26, y - 6, x + 52, y);
       }
@@ -905,19 +1138,24 @@ export class PixiRenderer {
     const r = this.renderer;
     const pool = r.particlePool();
     const t = r.timeNow();
-    const colors = [
-      0x82b4d2, // rain
-      0xcf6e30, // leaf
-      0xffffff, // snow
-      0xf0b8cc, // petal
-      0xffcd82, // heat
-      0xffc454, // spark
-      0xd6c096, // dust
-      0xffd97a, // burst
-    ];
+    const colors = PARTICLE_COLORS;
     this.particlePool.begin();
-    for (let i = 0; i < pool.count; i++) {
+    // culling + LOD iguais ao Canvas: longe não desenha, médio metade,
+    // fora da viewport+anel não vira sprite. Pool de sprites de uma
+    // textura só já é um lote único — ParticleContainer não ganharia
+    // nada com <=440 partículas e exigiria objetos Particle por quadro.
+    const lod = r.lodNow();
+    const view = r.viewportWorld();
+    const viewRect = {
+      x0: view.x - WORLD_OX, y0: view.y - WORLD_OY,
+      x1: view.x - WORLD_OX + view.w, y1: view.y - WORLD_OY + view.h,
+    };
+    let drawn = 0;
+    for (let i = 0; lod > 0 && i < pool.count; i++) {
+      if (lod === 1 && i % 2 === 1) continue;
       const px = pool.x[i]!, py = pool.y[i]!;
+      if (!pointInView(px, py, viewRect, 50)) continue;
+      drawn += 1;
       const size = pool.size[i]!;
       const fade = clamp(pool.life[i]! / Math.min(1, pool.maxLife[i]!), 0, 1);
       const kind = pool.kind[i]!;
@@ -957,6 +1195,7 @@ export class PixiRenderer {
       }
     }
     this.particlePool.end();
+    r.noteParticlesDrawn(drawn, pool.count);
   }
 
   private drawDayNight(s: GameState) {

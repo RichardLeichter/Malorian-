@@ -563,3 +563,124 @@ export class ReservationBook {
   }
   get size(): number { return this.holds.size; }
 }
+
+// ------------------------------------------------------------ grade de obra
+// Grade de construção compartilhada (App e renderizadores): obras e
+// retângulos arrastados encaixam em múltiplos de BUILD_GRID_STEP a partir
+// de uma origem — na prática, a Casa Central. Helper puro: sem estado,
+// sem alocação além do objeto devolvido.
+// Regra do meio-passo (empate): Math.round arredonda o .5 para cima
+// (em direção a +infinito), então origin+20 encaixa em origin+40 e
+// origin-20 encaixa na própria origem. Determinístico dos dois lados.
+export const BUILD_GRID_STEP = 40;
+export function snapToBuildGrid(
+  x: number, y: number, originX: number, originY: number,
+): { x: number; y: number } {
+  const snap = (v: number, origin: number) =>
+    origin + Math.round((v - origin) / BUILD_GRID_STEP) * BUILD_GRID_STEP + 0; // +0 mata o -0
+  return { x: snap(x, originX), y: snap(y, originY) };
+}
+
+// ------------------------------------------------------------ culling + LOD
+// Decisões puras de desenho (testáveis sem navegador): quem entra na
+// tela e com quanto detalhe. Os dois renderizadores (Canvas e Pixi)
+// consultam as mesmas funções — longe não vira sprite nem entra em
+// loop de desenho, e o detalhe cai por tamanho na tela, não por chute.
+//
+// Limiares (scale = px de tela por unidade do mundo; aldeão tem ~24
+// unidades de altura, bicho ~16):
+// - longe  (scale < 0.62): aldeão < ~15px na tela. Marcador simples
+//   (bloco + cabeça, cor do ofício/espécie), sem animação por entidade,
+//   sem sombra, sem rótulo miúdo, sem partícula desenhada.
+// - médio  (0.62..1.08): sprite simples (o desenho "de longe" que já
+//   existia), sem sombra de entidade nem de chão, partículas pela
+//   metade, balanço de árvore desligado.
+// - perto  (scale >= 1.08): detalhe completo, sombra, rótulos,
+//   partículas e animação por entidade.
+// Histerese de ±0.05 em volta dos limiares: pinçar devagar na fronteira
+// não fica piscando entre níveis (pop-in).
+export type LodTier = 0 | 1 | 2; // 0 longe, 1 médio, 2 perto
+export const LOD_FAR_MAX_SCALE = 0.62;
+export const LOD_NEAR_MIN_SCALE = 1.08;
+export const LOD_HYSTERESIS = 0.05;
+export function lodForScale(scale: number, prev?: LodTier): LodTier {
+  if (prev === 0 && scale < LOD_FAR_MAX_SCALE + LOD_HYSTERESIS) return 0;
+  if (prev === 2 && scale >= LOD_NEAR_MIN_SCALE - LOD_HYSTERESIS) return 2;
+  if (prev === 1) {
+    if (scale < LOD_FAR_MAX_SCALE - LOD_HYSTERESIS) return 0;
+    if (scale >= LOD_NEAR_MIN_SCALE + LOD_HYSTERESIS) return 2;
+    return 1;
+  }
+  return scale < LOD_FAR_MAX_SCALE ? 0 : scale < LOD_NEAR_MIN_SCALE ? 1 : 2;
+}
+export const LOD_NAMES: Record<LodTier, string> = {
+  0: "longe", 1: "medio", 2: "perto",
+};
+
+export interface ViewRect { x0: number; y0: number; x1: number; y1: number }
+// Ponto dentro da viewport + anel (pad em unidades do mundo). É o teste
+// único de culling: fora daqui, a entidade não é coletada nem desenhada.
+export function pointInView(
+  x: number, y: number, view: ViewRect, pad = 0,
+): boolean {
+  return x >= view.x0 - pad && x <= view.x1 + pad
+    && y >= view.y0 - pad && y <= view.y1 + pad;
+}
+export function rectInView(
+  x: number, y: number, w: number, h: number, view: ViewRect, pad = 0,
+): boolean {
+  return x + w >= view.x0 - pad && x <= view.x1 + pad
+    && y + h >= view.y0 - pad && y <= view.y1 + pad;
+}
+// Quantos itens sobrevivem ao culling (para contadores e testes).
+export function countInView<T extends { x: number; y: number }>(
+  items: readonly T[], view: ViewRect, pad = 0,
+): number {
+  let n = 0;
+  for (const item of items) if (pointInView(item.x, item.y, view, pad)) n += 1;
+  return n;
+}
+
+// Linhas da grade de construção que cruzam [min, max] num eixo, alinhadas
+// EXATAMENTE aos cruzamentos de snap: toda linha é origin + k*step, a
+// mesma conta de snapToBuildGrid. Devolve a primeira linha e quantas são
+// (sem alocar array: quem desenha itera em lote).
+export function gridLinesInRange(
+  origin: number, min: number, max: number, step = BUILD_GRID_STEP,
+): { first: number; count: number } {
+  const first = origin + Math.ceil((min - origin) / step) * step;
+  if (first > max) return { first, count: 0 };
+  return { first, count: Math.floor((max - first) / step) + 1 };
+}
+
+// Hash determinístico 0..1 (posições de rebanho dentro do cercado: o
+// mesmo bicho nasce no mesmo lugar em todo quadro, sem guardar estado).
+export function hash01(seed: number): number {
+  let h = Math.imul(Math.floor(seed * 1000) | 0, 2654435761) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822519) >>> 0;
+  h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+
+// Quantos animais DESENHAR por cabeças reais: raiz quadrada (rebanho
+// grande não vira multidão de sprites), pelo menos 1 se há cabeça, com
+// teto visual por cercado/espécie. Zero cabeça = zero desenho.
+export function visualHerdCount(heads: number, cap: number): number {
+  if (!(heads > 0) || cap <= 0) return 0;
+  return Math.max(1, Math.min(cap, Math.ceil(Math.sqrt(heads) * 1.7)));
+}
+
+// Ponto dentro de polígono (cerca desenhada à mão): ray casting puro.
+export function pointInPolygon(
+  x: number, y: number, points: readonly (readonly [number, number])[],
+): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [xi, yi] = points[i]!;
+    const [xj, yj] = points[j]!;
+    if ((yi > y) !== (yj > y)
+      && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}

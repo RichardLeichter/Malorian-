@@ -183,7 +183,8 @@ export interface GameState {
   year: number; season: number; day: number; totalDays: number;
   gold: number; food: number; wood: number; stone: number; iron: number; seeds: number;
   estrume: number; // adubo produzido pelo rebanho
-  herds: Record<string, number>; // cabeças por animal (pode fracionar ao reproduzir)
+  herds: Record<string, number>; // cabeças DENTRO de cercado, por animal (pode fracionar ao reproduzir/capturar)
+  herdsWaiting?: Record<string, number>; // aguardando cercado: não aparece no mapa, não produz; vaqueiros conduzem quando há vaga (save antigo sem o campo = migração move o excedente para cá)
   villages: string[]; // regiões colonizadas
   threat: { id: string; strength: number; daysLeft: number; daysTotal: number } | null;
   water: number; pop: number; hope: number; discontent: number; soldiers: number;
@@ -332,7 +333,7 @@ export const JOB_HINTS: Record<JobId, string> = {
   escribas: "Pesquisam tecnologia na biblioteca",
   sacerdotes: "Sustentam a esperança no templo",
   comerciantes: "Geram ouro no mercado e no porto",
-  vaqueiros: "Cuidam do rebanho: leite, lã, crias e estrume",
+  vaqueiros: "Capturam e conduzem animais ao cercado; cuidam do rebanho: leite, lã, crias e estrume",
   pescadores: "Redes no rio, no lago e no mar: comida todo dia",
 };
 
@@ -385,13 +386,172 @@ export function shelterInfo(s: GameState): ShelterInfo {
     overflow: Math.max(0, homeless - centralCap - tavernCap - barnCap),
   };
 }
-export const herdTotal = (s: GameState) => Object.values(s.herds).reduce((a, b) => a + b, 0);
+// ------------------------------------------------- cercados e rebanho
+// Regra do Richard: animal doméstico só existe DENTRO de cercado.
+// Cercado é (a) curral construído (built>=1) ou (b) cerca desenhada
+// FECHADA. Pastagem sozinha NÃO é cercado (só alimenta quem já está
+// dentro), cerca aberta não segura nada e não há capacidade "de graça"
+// do acampamento. Sem cercado: herdCap 0, herdTotal 0, produção zero —
+// o que sobra fica em herdsWaiting, aguardando vaga, sem aparecer no
+// mapa. Vaqueiros conduzem os aguardando primeiro e depois capturam
+// animais selvagens aos poucos até lotar (ver tick de pecuária).
+export interface Enclosure {
+  id: string; x: number; y: number; w: number; h: number; cap: number;
+  source: "curral" | "cerca"; points?: [number, number][];
+}
+// Curral pronto: retângulo generoso ao redor da obra, 70 cabeças.
+export const CURRAL_CAP = 70;
+const CURRAL_W = 184, CURRAL_H = 132;
+// Cerca fechada: critério robusto para dedo/mouse impreciso.
+// - o traço precisa ter área de verdade: shoelace >= 3600 (60×60) e
+//   caixa envolvente >= 40×40 (um quadrado da grade de construção);
+// - fecha se a ponta final chega a até 64 unidades da inicial (e a
+//   folga é no máximo 1/4 do perímetro, para um "U" aberto não contar);
+// - ou se o traço se cruza/volta sobre si mesmo fechando um laço com
+//   área mínima (passou do ponto de partida desenhando o contorno) —
+//   vale o laço, não o rabo que sobrou.
+// Capacidade proporcional à área cercada: ~1 cabeça a cada 900 de área,
+// entre 4 e 90 (cerca de 200×160 ≈ 36 cabeças; curral continua melhor).
+export const FENCE_MIN_AREA = 3600;
+export const FENCE_CLOSE_GAP = 64;
+function polygonArea(pts: [number, number][]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i]!, [x2, y2] = pts[(i + 1) % pts.length]!;
+    a += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(a) / 2;
+}
+function segCross(
+  a: [number, number], b: [number, number],
+  c: [number, number], d: [number, number],
+): [number, number] | null {
+  const r: [number, number] = [b[0] - a[0], b[1] - a[1]];
+  const t: [number, number] = [d[0] - c[0], d[1] - c[1]];
+  const den = r[0] * t[1] - r[1] * t[0];
+  if (Math.abs(den) < 1e-9) return null;
+  const u = ((c[0] - a[0]) * t[1] - (c[1] - a[1]) * t[0]) / den;
+  const v = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+  return [a[0] + r[0] * u, a[1] + r[1] * u];
+}
+// Devolve o polígono fechado de um traço de cerca, ou null se aberto.
+function closedFencePolygon(points: [number, number][]): [number, number][] | null {
+  // limpa pontos repetidos/colados do arraste
+  const pts: [number, number][] = [];
+  for (const p of points) {
+    const last = pts[pts.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= 3) pts.push([p[0], p[1]]);
+  }
+  if (pts.length < 4) return null;
+  // traço longo de dedo: amostra para a detecção não virar O(n²) pesado
+  // quando enclosuresOf é chamado a cada quadro pela interface
+  let sampled = pts;
+  if (pts.length > 180) {
+    const stride = Math.ceil(pts.length / 180);
+    sampled = pts.filter((_, i) => i % stride === 0);
+    if (sampled[sampled.length - 1] !== pts[pts.length - 1]) sampled.push(pts[pts.length - 1]!);
+  }
+  const ring = sampled;
+  let perimeter = 0;
+  for (let i = 0; i + 1 < ring.length; i++) {
+    perimeter += Math.hypot(ring[i + 1]![0] - ring[i]![0], ring[i + 1]![1] - ring[i]![1]);
+  }
+  const first = ring[0]!, last = ring[ring.length - 1]!;
+  const gap = Math.hypot(last[0] - first[0], last[1] - first[1]);
+  const candidates: [number, number][][] = [];
+  if (gap <= FENCE_CLOSE_GAP && gap <= perimeter / 4) {
+    // caminho comum (fechou o contorno): sem varrer cruzamentos
+    const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+    if (Math.max(...xs) - Math.min(...xs) >= 40 && Math.max(...ys) - Math.min(...ys) >= 40
+      && polygonArea(ring) >= FENCE_MIN_AREA) return ring;
+  }
+  // laço por cruzamento: segmento novo corta um trecho antigo e fecha área
+  for (let j = 3; j + 1 < ring.length; j++) {
+    for (let i = 0; i + 2 < j; i++) {
+      const hit = segCross(ring[i]!, ring[i + 1]!, ring[j]!, ring[j + 1]!);
+      if (hit) candidates.push([hit, ...ring.slice(i + 1, j + 1)]);
+    }
+  }
+  // laço por retorno: a ponta final encosta num ponto antigo do traço
+  for (let i = 1; i + 3 < ring.length; i++) {
+    if (Math.hypot(last[0] - ring[i]![0], last[1] - ring[i]![1]) <= FENCE_CLOSE_GAP) {
+      candidates.push(ring.slice(i));
+    }
+  }
+  let best: [number, number][] | null = null;
+  let bestArea = 0;
+  for (const cand of candidates) {
+    if (cand.length < 3) continue;
+    const xs = cand.map((p) => p[0]), ys = cand.map((p) => p[1]);
+    if (Math.max(...xs) - Math.min(...xs) < 40 || Math.max(...ys) - Math.min(...ys) < 40) continue;
+    const area = polygonArea(cand);
+    if (area >= FENCE_MIN_AREA && area > bestArea) { best = cand; bestArea = area; }
+  }
+  return best;
+}
+export function enclosuresOf(s: GameState): Enclosure[] {
+  const out: Enclosure[] = [];
+  for (const b of s.buildings ?? []) {
+    if (b.type !== "curral" || b.built < 1) continue;
+    out.push({
+      id: `curral:${b.slotId}`,
+      x: Math.round(b.x - CURRAL_W / 2), y: Math.round(b.y - CURRAL_H / 2),
+      w: CURRAL_W, h: CURRAL_H, cap: CURRAL_CAP, source: "curral",
+    });
+  }
+  for (const d of s.drawings ?? []) {
+    if (d.kind !== "cerca") continue;
+    const poly = closedFencePolygon(d.points ?? []);
+    if (!poly) continue;
+    const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    out.push({
+      id: `cerca:${d.id}`,
+      x: Math.round(x), y: Math.round(y),
+      w: Math.round(Math.max(...xs) - x), h: Math.round(Math.max(...ys) - y),
+      cap: clamp(Math.round(polygonArea(poly) / 900), 4, 90),
+      source: "cerca", points: poly,
+    });
+  }
+  return out;
+}
+// Só o rebanho dentro de cercado conta como rebanho do reino.
+export const herdTotal = (s: GameState) =>
+  Object.values(s.herds ?? {}).reduce((a, b) => a + (Number.isFinite(b) ? Math.max(0, b) : 0), 0);
+export const herdWaitingTotal = (s: GameState) =>
+  Object.values(s.herdsWaiting ?? {}).reduce((a, b) => a + (Number.isFinite(b) ? Math.max(0, b) : 0), 0);
 export const drawingLength = (s: GameState, kind: Drawing["kind"]) =>
   (s.drawings ?? []).filter((d) => d.kind === kind).reduce((a, d) => a + d.length, 0);
+// Capacidade = soma dos cercados. Sem cercado, zero — sem exceção.
 export const herdCap = (s: GameState) =>
-  18 + buildingCount(s, "curral") * 70 + Math.min(45, Math.floor(drawingLength(s, "cerca") / 26)) +
-  s.fields.filter((f) => f.cropId === "pastagem" && f.stage !== "vazio").length * 25 +
-  (s.villages.includes("planicie") ? 60 : 0);
+  enclosuresOf(s).reduce((a, e) => a + e.cap, 0);
+// Garante os dois registros saneados (chaves de todos os animais, sem
+// NaN/negativo) e devolve o excedente acima da capacidade para
+// herdsWaiting, proporcionalmente entre as espécies — nada se perde,
+// só sai do mapa até haver cercado com vaga. Idempotente: chamar na
+// migração, no tick, ao demolir curral e ao apagar cerca.
+export function reconcileHerds(s: GameState): number {
+  if (!s.herds || typeof s.herds !== "object") s.herds = {};
+  if (!s.herdsWaiting || typeof s.herdsWaiting !== "object") s.herdsWaiting = {};
+  for (const def of ANIMALS) {
+    const h = s.herds[def.id], w = s.herdsWaiting[def.id];
+    s.herds[def.id] = typeof h === "number" && Number.isFinite(h) ? Math.max(0, h) : 0;
+    s.herdsWaiting[def.id] = typeof w === "number" && Number.isFinite(w) ? Math.max(0, w) : 0;
+  }
+  const total = herdTotal(s), cap = herdCap(s);
+  if (total <= cap || total <= 0) return 0;
+  const keep = cap / total;
+  let moved = 0;
+  for (const def of ANIMALS) {
+    const excess = (s.herds[def.id] ?? 0) * (1 - keep);
+    if (excess <= 0) continue;
+    s.herds[def.id] = (s.herds[def.id] ?? 0) - excess;
+    s.herdsWaiting[def.id] = (s.herdsWaiting[def.id] ?? 0) + excess;
+    moved += excess;
+  }
+  return moved;
+}
 export const foodCap = (s: GameState) => 260 + buildingCount(s, "celeiro") * 520 + s.villages.length * 80;
 // Estoque físico: madeira/pedra/ferro/sementes ocupam lugar. Sem armazém,
 // o excedente fica na chuva e se perde — construir estoque é parte do jogo.
@@ -1409,7 +1569,8 @@ export function jobCap(s: GameState, job: JobId): number {
     case "construtores": return 4 + (s.tier ?? 0) * 4;
     case "ferreiros": return buildingCount(s, "oficina") * 3 + buildingCount(s, "forja") * 5 + buildingCount(s, "ferraria") * 7;
     case "pescadores": return 4 + buildingCount(s, "porto") * 8 + (s.villages.includes("lago") || s.villages.includes("costa") ? 6 : 0);
-    case "vaqueiros": return 2 + Math.ceil(herdTotal(s) / 9) + buildingCount(s, "curral") * 3;
+    // vaga para conduzir aguardando e capturar, mesmo antes do 1º animal
+    case "vaqueiros": return 2 + Math.ceil((herdTotal(s) + herdWaitingTotal(s)) / 9) + buildingCount(s, "curral") * 3;
     case "comerciantes": return buildingCount(s, "mercado") * 8 + buildingCount(s, "porto") * 10 + buildingCount(s, "farol") * 4 + buildingCount(s, "taverna") * 3;
     case "sacerdotes": return buildingCount(s, "templo") * 7;
     case "escribas": return buildingCount(s, "biblioteca") * 7;
@@ -1790,7 +1951,10 @@ export function newGame(opts: {
     gold: Math.round(35 * diff), food: Math.round(175 * diff),
     wood: Math.round(95 * diff), stone: 15, iron: 0, seeds: Math.round(60 * diff),
     estrume: 0,
-    herds: { vacas: 2, ovelhas: 0, cabras: 4, porcos: 2, galinhas: 10, cavalos: 0 },
+    // nenhum animal doméstico sem cercado: o rebanho nasce da captura
+    // dos vaqueiros depois do primeiro curral ou cerca fechada
+    herds: { vacas: 0, ovelhas: 0, cabras: 0, porcos: 0, galinhas: 0, cavalos: 0 },
+    herdsWaiting: { vacas: 0, ovelhas: 0, cabras: 0, porcos: 0, galinhas: 0, cavalos: 0 },
     villages: [], threat: null,
     water: 64, pop: 26, hope: 58, discontent: 16, soldiers: 0,
     tax: 1, ration: 1, decreePoints: 0,
@@ -1845,6 +2009,7 @@ export function newGame(opts: {
   s.priceHistory = seedPriceHistory(s);
   chronicle(s, `${s.kingName} levantou a cabana da coroa — a futura Casa Central — em ${world.startLabel.toLowerCase()} (${world.startTraits.join(", ")}), com 26 aldeões ao redor. Mundo ${worldSizeDef(worldSize).label.toLowerCase()} (${world.width}×${world.height}), com ${world.neighborIds.length - 1} reinos e ${world.regionIds.length - 1} regiões no continente — e a Ilha Longínqua esperando por último. O resto do mapa é terra livre: nada vem pronto.`, "reino");
   chronicle(s, "Primeiras ordens: demarcar um campo onde quiser e plantar, mandar lenhadores à floresta e levantar casas e um celeiro onde você apontar no mapa.", "reino");
+  chronicle(s, "Animal doméstico só vive em cercado: levante um curral ou desenhe uma cerca fechada e os vaqueiros capturam o primeiro rebanho aos poucos. Sem cercado, não há gado solto pelo povoado.", "reino");
   chronicle(s, "Famílias novas só chegam se houver teto, comida e esperança. Crescer é o jogo.", "crise");
   // o mapa nasce escuro: só o entorno da Casa Central é conhecido.
   // Estrada, caravana, expedição e navio desenham o resto do mundo.
@@ -1859,7 +2024,7 @@ export function newGame(opts: {
 // ------------------------------------------------------- migração de saves
 // Saves da versão anterior ganham os sistemas novos sem perder o reinado:
 // campos e lotes são reposicionados no mapa maior, vizinhos novos chegam,
-// e o rebanho inicial é entregue pela coroa.
+// e animal sem cercado vai aguardar vaga em vez de ficar solto no mapa.
 export function migrateSave(raw: GameState): GameState {
   const s = raw as GameState & Record<string, unknown>;
   // mundo por seed (v10): save antigo é do continente clássico e continua
@@ -1905,7 +2070,10 @@ export function migrateSave(raw: GameState): GameState {
   s.homeY = world.start.y;
   if (typeof s.startLabel !== "string" || !s.startLabel) s.startLabel = world.startLabel;
   if (typeof s.estrume !== "number") s.estrume = 25;
-  if (!s.herds) s.herds = { vacas: 7, ovelhas: 14, cabras: 8, porcos: 6, galinhas: 24, cavalos: 3 };
+  // sem registro de rebanho não se inventa animal: cercado primeiro,
+  // captura depois (o excedente de save antigo é tratado no fim da
+  // migração, já com obras e cercas normalizadas)
+  if (!s.herds) s.herds = { vacas: 0, ovelhas: 0, cabras: 0, porcos: 0, galinhas: 0, cavalos: 0 };
   if (!Array.isArray(s.villages)) s.villages = [];
   if (s.threat === undefined) s.threat = null;
   if (typeof s.jobs.vaqueiros !== "number") s.jobs.vaqueiros = 4;
@@ -2090,6 +2258,16 @@ export function migrateSave(raw: GameState): GameState {
   for (const k of ["oresMined", "barsForged", "toolsForged"] as const) {
     if (typeof s.stats[k] !== "number") s.stats[k] = 0;
   }
+  // rebanho só em cercado (regra nova): save antigo com animal solto ou
+  // acima da capacidade não perde nada — o excedente vai para
+  // herdsWaiting e os vaqueiros conduzem de volta quando houver vaga
+  // em curral ou cerca fechada. Save já migrado passa sem mudança.
+  const herdMoved = reconcileHerds(s as GameState);
+  if (herdMoved >= 1) {
+    chronicle(s as GameState,
+      `Os vaqueiros recolheram ${Math.floor(herdMoved)} cabeças que viviam sem cercado: ficam aguardando — levante um curral ou feche uma cerca e elas entram aos poucos, sem se perder nenhuma.`,
+      "reino");
+  }
   s.version = 17;
   return s;
 }
@@ -2129,7 +2307,8 @@ function checkObjectives(s: GameState, msgs: string[]) {
   done("estrada", (s.drawings ?? []).some((d) => d.kind === "estrada" && d.length >= 160));
   done("ponte", (s.stats.bridgesBuilt ?? 0) >= 1 ||
     (s.drawings ?? []).some((d) => d.kind === "estrada" && (d.bridges ?? 0) >= 1));
-  done("cerca", drawingLength(s, "cerca") >= 140);
+  // cercar de verdade: cerca FECHADA virando cercado (traço aberto não conta)
+  done("cerca", enclosuresOf(s).some((e) => e.source === "cerca"));
   done("estoque-inverno", s.food >= s.pop * 3.2 && s.wood >= 80);
   done("caravana", (s.stats.caravansDone ?? 0) >= 1);
   done("festival", (s.stats.festivalsHeld ?? 0) >= 1);
@@ -2163,7 +2342,7 @@ export function objectiveProgress(s: GameState, id: string): { cur: number; targ
     case "poco": return { cur: Math.min(1, buildingCount(s, "poco")), target: 1 };
     case "estrada": return { cur: Math.min(160, Math.round(drawingLength(s, "estrada"))), target: 160 };
     case "ponte": return { cur: Math.min(1, s.stats.bridgesBuilt ?? 0), target: 1 };
-    case "cerca": return { cur: Math.min(140, Math.round(drawingLength(s, "cerca"))), target: 140 };
+    case "cerca": return { cur: enclosuresOf(s).some((e) => e.source === "cerca") ? 1 : 0, target: 1 };
     case "estoque-inverno": return { cur: Math.min(Math.round(s.pop * 3.2), Math.floor(s.food)), target: Math.round(s.pop * 3.2) };
     case "colher": return { cur: Math.min(1, s.stats.harvests), target: 1 };
     case "aldeia-etapa": return { cur: Math.min(1, s.tier ?? 0), target: 1 };
@@ -2579,9 +2758,55 @@ export function tickDay(s: GameState): string[] {
     }
   }
 
-  // --- pecuária: leite, ovos, lã, crias e estrume
+  // --- pecuária: só existe animal dentro de cercado
   {
     const vaqueiros = s.jobs.vaqueiros;
+    // cercado demolido/apagado ou save antigo: excedente aguarda vaga
+    reconcileHerds(s);
+    // Captura e condução, graduais e só com vaga no cercado:
+    // 1º entram os aguardando (1,2 cabeça/dia por vaqueiro), depois os
+    // vaqueiros capturam animais selvagens (0,35/dia por vaqueiro,
+    // mistura de espécies do vale; inverno rende 60%). Sem vaqueiro,
+    // ninguém captura nem conduz: o cercado fica vazio esperando mão
+    // de obra — designe vaqueiros na aba Reino.
+    {
+      const room = herdCap(s) - herdTotal(s);
+      if (room > 0 && vaqueiros > 0) {
+        const seasonMult = s.season === 3 ? 0.6 : 1;
+        let budget = Math.min(room, vaqueiros * 1.2 * seasonMult);
+        const waitingBefore = herdWaitingTotal(s);
+        if (waitingBefore > 0 && budget > 0) {
+          const move = Math.min(budget, waitingBefore);
+          for (const def of ANIMALS) {
+            const share = ((s.herdsWaiting?.[def.id] ?? 0) / waitingBefore) * move;
+            if (share <= 0) continue;
+            s.herdsWaiting![def.id] = (s.herdsWaiting![def.id] ?? 0) - share;
+            s.herds[def.id] = (s.herds[def.id] ?? 0) + share;
+          }
+          budget -= move;
+          if (waitingBefore >= 1 && herdWaitingTotal(s) < 0.05) {
+            msgs.push("🐄 O rebanho que aguardava entrou no cercado: leite, lã e estrume voltam a render.");
+            chronicle(s, "Os vaqueiros conduziram o rebanho aguardando para dentro do cercado.", "reino");
+          }
+        }
+        const wildRoom = herdCap(s) - herdTotal(s);
+        const capture = Math.min(wildRoom, vaqueiros * 0.35 * seasonMult, Math.max(0, budget));
+        if (capture > 0 && herdWaitingTotal(s) < 0.05) {
+          const hadHerd = herdTotal(s) >= 1;
+          const mix: Record<string, number> = {
+            vacas: 0.18, ovelhas: 0.22, cabras: 0.22,
+            porcos: 0.16, galinhas: 0.18, cavalos: 0.04,
+          };
+          for (const def of ANIMALS) {
+            s.herds[def.id] = (s.herds[def.id] ?? 0) + capture * (mix[def.id] ?? 0);
+          }
+          if (!hadHerd && herdTotal(s) >= 1) {
+            msgs.push("🐄 Os vaqueiros capturaram os primeiros animais para o cercado. Mais vaqueiros, captura mais rápida.");
+            chronicle(s, "Primeiros animais capturados e recolhidos ao cercado pelos vaqueiros.", "reino");
+          }
+        }
+      }
+    }
     const careMult = clamp(0.35 + vaqueiros / Math.max(8, herdTotal(s) / 9), 0.35, 1.25) *
       (buildingCount(s, "queijaria") > 0 ? 1.6 : 1);
     const pastureFields = s.fields.filter((f) => f.cropId === "pastagem" && (f.stage === "crescendo" || f.stage === "pronto")).length;
@@ -3021,9 +3246,9 @@ export function tickDay(s: GameState): string[] {
         const stolenFood = Math.min(s.food, ri(s, 70, 170));
         const stolenGold = Math.min(Math.max(0, s.gold), ri(s, 40, 130));
         const dead = ri(s, 2, 9);
-        // cerca de verdade segura o rebanho: cercado longo = lobo volta
-        // de barriga vazia (perda cai até ~1/3), sem cerca é banquete
-        const fenceCover = clamp(drawingLength(s, "cerca") / 900, 0, 0.68);
+        // cercado de verdade segura o rebanho: curral/cerca fechada =
+        // lobo volta de barriga vazia (perda cai até ~1/3)
+        const fenceCover = clamp(herdCap(s) / 160, 0, 0.68);
         const herdLoss = (s.threat.id === "lobos" ? 0.22 : 0.08) * (1 - fenceCover);
         for (const key of Object.keys(s.herds)) s.herds[key] = (s.herds[key] ?? 0) * (1 - herdLoss);
         s.food -= stolenFood;
@@ -3813,8 +4038,9 @@ export function addDrawing(s: GameState, kind: Drawing["kind"], points: [number,
   s.gold -= cost.gold;
   s.stone -= cost.stone;
   if (!Array.isArray(s.drawings)) s.drawings = [];
+  const drawingId = `desenho-${s.totalDays}-${s.drawings.length}-${Math.floor(rand(s) * 1e6)}`;
   s.drawings.push({
-    id: `desenho-${s.totalDays}-${s.drawings.length}-${Math.floor(rand(s) * 1e6)}`,
+    id: drawingId,
     kind, points: points.map(([x, y]) => [Math.round(x), Math.round(y)]),
     length: Math.round(length),
     bridges: kind === "estrada" ? cost.bridges : 0,
@@ -3829,9 +4055,13 @@ export function addDrawing(s: GameState, kind: Drawing["kind"], points: [number,
     chronicle(s, `Levantou ${cost.bridges} mini ponte(s) de madeira sobre a água: as duas margens agora são um reino só.`, "reino");
     return `Estrada aberta com ${cost.bridges} ponte(s) de madeira (−${cost.wood} madeira, −${cost.stone} pedra, −${cost.gold} ouro). Carroças cruzam sem molhar a carga!${foundNote}`;
   }
-  return (kind === "estrada"
-    ? `Estrada aberta (−${cost.wood} madeira, −${cost.gold} ouro).${trailNote} O caminho entrou no mapa: abra o minimapa e veja a névoa recuar.`
-    : `Cerca levantada (−${cost.wood} madeira). Rebanho e defesa ganham fôlego.`) + foundNote;
+  if (kind === "cerca") {
+    const enc = enclosuresOf(s).find((e) => e.id === `cerca:${drawingId}`);
+    return (enc
+      ? `Cercado fechado (−${cost.wood} madeira): cabem ${enc.cap} cabeças aqui. Os vaqueiros conduzem quem aguarda e capturam o resto aos poucos — sem vaqueiro, ninguém entra.`
+      : `Cerca levantada (−${cost.wood} madeira), mas ABERTA: assim não segura rebanho. Desenhe o contorno inteiro até a ponta encostar no começo (ou levante um curral) para virar cercado.`) + foundNote;
+  }
+  return `Estrada aberta (−${cost.wood} madeira, −${cost.gold} ouro).${trailNote} O caminho entrou no mapa: abra o minimapa e veja a névoa recuar.` + foundNote;
 }
 export function removeDrawing(s: GameState, id: string): string {
   const d = (s.drawings ?? []).find((x) => x.id === id);
@@ -3845,7 +4075,11 @@ export function removeDrawing(s: GameState, id: string): string {
   const name = d.kind === "estrada" ? ((d.bridges ?? 0) > 0 ? "Estrada com ponte" : "Estrada")
     : d.kind === "praca" ? "Praça" : "Cerca";
   const parts = [refund > 0 ? `${refund} de madeira` : "", refundStone > 0 ? `${refundStone} de pedra` : ""].filter(Boolean);
-  return parts.length ? `${name} desfeita. Recuperou ${parts.join(" e ")}.` : `${name} desfeita.`;
+  // sem o cercado, o excedente aguarda vaga — não fica solto no mapa
+  const moved = d.kind === "cerca" ? reconcileHerds(s) : 0;
+  const herdNote = moved >= 1
+    ? ` ${Math.floor(moved)} cabeças ficaram aguardando outro cercado (nada se perdeu).` : "";
+  return (parts.length ? `${name} desfeita. Recuperou ${parts.join(" e ")}.` : `${name} desfeita.`) + herdNote;
 }
 // Desfazer o último traço (estrada, cerca ou praça) com o mesmo reembolso.
 export function undoLastDrawing(s: GameState): string {
@@ -3951,7 +4185,10 @@ export function demolishBuilding(s: GameState, slotId: string): string {
   const refundStone = Math.floor((def?.cost.stone ?? 0) * 0.35);
   s.wood += refundWood; s.stone += refundStone;
   chronicle(s, `Demoliu ${def?.name.toLowerCase() ?? "uma obra"} e reaproveitou o material.`, "reino");
-  return `${def?.name ?? "Obra"} demolida. Recuperou ${refundWood} madeira e ${refundStone} pedra.`;
+  const moved = b.type === "curral" ? reconcileHerds(s) : 0;
+  const herdNote = moved >= 1
+    ? ` ${Math.floor(moved)} cabeças ficaram aguardando outro cercado (nada se perdeu).` : "";
+  return `${def?.name ?? "Obra"} demolida. Recuperou ${refundWood} madeira e ${refundStone} pedra.${herdNote}`;
 }
 export function houseUpgradeCost(level: number): { gold: number; wood: number; stone: number } {
   return level <= 1 ? { gold: 18, wood: 42, stone: 22 } : { gold: 42, wood: 58, stone: 55 };
@@ -4014,30 +4251,68 @@ const TERRAIN_FIELD_NAMES: Record<TerrainId, string> = {
   pantano: "Arrozal da Névoa", deserto: "Campo das Areias", costa: "Campo da Costa",
   montanha: "Campo da Encosta", floresta: "Clareira",
 };
-export function createCustomField(s: GameState, x: number, y: number, w: number, h: number): string {
-  if (s.fields.length >= 24) return "O povoado já cuida de 24 campos. Demola um para demarcar outro.";
-  if (w < 54 || h < 38) return "Campo pequeno demais: arraste um retângulo um pouco maior.";
-  if (w > 560 || h > 400) return "Campo grande demais para uma equipe só: demarque dois lado a lado.";
-  // fronteira inteira é terra do jogo; mar (sul) e fora do mundo, não
-  if (x < -WORLD_OX + 12 || y < -WORLD_OY + 12 || x + w > WORLD_W - WORLD_OX - 12 || y + h > WORLD_H - WORLD_OY - 12) return "Aí é mar ou fora do mundo conhecido: escolha terra firme.";
+// Mínimo/máximo do campo demarcado, alinhados à grade de construção
+// (BUILD_GRID_STEP = 40): o mínimo antigo (54×38) era inalcançável com
+// o encaixe de 40 em 40 — o arraste no celular virava 40×40 e falhava
+// sem explicação. Agora 40×40 (um quadrado da grade, ~0,16 ha) vale.
+export const CUSTOM_FIELD_MIN = 40;
+export const CUSTOM_FIELD_MAX_W = 560;
+export const CUSTOM_FIELD_MAX_H = 400;
+export interface CustomFieldCheck {
+  ok: boolean; reason: string | null;
+  cost: { gold: number; wood: number }; area: number; // hectares de jogo
+}
+// TODAS as validações de demarcar campo, sem mutar o estado: a interface
+// usa para a prévia ao vivo (motivo acionável em pt-BR, custo e área) e
+// createCustomField usa o mesmo resultado — uma regra só, sem duplicar.
+function customFieldCheckFull(s: GameState, x: number, y: number, w: number, h: number):
+  CustomFieldCheck & { terrain: TerrainId; clearingWood: number } {
+  const area = fieldArea({ w: Math.max(0, w), h: Math.max(0, h) });
+  const cost = customFieldCost(Math.max(0, w), Math.max(0, h));
+  if (![x, y, w, h].every(Number.isFinite))
+    return { ok: false, reason: "Retângulo inválido: arraste de novo sobre a terra.", cost, area, terrain: "planicie", clearingWood: 0 };
   const cx = x + w / 2, cy = y + h / 2;
-  if (x < CAPITAL.x + 62 && x + w > CAPITAL.x - 62 && y < CAPITAL.y + 76 && y + h > CAPITAL.y - 76) return "Isso cairia em cima da Casa Central: demarque ao lado dela.";
-  const overlap = s.fields.some((f) => x < f.x + f.w - 6 && x + w > f.x + 6 && y < f.y + f.h - 6 && y + h > f.y + 6);
-  if (overlap) return "Esse retângulo invade um campo que já existe.";
-  const onBuilding = s.buildings.some((b) => b.x > x - 26 && b.x < x + w + 26 && b.y > y - 20 && b.y < y + h + 20);
-  if (onBuilding) return "Há uma construção no meio desse retângulo.";
-  if (rectWaterShare(x, y, w, h) > 0.05)
-    return "Esse retângulo entra no rio ou no lago: demarque numa margem só (a ponte é para a estrada).";
-  if (!isSupplied(s, cx, cy)) return supplyBlockMessage(s, cx, cy, "abrir campo");
   const terrain = terrainAt(cx, cy);
-  const area = fieldArea({ w, h });
   // limpar a terra custa trabalho e madeira de cerca; abrir clareira na
   // floresta devolve madeira das árvores derrubadas.
-  const cost = customFieldCost(w, h);
   const clearingWood = terrain === "floresta" ? Math.round(area * 34) : 0;
-  if (s.gold < cost.gold) return `Ouro insuficiente: demarcar e cercar ${area.toFixed(1)} hectares custa ${cost.gold}.`;
-  if (s.wood + clearingWood < cost.wood) return `Madeira insuficiente: cercar o campo pede ${cost.wood} (você tem ${Math.floor(s.wood)}). Mande lenhadores à floresta.`;
-  if (s.jobs.agricultores + s.jobs.construtores < 3) return "Designe agricultores ou construtores para abrir a terra (aba Reino).";
+  const fail = (reason: string) => ({ ok: false, reason, cost, area, terrain, clearingWood });
+  if (s.fields.length >= 24) return fail("O povoado já cuida de 24 campos. Demola um campo vazio para demarcar outro.");
+  if (w < CUSTOM_FIELD_MIN || h < CUSTOM_FIELD_MIN)
+    return fail(`Campo pequeno demais: o mínimo é ${CUSTOM_FIELD_MIN}×${CUSTOM_FIELD_MIN} (um quadrado da grade, ~${fieldArea({ w: CUSTOM_FIELD_MIN, h: CUSTOM_FIELD_MIN }).toFixed(2).replace(".", ",")} hectare) e esse retângulo tem ${Math.round(w)}×${Math.round(h)}. Arraste um pouco maior.`);
+  if (w > CUSTOM_FIELD_MAX_W || h > CUSTOM_FIELD_MAX_H)
+    return fail(`Campo grande demais para uma equipe só: o máximo é ${CUSTOM_FIELD_MAX_W}×${CUSTOM_FIELD_MAX_H} por vez. Demarque dois lado a lado.`);
+  // fronteira inteira é terra do jogo; mar (sul) e fora do mundo, não
+  if (x < -WORLD_OX + 12 || y < -WORLD_OY + 12 || x + w > WORLD_W - WORLD_OX - 12 || y + h > WORLD_H - WORLD_OY - 12)
+    return fail("Aí é mar ou fora do mundo conhecido: demarque em terra firme, dentro do mapa.");
+  if (x < CAPITAL.x + 62 && x + w > CAPITAL.x - 62 && y < CAPITAL.y + 76 && y + h > CAPITAL.y - 76)
+    return fail("Isso cairia em cima da Casa Central: demarque ao lado dela, fora do pátio da coroa.");
+  const overlapField = s.fields.find((f) => x < f.x + f.w - 6 && x + w > f.x + 6 && y < f.y + f.h - 6 && y + h > f.y + 6);
+  if (overlapField) return fail(`Esse retângulo invade ${overlapField.name}, que já existe. Encoste na borda dele ou demarque ao lado.`);
+  const onBuilding = s.buildings.find((b) => b.x > x - 26 && b.x < x + w + 26 && b.y > y - 20 && b.y < y + h + 20);
+  if (onBuilding) return fail(`Há uma construção no meio desse retângulo (${buildingById(onBuilding.type)?.name ?? onBuilding.type}). Demarque ao redor dela ou demola a obra antes.`);
+  const waterShare = rectWaterShare(x, y, w, h);
+  if (waterShare > 0.05)
+    return fail(`Esse retângulo entra na água (${Math.round(waterShare * 100)}% rio/lago): campo não atravessa o rio. Demarque numa margem só — ponte é para a estrada.`);
+  if (!isSupplied(s, cx, cy)) return fail(supplyBlockMessage(s, cx, cy, "abrir campo"));
+  if (s.gold < cost.gold)
+    return fail(`Ouro insuficiente: demarcar e cercar ${area.toFixed(1)} hectares custa ${cost.gold} de ouro (você tem ${Math.floor(s.gold)}). Venda excedente no mercado ou demarque um campo menor.`);
+  if (s.wood + clearingWood < cost.wood)
+    return fail(`Madeira insuficiente: cercar o campo pede ${cost.wood} de madeira (você tem ${Math.floor(s.wood)}${clearingWood ? `, +${clearingWood} da limpeza da mata` : ""}). Mande lenhadores à floresta ou demarque um campo menor.`);
+  const hands = s.jobs.agricultores + s.jobs.construtores;
+  if (hands < 3)
+    return fail(`Falta mão de obra para abrir a terra: pede ao menos 3 agricultores/construtores designados (você tem ${hands}). Ajuste os ofícios na aba Reino.`);
+  return { ok: true, reason: null, cost, area, terrain, clearingWood };
+}
+export function customFieldCheck(s: GameState, x: number, y: number, w: number, h: number): CustomFieldCheck {
+  const { ok, reason, cost, area } = customFieldCheckFull(s, x, y, w, h);
+  return { ok, reason, cost, area };
+}
+export function createCustomField(s: GameState, x: number, y: number, w: number, h: number): string {
+  const check = customFieldCheckFull(s, x, y, w, h);
+  if (!check.ok) return check.reason ?? "Não dá para demarcar o campo aqui.";
+  const { cost, area, terrain, clearingWood } = check;
+  const cx = x + w / 2, cy = y + h / 2;
   s.gold -= cost.gold;
   s.wood = Math.min(storageCap(s), s.wood - cost.wood + clearingWood);
   if (terrain === "floresta") s.forest = clamp((s.forest ?? 80) - area * 2.2, 4, 100);
@@ -4101,7 +4376,7 @@ export function improveField(s: GameState, fieldId: string): string {
 export function fertilizeField(s: GameState, fieldId: string): string {
   const f = s.fields.find((x) => x.id === fieldId);
   if (!f) return "Campo inválido.";
-  if (s.estrume < 18) return `Adubar pede 18 de estrume do rebanho (você tem ${Math.floor(s.estrume)}). Crie mais gado!`;
+  if (s.estrume < 18) return `Adubar pede 18 de estrume do rebanho cercado (você tem ${Math.floor(s.estrume)}). Levante um curral ou feche uma cerca e ponha vaqueiros para capturar.`;
   if (f.soil > 0.96) return `${f.name} já está com o solo no auge.`;
   s.estrume -= 18;
   f.soil = clamp(f.soil + 0.2, 0, 1);
@@ -4110,43 +4385,61 @@ export function fertilizeField(s: GameState, fieldId: string): string {
 }
 
 // ---------------------------------------------------------------- pecuária
+// Comprar exige cercado com vaga (animal comprado entra direto nele);
+// vender/abater pode sair do cercado ou de quem aguarda vaga — sai
+// primeiro de quem aguarda, para não desfalcar quem já produz.
 export function buyAnimals(s: GameState, animalId: string, qty: number): string {
   const def = animalById(animalId);
   if (!def) return "Animal inválido.";
-  if ((s.tier ?? 0) < 1) return "Feira de gado só quando virar Aldeia: por ora, crie o que já tem nos cercados.";
+  reconcileHerds(s);
+  if (herdCap(s) <= 0)
+    return "Sem cercado não há onde pôr animal comprado: levante um curral ou desenhe uma cerca fechada primeiro — os vaqueiros também capturam de graça, aos poucos.";
+  if ((s.tier ?? 0) < 1) return "Feira de gado só quando virar Aldeia: por ora, os vaqueiros capturam para o cercado.";
   const room = Math.floor(herdCap(s) - herdTotal(s));
-  if (room <= 0) return "Cercados lotados: construa um curral, plante pastagem ou funde a Aldeia dos Cavaleiros.";
+  if (room <= 0) return "Cercados lotados: construa outro curral ou desenhe uma cerca fechada maior (pastagem sozinha não é cercado, só alimenta).";
   const n = Math.min(qty, room);
   const cost = def.buyCost * n;
-  if (s.gold < cost) return `Comprar ${n} ${def.name.toLowerCase()} pede ${cost} ouro.`;
+  if (s.gold < cost) return `Comprar ${n} ${def.name.toLowerCase()} pede ${cost} ouro (você tem ${Math.floor(s.gold)}).`;
   s.gold -= cost;
   s.herds[animalId] = (s.herds[animalId] ?? 0) + n;
   return n === 1
     ? `Chegou 1 cabeça de ${def.name.toLowerCase()} aos cercados do reino.`
     : `Chegaram ${n} ${def.name.toLowerCase()} aos cercados do reino.`;
 }
+// Tira n cabeças: aguardando primeiro, cercado depois. Devolve quantas
+// saíram de quem aguardava (para a mensagem ser honesta).
+function takeAnimals(s: GameState, animalId: string, n: number): number {
+  reconcileHerds(s);
+  const fromWaiting = Math.min(n, Math.floor(s.herdsWaiting?.[animalId] ?? 0));
+  if (fromWaiting > 0) s.herdsWaiting![animalId] = (s.herdsWaiting![animalId] ?? 0) - fromWaiting;
+  const fromHerd = n - fromWaiting;
+  if (fromHerd > 0) s.herds[animalId] = (s.herds[animalId] ?? 0) - fromHerd;
+  return fromWaiting;
+}
+const animalsHave = (s: GameState, animalId: string) =>
+  Math.floor((s.herds[animalId] ?? 0) + (s.herdsWaiting?.[animalId] ?? 0));
 export function sellAnimals(s: GameState, animalId: string, qty: number): string {
   const def = animalById(animalId);
   if (!def) return "Animal inválido.";
-  const have = Math.floor(s.herds[animalId] ?? 0);
-  const n = Math.min(qty, have);
-  if (n <= 0) return `Você não tem ${def.name.toLowerCase()} para vender.`;
+  reconcileHerds(s);
+  const n = Math.min(qty, animalsHave(s, animalId));
+  if (n <= 0) return `Você não tem ${def.name.toLowerCase()} para vender — nem no cercado, nem aguardando.`;
   const gain = Math.round(def.sellPrice * n * (hasLaw(s, "feiras") ? 1.25 : 1));
-  s.herds[animalId] = (s.herds[animalId] ?? 0) - n;
+  const fromWaiting = takeAnimals(s, animalId, n);
   s.gold += gain;
-  return `Vendeu ${n} ${def.name.toLowerCase()} por ${gain} ouro na feira.`;
+  return `Vendeu ${n} ${def.name.toLowerCase()} por ${gain} ouro na feira${fromWaiting > 0 ? ` (${fromWaiting} de quem aguardava cercado)` : ""}.`;
 }
 export function slaughterAnimals(s: GameState, animalId: string, qty: number): string {
   const def = animalById(animalId);
   if (!def) return "Animal inválido.";
-  const have = Math.floor(s.herds[animalId] ?? 0);
-  const n = Math.min(qty, have);
-  if (n <= 0) return `Você não tem ${def.name.toLowerCase()} para abater.`;
+  reconcileHerds(s);
+  const n = Math.min(qty, animalsHave(s, animalId));
+  if (n <= 0) return `Você não tem ${def.name.toLowerCase()} para abater — nem no cercado, nem aguardando.`;
   const food = Math.round(def.slaughterFood * n * (hasTech(s, "defumacao") ? 1.4 : 1));
-  s.herds[animalId] = (s.herds[animalId] ?? 0) - n;
+  const fromWaiting = takeAnimals(s, animalId, n);
   s.food = clamp(s.food + food, 0, foodCap(s));
   s.seasonStats.foodIn += food;
-  return `Abate de ${n} ${def.name.toLowerCase()}: +${food} comida para o celeiro.`;
+  return `Abate de ${n} ${def.name.toLowerCase()}: +${food} comida para o celeiro${fromWaiting > 0 ? ` (${fromWaiting} de quem aguardava cercado)` : ""}.`;
 }
 
 // ------------------------------------------------------------- aldeias/regiões
@@ -4325,7 +4618,9 @@ export function distributeIdle(s: GameState): string {
   if (demand.madeira.active) want("lenhadores", s.jobs.lenhadores + 4);
   if (demand.pedra.active || demand.minerioFerro.active) want("mineiros", s.jobs.mineiros + 3);
   if ((s.forgeQueue ?? []).length > 0) want("ferreiros", Math.max(2, Math.ceil((s.forgeQueue ?? []).length / 2)));
-  if (herdTotal(s) > 12) want("vaqueiros", Math.ceil(herdTotal(s) / 12));
+  // vaqueiro para conduzir aguardando/capturar e cuidar de quem já entrou
+  if (herdWaitingTotal(s) > 0 || herdTotal(s) > 12 || (herdCap(s) > herdTotal(s) && s.jobs.vaqueiros < 2))
+    want("vaqueiros", Math.max(2, Math.ceil((herdTotal(s) + herdWaitingTotal(s)) / 12)));
   want("pescadores", 3);
   if (buildingCount(s, "mercado") > 0) want("comerciantes", buildingCount(s, "mercado") * 6);
   if (buildingCount(s, "templo") > 0) want("sacerdotes", buildingCount(s, "templo") * 5);

@@ -8,15 +8,17 @@
 // que giram com o sol ao longo do dia e tochas acesas à noite.
 
 import { CAPITAL, CONTINENTS, CORE_H, CORE_W, LAKE as LAKE_DEF, NEIGHBORS, REGIONS, RIVERS, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, activeNeighbors, activeRegions, biomeInfoAt, buildingById, climateAt, cropById, isWaterAt, pathRuns, threatById, worldRaster, resourceNodes, RESOURCE_NODE_LABELS, type ResourceNode } from "./data";
-import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, exploredAt, extractionDemand, fertilityAt, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
+import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources, distToRoads, enclosuresOf, exploredAt, extractionDemand, fertilityAt, herdTotal, herdWaitingTotal, houseFamily, houseShelterCap, isDiscovered, isSupplied, islandAccess, nodeDepleted, plantSapling, shelterInfo, supplySources, treeKey, wellFlow, wellFrozen, ZONE_LABELS, type GameState, type ZoneKind } from "./engine";
 import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
 import { navSnapshotOf, type RasterRequest, type RasterResult } from "./sim-core";
 import { requestRasters, requestRoutes } from "./sim-client";
 import {
-ChunkStreamer, FrameGovernor, ParticlePool, ReservationBook, SpatialHash,
-cameraZoomLimits, clampZoom, packRgb, simTierFor, SIM_STEP, utilityScore,
-unpackRgbCss, type ParticleKind, type QualityMode, type StreamerStats,
-type ZoomLimits,
+BUILD_GRID_STEP, ChunkStreamer, FrameGovernor, LOD_NAMES, ParticlePool,
+ReservationBook, SpatialHash, cameraZoomLimits, clampZoom, gridLinesInRange,
+hash01, lodForScale, packRgb, pointInPolygon, pointInView, rectInView,
+simTierFor, snapToBuildGrid, SIM_STEP, utilityScore, unpackRgbCss,
+visualHerdCount, type LodTier, type ParticleKind, type QualityMode,
+type StreamerStats, type ViewRect, type ZoomLimits,
 } from "./engine-core";
 export type { QualityMode };
 
@@ -441,6 +443,19 @@ export class Renderer {
   rendererLabel = "Canvas 2D em camadas (chunks + culling)";
   // Miniatura alternativa (modo Pixi extrai do WebGL); null = canvas 2D.
   thumbProvider: (() => string | null) | null = null;
+  // LOD de entidade com histerese (limiares em engine-core): longe =
+  // marcador sem sombra/rótulo/partícula; médio = sprite simples sem
+  // sombra; perto = detalhe completo. Atualizado uma vez por quadro.
+  private entityLod: LodTier = 1;
+  // Contadores do último quadro (medidor honesto, sem alocar por quadro):
+  // desenhadas x candidatas depois do culling, nos dois renderizadores.
+  private drawStats = {
+    entitiesDrawn: 0, entitiesTotal: 0,
+    agentsDrawn: 0, agentsTotal: 0,
+    animalsDrawn: 0, animalsTotal: 0, herdWaiting: 0,
+    particlesDrawn: 0, particlesTotal: 0,
+    labelsDrawn: 0, spritesActive: 0, drawCallsApprox: 0,
+  };
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -516,6 +531,48 @@ export class Renderer {
       internalH: this.canvas.height,
       quality: this.qualityMode(),
       zoom: Math.round(this.camera.zoom * 100),
+      // culling/LOD do último quadro: desenhadas x candidatas
+      lod: LOD_NAMES[this.entityLod],
+      lodTier: this.entityLod,
+      entitiesDrawn: this.drawStats.entitiesDrawn,
+      entitiesTotal: this.drawStats.entitiesTotal,
+      agentsDrawn: this.drawStats.agentsDrawn,
+      agentsTotal: this.drawStats.agentsTotal,
+      animalsDrawn: this.drawStats.animalsDrawn,
+      animalsTotal: this.drawStats.animalsTotal,
+      herdWaiting: this.drawStats.herdWaiting,
+      particlesDrawn: this.drawStats.particlesDrawn,
+      particlesTotal: this.drawStats.particlesTotal,
+      labelsDrawn: this.drawStats.labelsDrawn,
+      spritesActive: this.drawStats.spritesActive,
+      // aproximação honesta (sprites ativos + camadas Graphics/Text):
+      // o Pixi não expõe draw calls sem hack frágil no renderer interno
+      drawCallsApprox: this.drawStats.drawCallsApprox,
+    };
+  }
+  // Largura interna sem montar o objeto inteiro do perfInfo (caminho
+  // quente do Pixi, que só precisa da resolução adaptativa).
+  internalWidth(): number { return this.canvas.width; }
+  // LOD de entidade vigente (com histerese, atualizado em updateFrame).
+  lodNow(): LodTier { return this.entityLod; }
+  // O Pixi reporta sprites/draw calls aproximados do quadro dele aqui,
+  // para o medidor mostrar os mesmos contadores nos dois modos.
+  notePixiStats(spritesActive: number, drawCallsApprox: number) {
+    this.drawStats.spritesActive = spritesActive;
+    this.drawStats.drawCallsApprox = drawCallsApprox;
+  }
+  noteParticlesDrawn(drawn: number, total: number) {
+    this.drawStats.particlesDrawn = drawn;
+    this.drawStats.particlesTotal = total;
+  }
+  // Viewport em coordenadas do mundo (origem Casa Central = 0,0 local)
+  // como ViewRect para o culling puro de engine-core.
+  private viewRect(pad = 0): ViewRect {
+    const view = this.viewportWorld();
+    return {
+      x0: view.x - WORLD_OX - pad, y0: view.y - WORLD_OY - pad,
+      x1: view.x - WORLD_OX + view.w + pad,
+      y1: view.y - WORLD_OY + view.h + pad,
     };
   }
   private quality() { return this.governor.state(); }
@@ -2250,6 +2307,8 @@ export class Renderer {
     // andando para trás quebrava raios de animação (módulo negativo)
     dt = Math.max(0, dt);
     this.tickCamera(Math.min(dt, 0.05));
+    // LOD de entidade uma vez por quadro, com histerese sobre o anterior
+    this.entityLod = lodForScale(this.scale, this.entityLod);
     this.time += dt;
     this.dayProgress = dayProgress;
     // sol e luz da hora: madrugada, amanhecer, manhã, tarde, entardecer, noite
@@ -2375,7 +2434,8 @@ export class Renderer {
       section("caravans", () => this.drawCaravans(s));
       if (s.disaster) section("disaster", () => this.drawDisaster(s));
       if (s.festivalDays > 0) section("festival", () => this.drawFestival(s));
-      if (this.quality().detail >= 1) section("ground-shadows", () => this.drawGroundShadows());
+      // sombra de chão só no LOD perto (médio/longe: sem sombra)
+      if (this.entityLod === 2 && this.quality().detail >= 1) section("ground-shadows", () => this.drawGroundShadows());
       section("entities", () => this.drawEntities(s, pal, selected));
       section("kingdoms", () => this.drawNeighborKingdoms(s));
       if (s.threat) section("threat", () => this.drawThreat(s));
@@ -2401,6 +2461,11 @@ export class Renderer {
       ctx.strokeStyle = "rgba(90,64,38,0.65)";
       ctx.lineWidth = 3;
       ctx.strokeRect(-WORLD_OX + 1.5, -WORLD_OY + 1.5, WORLD_W - 3, WORLD_H - 3);
+      // Canvas: "sprites" = entidades+animais+partículas desenhados;
+      // draw calls aproximados = isso + camadas fixas do quadro
+      this.drawStats.spritesActive = this.drawStats.entitiesDrawn
+        + this.drawStats.animalsDrawn + this.drawStats.particlesDrawn;
+      this.drawStats.drawCallsApprox = this.drawStats.spritesActive + 24;
     } finally {
       ctx.restore();
     }
@@ -3465,66 +3530,156 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------ rebanho
-  // Sem cercado pronto: o gado pasta ao redor do curral que o jogador
-  // construiu (ou perto da Casa Central, no começo). Cerca desenhada pelo
-  // jogador aparece como cerca — o pasto é onde ele mandar.
-  private drawHerd(s: GameState) {
-    const currals = s.buildings.filter((b) => b.type === "curral" && b.built >= 1);
-    const spots = currals.length
-      ? currals.map((b) => ({ x: b.x, y: b.y + 34, w: 168, h: 104 }))
-      : [{ x: capX() - 150, y: capY() + 128, w: 168, h: 104 }];
+  // Animal doméstico SÓ dentro de cercado (enclosuresOf): curral, cerca
+  // fechada ou pastagem que o motor reconhecer. Sem cercado, zero bicho
+  // doméstico no mapa — o rebanho esperando (herdWaitingTotal) não é
+  // desenhado solto. Cervos/cachorros ambientes são drawLife, outra coisa.
+  // Convenção do contrato: Enclosure {x,y} = canto superior esquerdo do
+  // retângulo (como FieldState), w/h = tamanho; points = polígono da
+  // cerca desenhada, quando houver.
+  private herdPlacements(s: GameState): {
+    kind: string; x: number; y: number; dir: number; graze: boolean; seed: number;
+  }[] {
+    const out: {
+      kind: string; x: number; y: number; dir: number; graze: boolean; seed: number;
+    }[] = [];
+    const enclosures = enclosuresOf(s);
+    this.drawStats.herdWaiting = Math.floor(herdWaitingTotal(s));
+    this.drawStats.animalsTotal = Math.floor(herdTotal(s));
+    if (enclosures.length === 0 || this.drawStats.animalsTotal <= 0) {
+      this.drawStats.animalsDrawn = 0;
+      return out;
+    }
     const kinds = ["vacas", "ovelhas", "cabras", "porcos", "galinhas", "cavalos"];
     const night = this.isNight();
-    const view = this.viewBounds(110);
-    spots.forEach((spot, si) => {
-      if (!boundsHit(view, spot.x - spot.w / 2, spot.y - spot.h / 2, spot.x + spot.w / 2, spot.y + spot.h / 2)) return;
+    const lod = this.entityLod;
+    const view = this.viewRect(90);
+    const totalCap = enclosures.reduce((a, e) => a + Math.max(0, e.cap), 0);
+    // teto visual por cercado: mesmo cercado enorme não vira multidão
+    const VISUAL_CAP_PER_ENCLOSURE = 26;
+    for (const enc of enclosures) {
+      // culling do cercado inteiro antes de qualquer conta por bicho
+      if (!rectInView(enc.x, enc.y, enc.w, enc.h, view)) continue;
+      const share = totalCap > 0
+        ? Math.max(0, enc.cap) / totalCap
+        : 1 / enclosures.length;
+      let drawnHere = 0;
       for (const kind of kinds) {
         if (night && kind === "galinhas") continue; // galinhas dormem no poleiro
-        const total = Math.floor((s.herds[kind] ?? 0) / spots.length);
-        const visual = Math.min(kind === "galinhas" ? 9 : 7, Math.ceil(Math.sqrt(Math.max(0, total)) * 1.7));
+        if (drawnHere >= VISUAL_CAP_PER_ENCLOSURE) break;
+        const heads = (s.herds[kind] ?? 0) * share;
+        const kindCap = kind === "galinhas" ? 9 : 7;
+        const visual = Math.min(
+          visualHerdCount(heads, kindCap),
+          VISUAL_CAP_PER_ENCLOSURE - drawnHere,
+        );
         for (let i = 0; i < visual; i++) {
-          const seed = i * 2.39 + si * 7.1 + kind.length * 1.7;
-          const wanderX = Math.sin(this.time * 0.11 + seed * 3.1) * 0.5 + Math.sin(this.time * 0.043 + seed) * 0.5;
-          const wanderY = Math.cos(this.time * 0.09 + seed * 2.3) * 0.5 + Math.sin(this.time * 0.061 + seed * 1.4) * 0.5;
-          // à noite o rebanho se junta e dorme, sem pastar nem passear
-          const spread = night ? 0.34 : 1;
-          let x = spot.x + wanderX * (spot.w / 2 - 20) * spread;
-          let y = spot.y + wanderY * (spot.h / 2 - 18) * spread;
-          // curral encostado na margem não vira pasto aquático: o bicho
-          // recua para o centro seco do pasto (ou some, se o centro é água)
+          // posição determinística dentro do retângulo: hash do cercado+
+          // espécie+índice (mesmo lugar todo quadro, sem guardar estado);
+          // passeio lento por cima, sempre clampado para dentro.
+          const seedBase = hash01(
+            enc.x * 3.7 + enc.y * 9.1 + kind.length * 131 + i * 17.3,
+          ) * 1000 + i * 2.39 + kind.length * 1.7;
+          const insetX = Math.min(16, enc.w * 0.18);
+          const insetY = Math.min(13, enc.h * 0.18);
+          const spanX = Math.max(1, enc.w - insetX * 2);
+          const spanY = Math.max(1, enc.h - insetY * 2);
+          const homeFx = hash01(seedBase * 1.31);
+          const homeFy = hash01(seedBase * 2.17);
+          // LOD longe: sem animação por entidade (posição fixa no lar);
+          // à noite o rebanho se junta perto do centro e dorme.
+          const wander = lod === 0 ? 0 : night ? 0.16 : 0.3;
+          const fx = clamp(
+            homeFx + Math.sin(this.time * 0.11 + seedBase * 3.1) * wander * 0.5
+              + (night ? (0.5 - homeFx) * 0.55 : 0),
+            0, 1,
+          );
+          const fy = clamp(
+            homeFy + Math.cos(this.time * 0.09 + seedBase * 2.3) * wander * 0.5
+              + (night ? (0.5 - homeFy) * 0.55 : 0),
+            0, 1,
+          );
+          let x = enc.x + insetX + fx * spanX;
+          let y = enc.y + insetY + fy * spanY;
+          // cerca em polígono: candidato fora do polígono recua para o
+          // centroide (nunca desenha fora da cerca)
+          if (enc.points && enc.points.length >= 3
+            && !pointInPolygon(x, y, enc.points)) {
+            let cx = 0, cy = 0;
+            for (const [px, py] of enc.points) { cx += px; cy += py; }
+            cx /= enc.points.length; cy /= enc.points.length;
+            let placed = false;
+            for (const k of [0.55, 0.3, 0.12, 0]) {
+              const px = cx + (x - cx) * k, py = cy + (y - cy) * k;
+              if (pointInPolygon(px, py, enc.points) || k === 0) {
+                x = px; y = py; placed = true; break;
+              }
+            }
+            if (!placed) continue;
+          }
+          // cercado encostado na margem não vira pasto aquático: recua
+          // para dentro do próprio retângulo ou some (nunca sai dele)
           if (isWaterAt(x, y)) {
+            const cx = enc.x + enc.w / 2, cy = enc.y + enc.h / 2;
             let dry = false;
-            for (const k of [0.72, 0.48, 0.26, 0]) {
-              const px = spot.x + (x - spot.x) * k, py = spot.y + (y - spot.y) * k;
+            for (const k of [0.6, 0.35, 0.15, 0]) {
+              const px = cx + (x - cx) * k, py = cy + (y - cy) * k;
               if (!isWaterAt(px, py)) { x = px; y = py; dry = true; break; }
             }
             if (!dry) continue;
           }
-          const dir = Math.cos(this.time * 0.11 + seed * 3.1) >= 0 ? 1 : -1;
-          const graze = !night && Math.sin(this.time * 0.7 + seed * 5) > 0.15;
-          this.drawAnimal(kind, x, y, dir, graze, seed);
-          if (night && i === 0) {
-            const ctx = this.ctx;
-            ctx.fillStyle = "rgba(240,244,255,0.85)";
-            ctx.font = "800 10px Nunito, system-ui, sans-serif";
-            ctx.textAlign = "center";
-            ctx.fillText("z", x + 12, y - 16 + Math.sin(this.time * 1.6 + seed) * 1.6);
-          }
+          if (!pointInView(x, y, view)) continue; // culling por bicho
+          const dir = lod === 0 || Math.cos(this.time * 0.11 + seedBase * 3.1) >= 0 ? 1 : -1;
+          const graze = lod === 2 && !night
+            && Math.sin(this.time * 0.7 + seedBase * 5) > 0.15;
+          out.push({ kind, x, y, dir, graze, seed: seedBase });
+          drawnHere += 1;
         }
       }
-    });
+    }
+    this.drawStats.animalsDrawn = out.length;
+    return out;
+  }
+
+  private drawHerd(s: GameState) {
+    const night = this.isNight();
+    let zzzDone = false;
+    for (const a of this.herdPlacements(s)) {
+      this.drawAnimal(a.kind, a.x, a.y, a.dir, a.graze, a.seed);
+      if (night && this.entityLod === 2 && !zzzDone) {
+        zzzDone = true;
+        const ctx = this.ctx;
+        ctx.fillStyle = "rgba(240,244,255,0.85)";
+        ctx.font = "800 10px Nunito, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("z", a.x + 12, a.y - 16 + Math.sin(this.time * 1.6 + a.seed) * 1.6);
+      }
+    }
   }
 
   private drawAnimal(kind: string, x: number, y: number, dir: number, graze: boolean, seed: number) {
     // bicho de blocos estilo Minecraft: corpo, cabeça e pernas quadrados
     const ctx = this.ctx;
+    if (this.entityLod === 0) {
+      // LOD longe: marcador simples da espécie, sem sombra nem animação
+      // (cor só pela espécie: a textura assada do Pixi é uma por espécie)
+      const col = kind === "vacas" ? "#e8dcc2" : kind === "cavalos" ? "#8a5a34"
+        : kind === "porcos" ? "#e8a8b0" : kind === "cabras" ? "#d8cfc0"
+        : kind === "galinhas" ? "#f6efdc" : "#f4eedd";
+      const w = kind === "galinhas" ? 7 : kind === "vacas" || kind === "cavalos" ? 15 : 11;
+      ctx.fillStyle = col;
+      ctx.fillRect(x - w / 2, y - w * 0.42, w, w * 0.52);
+      ctx.fillRect(x + dir * w * 0.32, y - w * 0.72, w * 0.34, w * 0.34);
+      return;
+    }
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(dir, 1);
-    const bob = Math.abs(Math.sin(this.time * 2.2 + seed * 7)) * 0.9;
+    const bob = this.entityLod === 2
+      ? Math.abs(Math.sin(this.time * 2.2 + seed * 7)) * 0.9 : 0;
     if (kind === "galinhas") {
       ctx.scale(0.52, 0.52);
-      this.shadow(0, 5, 6, 2.2, 0.22);
+      if (this.entityLod === 2) this.shadow(0, 5, 6, 2.2, 0.22);
       const peck = graze ? Math.max(0, Math.sin(this.time * 5 + seed * 9)) * 4.4 : 0;
       this.box(-6.4, -7 - bob * 0.4, 12.8, 9.6, seed % 2 > 1 ? "#f6efdc" : "#c98a5a", 2.4);
       this.box(3.6, -11.4 + peck, 6.4, 6.4, "#f6efdc", 2);
@@ -3543,7 +3698,7 @@ export class Renderer {
     const bodyW = big ? 16.5 : kind === "porcos" ? 12 : 10.5;
     const bodyH = big ? 9.6 : 7.6;
     const legH = kind === "cavalos" ? 12 : big ? 9.5 : 7;
-    this.shadow(0, legH + 2, bodyW * 0.95, 3.6, 0.24);
+    if (this.entityLod === 2) this.shadow(0, legH + 2, bodyW * 0.95, 3.6, 0.24);
     const bodyColor =
       kind === "vacas" ? (seed % 2 > 1 ? "#f2ead8" : "#a87a52") :
       kind === "cavalos" ? (seed % 2 > 1 ? "#8a5a34" : "#6e4630") :
@@ -4130,6 +4285,10 @@ export class Renderer {
   // Canvas usa a mesma lista chamando draw() direto.
   collectEntities(s: GameState, pal: Palette, selected: string | null): EntSprite[] {
     const ents: EntSprite[] = [];
+    const lod = this.entityLod;
+    // contadores de culling: candidatas examinadas x desenhadas
+    let considered = 0;
+    let agentsDrawn = 0;
     const forestKeep = 0.3 + clamp((s.forest ?? 80) / 100, 0.12, 1) * 0.7;
     const inRect = (x: number, y: number, r: { x: number; y: number; w: number; h: number }, pad: number) =>
       x > r.x - pad && x < r.x + r.w + pad && y > r.y - pad && y < r.y + r.h + pad;
@@ -4141,8 +4300,11 @@ export class Renderer {
       kind, x: t.x, y: t.y, sortY: t.y + t.r * 0.7,
       w: t.r * 3, h: t.r * 3.2, anchorFx: 0.46, anchorFy: 0.68,
       key: `tree|${s.season}|${t.pine ? 1 : 0}|${t.v > 0.5 ? 1 : 0}|${Math.round(t.r / 4)}|${Math.round(t.v * 4)}`,
-      sway: Math.sin(this.time * 1.15 + t.x * 0.06 + t.y * 0.04) * 0.012,
-      shadowRx: t.r * 1.02, shadowRy: t.r * 0.34, shadowAlpha: 0.26,
+      // balanço e sombra só no LOD perto (longe/médio: sprite parado)
+      sway: lod === 2
+        ? Math.sin(this.time * 1.15 + t.x * 0.06 + t.y * 0.04) * 0.012 : 0,
+      shadowRx: lod === 2 ? t.r * 1.02 : 0,
+      shadowRy: lod === 2 ? t.r * 0.34 : 0, shadowAlpha: 0.26,
       prepare: () => {
         const prev = this.time;
         // balanço zerado no assado; o Pixi balança o sprite
@@ -4153,41 +4315,55 @@ export class Renderer {
     });
     const seenTrees = new Set<Tree>();
     const felled = new Set(s.felledTrees ?? []);
+    // obstáculos só dos arredores da tela: testar cada árvore contra
+    // TODOS os campos/obras do reino era o custo escondido do zoom longe
+    const nearFields = s.fields.filter((f) => inRect(f.x + f.w / 2, f.y + f.h / 2,
+      { x: vx0, y: vy0, w: vx1 - vx0, h: vy1 - vy0 }, Math.max(f.w, f.h)));
+    const nearBuildings = s.buildings.filter((b) => inView(b.x, b.y));
+    const nearClearings = (s.clearings ?? []).filter((r) =>
+      rectInView(r.x, r.y, r.w, r.h, { x0: vx0, y0: vy0, x1: vx1, y1: vy1 }));
     for (const bucket of this.visibleBuckets(130)) for (const t of bucket.trees) {
       if (seenTrees.has(t)) continue;
       seenTrees.add(t);
+      considered += 1;
       if (!inView(t.x, t.y)) continue;
       if (felled.has(treeKey(t.x, t.y))) {
+        if (lod === 0) continue; // toco some no longe (miudeza)
         ents.push({
           kind: "stump", x: t.x, y: t.y, sortY: t.y + 6,
           w: 40, h: 34, anchorFx: 0.5, anchorFy: 0.72, key: "stump",
-          shadowRx: 11, shadowRy: 4, shadowAlpha: 0.22,
+          shadowRx: lod === 2 ? 11 : 0, shadowRy: lod === 2 ? 4 : 0,
+          shadowAlpha: 0.22,
           draw: () => this.drawStump(t.x, t.y),
         });
         continue;
       }
       if (t.inForest && t.v > forestKeep) continue;
-      if ((s.clearings ?? []).some((r) => inRect(t.x, t.y, r, 4))) continue;
-      if (s.fields.some((f) => inRect(t.x, t.y, f, 6))) continue;
-      if (s.buildings.some((b) => Math.hypot(b.x - t.x, b.y - t.y) < 36)) continue;
+      if (nearClearings.some((r) => inRect(t.x, t.y, r, 4))) continue;
+      if (nearFields.some((f) => inRect(t.x, t.y, f, 6))) continue;
+      if (nearBuildings.some((b) => Math.hypot(b.x - t.x, b.y - t.y) < 36)) continue;
       ents.push(treeEnt(t, "tree"));
     }
     for (const sap of s.saplings ?? []) {
-      if (!inView(sap.x, sap.y)) continue;
+      considered += 1;
+      if (lod === 0 || !inView(sap.x, sap.y)) continue; // muda some no longe
       ents.push({
         kind: "sapling", x: sap.x, y: sap.y, sortY: sap.y + 4,
         w: 64, h: 76, anchorFx: 0.5, anchorFy: 0.86,
         key: `sapling|${s.season}|${sap.pine ? 1 : 0}|${sap.v > 0.5 ? 1 : 0}|${Math.round(clamp(sap.ageDays / SAPLING_MATURE_DAYS, 0, 1) * 6)}`,
-        shadowRx: 10, shadowRy: 3.4, shadowAlpha: 0.2,
+        shadowRx: lod === 2 ? 10 : 0, shadowRy: lod === 2 ? 3.4 : 0,
+        shadowAlpha: 0.2,
         draw: () => this.drawSapling(s, pal, sap),
       });
     }
     for (const t of s.plantedTrees ?? []) {
+      considered += 1;
       if (!inView(t.x, t.y)) continue;
       const tree: Tree = { x: t.x, y: t.y, r: t.r, v: t.v, pine: t.pine, inForest: false };
       ents.push(treeEnt(tree, "planted-tree"));
     }
     for (const f of this.fallingTrees) {
+      considered += 1;
       if (!inView(f.x, f.y)) continue;
       const ease = f.t * f.t * (0.55 + 0.45 * f.t);
       const tree: Tree = { x: f.x, y: f.y, r: f.r, v: f.v, pine: f.pine, inForest: true };
@@ -4205,30 +4381,35 @@ export class Renderer {
       if (seenPeaks.has(peak)) continue;
       seenPeaks.add(peak);
       const [x, y, r] = peak;
+      considered += 1;
       if (!inView(x, y)) continue;
       ents.push({
         kind: "peak", x, y, sortY: y + r * 0.55,
         w: r * 2.5, h: r * 1.8, anchorFx: 0.5, anchorFy: 0.64,
         key: `peak|${s.season}|${Math.round(r / 8)}|${Math.abs(Math.round(x + y)) % 3}`,
-        shadowRx: r * 0.95, shadowRy: r * 0.2, shadowAlpha: 0.2,
+        shadowRx: lod === 0 ? 0 : r * 0.95, shadowRy: lod === 0 ? 0 : r * 0.2,
+        shadowAlpha: 0.2,
         draw: () => this.drawPeak(s, x, y, r),
       });
     }
     for (const node of resourceNodes()) {
+      considered += 1;
       if (!inView(node.x, node.y)) continue;
-      if (s.buildings.some((b) => Math.hypot(b.x - node.x, b.y - node.y) < 30)) continue;
-      if (s.fields.some((f) => inRect(node.x, node.y, f, 2))) continue;
+      if (nearBuildings.some((b) => Math.hypot(b.x - node.x, b.y - node.y) < 30)) continue;
+      if (nearFields.some((f) => inRect(node.x, node.y, f, 2))) continue;
       const depleted = nodeDepleted(s, node) ? 1 : 0;
       const marked = (s.markedNodes ?? []).includes(node.id) ? 1 : 0;
       ents.push({
         kind: `node:${node.kind}`, x: node.x, y: node.y, sortY: node.y + 8,
         w: 110, h: 110, anchorFx: 0.5, anchorFy: 0.72,
         key: `node|${node.kind}|${s.season}|${depleted}|${marked}|${Math.abs(Math.round(node.x * 3 + node.y)) % 3}`,
-        shadowRx: 20, shadowRy: 6, shadowAlpha: 0.22,
+        shadowRx: lod === 2 ? 20 : 0, shadowRy: lod === 2 ? 6 : 0,
+        shadowAlpha: 0.22,
         draw: () => this.drawResourceNode(s, node),
       });
     }
     for (const b of s.buildings) {
+      considered += 1;
       if (!inView(b.x, b.y)) continue;
       ents.push({
         kind: `building:${b.type}`, x: b.x, y: b.y, sortY: b.y + 26,
@@ -4238,7 +4419,8 @@ export class Renderer {
           s.season, b.covered ? 1 : 0, b.paused ? 1 : 0, b.priority ? 1 : 0,
           Math.abs(Math.round(b.x + b.y)) % 3,
         ].join("|"),
-        shadowRx: 34, shadowRy: 9, shadowAlpha: 0.26,
+        shadowRx: lod === 0 ? 0 : 34, shadowRy: lod === 0 ? 0 : 9,
+        shadowAlpha: 0.26,
         draw: () => this.drawBuilding(s, b, false),
       });
     }
@@ -4247,32 +4429,52 @@ export class Renderer {
         kind: "central", x: capX(), y: capY(), sortY: capY() + 52,
         w: 380, h: 340, anchorFx: 0.5, anchorFy: 0.72,
         key: `central|${s.tier ?? 0}|${s.season}|${s.centralUpgrade ? 1 : 0}`,
-        shadowRx: 70, shadowRy: 16, shadowAlpha: 0.26,
+        shadowRx: lod === 0 ? 0 : 70, shadowRy: lod === 0 ? 0 : 16,
+        shadowAlpha: 0.26,
         draw: () => this.drawCentral(s),
       });
     }
     if (s.buildings.some((b) => b.type === "porto" && b.built >= 1) || s.expedition || s.war) {
       const port = s.buildings.find((b) => b.type === "porto" && b.built >= 1);
-      ents.push({
+      considered += 1;
+      // o porto escapava do culling: sprite de 560px nascia em todo quadro
+      if (rectInView((port?.x ?? WORLD.seaPoint.x) - 280, 900 - 210, 560, 340,
+        { x0: vx0, y0: vy0, x1: vx1, y1: vy1 })) ents.push({
         kind: "port", x: port?.x ?? WORLD.seaPoint.x, y: 900, sortY: 940,
         w: 560, h: 340, anchorFx: 0.5, anchorFy: 0.62,
         key: `port|${s.season}|${s.expedition ? 1 : 0}|${s.war ? 1 : 0}|${Math.round((port?.x ?? 0) / 40)}`,
         draw: () => this.drawPort(s),
       });
     }
-    const far = this.scale < 0.92;
+    // Aldeões por LOD: longe = marcador (chave só papel+cor: poucas
+    // texturas, zero animação), médio = sprite simples sem sombra,
+    // perto = detalhe completo. Fora da viewport+anel nem entra aqui —
+    // desenho acompanha o simDebt de quem está longe da câmera.
+    const equip = Object.values(this.equipTiers).join("");
     for (const a of this.agents) {
+      considered += 1;
       if (a.inside) continue;
       if (!inView(a.x, a.y)) continue;
+      agentsDrawn += 1;
+      if (lod === 0) {
+        ents.push({
+          kind: `agent-marker:${a.role}`,
+          x: a.x, y: a.y, sortY: a.y + 4,
+          w: 36, h: 36, anchorFx: 0.5, anchorFy: 0.74,
+          key: ["agent", "marker", a.role, a.color, a.skin].join("|"),
+          draw: () => this.drawAgent(a),
+        });
+        continue;
+      }
       const phaseBucket = Math.round(((a.phase % (Math.PI * 2)) + Math.PI * 2) / (Math.PI / 4)) % 8;
-      const equip = Object.values(this.equipTiers).join("");
+      const mid = lod === 1;
       ents.push({
         kind: `agent:${a.role}:${a.mode}:${a.carry ? "carry" : "tool"}`,
         x: a.x, y: a.y, sortY: a.y + 4,
-        w: far ? 44 : 130, h: far ? 44 : 120,
-        anchorFx: far ? 0.5 : 0.56, anchorFy: far ? 0.74 : 0.8,
+        w: mid ? 44 : 130, h: mid ? 44 : 120,
+        anchorFx: mid ? 0.5 : 0.56, anchorFy: mid ? 0.74 : 0.8,
         key: [
-          "agent", far ? "far" : "near", a.role, a.mode, a.dir,
+          "agent", mid ? "mid" : "near", a.role, a.mode, a.dir,
           a.color, a.skin, a.hair, a.pants, a.hairStyle,
           a.beard ? 1 : 0, a.dress ? 1 : 0, a.apron ? 1 : 0,
           Math.round(a.heightK * 5), Math.round(a.buildK * 5),
@@ -4280,7 +4482,7 @@ export class Renderer {
           a.emoteT > 0 ? a.emote : "-", equip,
           a.taskLabel.includes("dormindo") && a.mode !== "walk" ? "sleep" : "-",
         ].join("|"),
-        shadowRx: far ? 6 : 10, shadowRy: far ? 2.2 : 3.6, shadowAlpha: 0.3,
+        shadowRx: mid ? 0 : 10, shadowRy: mid ? 0 : 3.6, shadowAlpha: 0.3,
         prepare: () => {
           const prev = a.phase;
           a.phase = phaseBucket * (Math.PI / 4);
@@ -4289,6 +4491,10 @@ export class Renderer {
         draw: () => this.drawAgent(a),
       });
     }
+    this.drawStats.entitiesTotal = considered;
+    this.drawStats.entitiesDrawn = ents.length;
+    this.drawStats.agentsTotal = this.agents.length;
+    this.drawStats.agentsDrawn = agentsDrawn;
     void selected;
     ents.sort((p, q) => p.sortY - q.sortY);
     return ents;
@@ -4409,6 +4615,20 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
       ctx.setLineDash([]);
+      // mira no cruzamento de snap: com a grade ligada, o ghost encaixa
+      // exatamente aqui (válido verde / inválido vermelho)
+      if (this.buildGrid) {
+        const snapped = snapToBuildGrid(g.x, g.y, capX(), capY());
+        ctx.strokeStyle = g.valid ? "#8fbf5a" : "#e06a4a";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(snapped.x - 11, snapped.y); ctx.lineTo(snapped.x + 11, snapped.y);
+        ctx.moveTo(snapped.x, snapped.y - 11); ctx.lineTo(snapped.x, snapped.y + 11);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255,243,214,0.95)";
+        this.circ(snapped.x, snapped.y, 3.4);
+        ctx.fill();
+      }
     }
   }
 
@@ -6278,11 +6498,23 @@ export class Renderer {
 
   private drawAgent(a: Agent) {
     const ctx = this.ctx;
-    if (this.scale < 0.92) {
-      // vista de longe: corpo-bloco, cabeça quadrada e chapéu do ofício
+    if (this.entityLod === 0) {
+      // LOD longe: marcador simples (cor do ofício + cabeça), sem sombra,
+      // sem animação por entidade — a chave de textura do Pixi nem inclui
+      // fase/carga, então o cache não incha no zoom afastado.
+      const r = a.role === "crianca" ? 3.2 : 4.4;
+      ctx.fillStyle = a.color;
+      ctx.fillRect(a.x - r, a.y - r * 0.9, r * 2, r * 1.7);
+      ctx.fillStyle = a.role === "agricultor" || a.role === "vaqueiro" || a.role === "pescador"
+        ? "#e0c06a" : a.role === "soldado" ? "#b8bcc2" : a.role === "mineiro" ? "#e0a83a" : a.skin;
+      ctx.fillRect(a.x - r * 0.55, a.y - r * 1.85, r * 1.1, r * 1.1);
+      return;
+    }
+    if (this.entityLod === 1) {
+      // LOD médio: corpo-bloco, cabeça quadrada e chapéu do ofício,
+      // sem sombra (sombra de entidade só no perto)
       const bob = a.mode === "walk" ? Math.abs(Math.sin(a.phase)) * 0.8 : 0;
       const r = a.role === "crianca" ? 3.4 : 4.6;
-      this.shadow(a.x + 1.4, a.y + 2.6, r * 1.15, r * 0.42, 0.3);
       this.box(a.x - r, a.y - r * 0.7 - bob, r * 2, r * 1.5, a.color, 2);
       ctx.fillStyle = a.role === "agricultor" || a.role === "vaqueiro" || a.role === "pescador"
         ? "#e0c06a" : a.role === "soldado" ? "#b8bcc2" : a.role === "mineiro" ? "#e0a83a" : a.skin;
@@ -6863,40 +7095,62 @@ export class Renderer {
 
 
   // ------------------------------------------------- grade de construção
-  // Linhas-guia de 40 em 40 (o tamanho de uma casa), alinhadas pela Casa
-  // Central, com linhas mestras de 200. Com a grade ligada, obra e traço
-  // encaixam nos cruzamentos (ver App): rua reta e bairro alinhado.
+  // Linhas de BUILD_GRID_STEP em BUILD_GRID_STEP alinhadas EXATAMENTE aos
+  // cruzamentos de snap (origem = Casa Central, mesma conta de
+  // snapToBuildGrid/gridLinesInRange), só na viewport, em lote: três
+  // traços por quadro (miúdas, mestras de 200, eixos), não um por linha.
+  // O Pixi desenha a mesma grade num Graphics reutilizado
+  // (pixi-renderer.ts) — ela NÃO mora mais assada no overlay, onde a
+  // espessura congelava no zoom do bake e toglar a grade reassava chunks.
   private drawBuildGrid() {
     const ctx = this.ctx;
     const view = this.viewportWorld();
     const vx0 = view.x - WORLD_OX, vy0 = view.y - WORLD_OY;
     const vx1 = vx0 + view.w, vy1 = vy0 + view.h;
-    const STEP = 40, MAJOR = 200;
-    const startX = capX() + Math.floor((vx0 - capX()) / STEP) * STEP;
-    const startY = capY() + Math.floor((vy0 - capY()) / STEP) * STEP;
+    const STEP = BUILD_GRID_STEP, MAJOR = STEP * 5;
+    const ox = capX(), oy = capY();
+    const xs = gridLinesInRange(ox, vx0, vx1, STEP);
+    const ys = gridLinesInRange(oy, vy0, vy1, STEP);
+    const inv = 1 / Math.max(0.45, this.scale);
     ctx.save();
-    for (let x = startX; x <= vx1; x += STEP) {
-      const major = Math.round((x - capX()) / STEP) % (MAJOR / STEP) === 0;
-      const axis = Math.abs(x - capX()) < 0.5;
-      ctx.strokeStyle = axis ? "rgba(232,184,74,0.75)" : major ? "rgba(255,240,200,0.42)" : "rgba(255,244,210,0.17)";
-      ctx.lineWidth = (axis || major ? 1.7 : 1) / Math.max(0.45, this.scale);
-      ctx.beginPath(); ctx.moveTo(x, vy0); ctx.lineTo(x, vy1); ctx.stroke();
-    }
-    for (let y = startY; y <= vy1; y += STEP) {
-      const major = Math.round((y - capY()) / STEP) % (MAJOR / STEP) === 0;
-      const axis = Math.abs(y - capY()) < 0.5;
-      ctx.strokeStyle = axis ? "rgba(232,184,74,0.75)" : major ? "rgba(255,240,200,0.42)" : "rgba(255,244,210,0.17)";
-      ctx.lineWidth = (axis || major ? 1.7 : 1) / Math.max(0.45, this.scale);
-      ctx.beginPath(); ctx.moveTo(vx0, y); ctx.lineTo(vx1, y); ctx.stroke();
+    // miúdas + mestras + eixos: um path por classe
+    for (const [cls, style, width] of [
+      [0, "rgba(255,244,210,0.17)", 1],
+      [1, "rgba(255,240,200,0.42)", 1.7],
+      [2, "rgba(232,184,74,0.75)", 1.7],
+    ] as [number, string, number][]) {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width * inv;
+      ctx.beginPath();
+      for (let i = 0; i < xs.count; i++) {
+        const x = xs.first + i * STEP;
+        const k = Math.round((x - ox) / STEP);
+        const c = k === 0 ? 2 : k % 5 === 0 ? 1 : 0;
+        if (c !== cls) continue;
+        ctx.moveTo(x, vy0); ctx.lineTo(x, vy1);
+      }
+      for (let i = 0; i < ys.count; i++) {
+        const y = ys.first + i * STEP;
+        const k = Math.round((y - oy) / STEP);
+        const c = k === 0 ? 2 : k % 5 === 0 ? 1 : 0;
+        if (c !== cls) continue;
+        ctx.moveTo(vx0, y); ctx.lineTo(vx1, y);
+      }
+      ctx.stroke();
     }
     // pontinhos nos cruzamentos mestres, para mirar o encaixe
     ctx.fillStyle = "rgba(255,240,200,0.55)";
-    const dotR = 2.2 / Math.max(0.45, this.scale);
-    for (let x = capX() + Math.floor((vx0 - capX()) / MAJOR) * MAJOR; x <= vx1; x += MAJOR) {
-      for (let y = capY() + Math.floor((vy0 - capY()) / MAJOR) * MAJOR; y <= vy1; y += MAJOR) {
-        ctx.fillRect(x - dotR / 2, y - dotR / 2, dotR, dotR);
+    const dotR = 2.2 * inv;
+    const mx = gridLinesInRange(ox, vx0, vx1, MAJOR);
+    const my = gridLinesInRange(oy, vy0, vy1, MAJOR);
+    ctx.beginPath();
+    for (let i = 0; i < mx.count; i++) {
+      for (let j = 0; j < my.count; j++) {
+        const x = mx.first + i * MAJOR, y = my.first + j * MAJOR;
+        ctx.rect(x - dotR / 2, y - dotR / 2, dotR, dotR);
       }
     }
+    ctx.fill();
     ctx.restore();
   }
 
@@ -7046,7 +7300,9 @@ export class Renderer {
     const lampR = [52, 59, 67, 77, 87, 96][s.tier ?? 0] ?? 67;
     for (let i = 0; i < 6; i++) {
       const ang = (i / 6) * Math.PI * 2 + 0.4;
-      points.push({ x: capX() + Math.cos(ang) * lampR, y: capY() + 8 + Math.sin(ang) * lampR * 0.9, r: 44 });
+      const lx = capX() + Math.cos(ang) * lampR;
+      const ly = capY() + 8 + Math.sin(ang) * lampR * 0.9;
+      if (inView(lx, ly)) points.push({ x: lx, y: ly, r: 44 });
     }
     for (const b of s.buildings) {
       if (b.built < 1 || !inView(b.x, b.y)) continue;
@@ -7117,8 +7373,10 @@ export class Renderer {
     const vx0 = view.x - WORLD_OX - 180, vx1 = view.x - WORLD_OX + view.w + 180;
     const vy0 = view.y - WORLD_OY - 140, vy1 = view.y - WORLD_OY + view.h + 140;
     const inView = (x: number, y: number) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
+    let labelsDrawn = 0;
     const label = (x: number, y: number, text: string, size = 13, color = "#4a3826") => {
       if (!inView(x, y)) return;
+      labelsDrawn += 1;
       ctx.font = `700 ${(size * k).toFixed(1)}px Cinzel, Georgia, serif`;
       ctx.lineWidth = 4 * k;
       ctx.strokeStyle = "rgba(243,230,196,0.85)";
@@ -7145,6 +7403,8 @@ export class Renderer {
     ctx.fillStyle = "#f6e8c4";
     ctx.fillText(name, capX(), capY() - 158 - (s.tier ?? 0) * 8 + 17 * k);
     }
+    // LOD longe: só o estandarte do reino (rótulo miúdo some)
+    if (this.entityLod === 0) { this.drawStats.labelsDrawn = 1; return; }
     label(capX(), capY() + 70 + (s.tier ?? 0) * 3, ["Cabana da coroa", "Casa da aldeia", "Prefeitura da vila", "Prefeitura da cidade", "Palácio da capital", "Prefeitura real"][s.tier ?? 0] ?? "Casa Central", 12.5, "#6e4a1e");
     for (const l of WORLD.labels) {
       if (!exploredAt(s, l.x, l.y)) continue; // nome só onde o mapa conhece
@@ -7179,7 +7439,9 @@ export class Renderer {
       ctx.strokeStyle = "rgba(46,34,22,0.8)";
       ctx.lineWidth = 1.6;
       ctx.stroke();
+      labelsDrawn += 1;
     }
+    this.drawStats.labelsDrawn = labelsDrawn + 1; // + estandarte
   }
 
 
@@ -7306,6 +7568,19 @@ export class Renderer {
       this.rr(x, y, w, h, 9);
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+    // com a grade ligada, cada vértice da prévia mostra o cruzamento de
+    // snap onde ele encaixou (mesma conta do App: snapToBuildGrid)
+    if (kind === "cerca" && pv && this.buildGrid && pv.points.length > 0) {
+      ctx.fillStyle = "rgba(255,243,214,0.95)";
+      ctx.strokeStyle = "rgba(122,90,54,0.9)";
+      ctx.lineWidth = 1.6;
+      for (const [px, py] of pv.points) {
+        const snapped = snapToBuildGrid(px, py, capX(), capY());
+        this.circ(snapped.x, snapped.y, 4);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
   }
 
@@ -8446,8 +8721,11 @@ export class Renderer {
   }
 
   private drawFloaters(_dt: number) {
+    if (this.entityLod === 0) return; // sem rótulo/texto flutuante no longe
     const ctx = this.ctx;
+    const view = this.viewRect(80);
     for (const f of this.floaters) {
+      if (!pointInView(f.x, f.y, view)) continue;
       const alpha = clamp(f.life / 0.7, 0, 1);
       const k = this.labelScale();
       ctx.save();
@@ -8469,11 +8747,17 @@ export class Renderer {
   private drawLife(s: GameState) {
     const ctx = this.ctx;
     const t = this.time;
+    // culling rigoroso também na vida ambiente: fora da viewport+anel
+    // não desenha (nuvem/cervo/cachorro/borboleta/pássaro/vaga-lume)
+    const view = this.viewRect(160);
+    const inView = (x: number, y: number, pad = 0) => pointInView(x, y, view, pad);
+    const lod = this.entityLod;
     // sombras de nuvem deslizando sobre o reino
     for (let i = 0; i < 5; i++) {
       const cx = ((t * (7 + i * 1.6) + i * 379) % (WORLD_W + 560)) - 280 - WORLD_OX;
       const cy = 90 + i * 168 + Math.sin(t * 0.07 + i * 2.1) * 34;
       const rx = 150 + i * 26;
+      if (!inView(cx, cy, rx)) continue;
       for (const [ox, oy, k] of [[0, 0, 1], [-rx * 0.45, 12, 0.62], [rx * 0.48, 9, 0.7]] as [number, number, number][]) {
         ctx.fillStyle = "rgba(46,58,40,0.10)";
         this.ell(cx + ox, cy + oy, rx * k, rx * 0.34 * k);
@@ -8490,6 +8774,7 @@ export class Renderer {
       const cycle = (t * cr.speed + cr.phase) % 2;
       const going = cycle < 1;
       const pos = this.pathPoint(cr.road, going ? cycle : 2 - cycle);
+      if (!inView(pos.x, pos.y, 60)) continue;
       ctx.save();
       const onBridge = isWaterAt(pos.x, pos.y);
       ctx.translate(pos.x, pos.y + (onBridge ? Math.sin(t * 11 + cr.phase * 30) * 1.1 - 1.5 : 0));
@@ -8569,6 +8854,7 @@ export class Renderer {
         }
         if (!dry) continue;
       }
+      if (!inView(x, y, 40)) continue;
       const graze = Math.sin(t * 0.55 + i * 2.2) > 0.1;
       ctx.save();
       ctx.translate(x, y);
@@ -8618,11 +8904,12 @@ export class Renderer {
         }
         if (!dry) continue;
       }
+      if (!inView(x, y, 30)) continue;
       const dir = Math.cos(ang) > 0 ? -1 : 1;
       ctx.save();
       ctx.translate(x, y);
       ctx.scale(dir, 1);
-      this.shadow(0, 5, 8, 2.4, 0.24);
+      if (lod === 2) this.shadow(0, 5, 8, 2.4, 0.24);
       ctx.strokeStyle = "#7d5a36";
       ctx.lineWidth = 2.2;
       ctx.lineCap = "round";
@@ -8643,11 +8930,12 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
     }
-    // borboletas sobre flores e campos (primavera/verão, de dia)
-    if (s.season <= 1 && !this.isNight()) {
+    // borboletas sobre flores e campos (primavera/verão, de dia; somem no longe)
+    if (lod > 0 && s.season <= 1 && !this.isNight()) {
       for (let i = 0; i < 12; i++) {
         const bx = 180 + ((i * 173) % 980) + Math.sin(t * 0.7 + i * 2.6) * 26;
         const by = 300 + ((i * 131) % 470) + Math.cos(t * 0.9 + i * 1.9) * 18;
+        if (!inView(bx, by, 20)) continue;
         const flap = Math.abs(Math.sin(t * 11 + i * 2)) * 0.8 + 0.25;
         ctx.fillStyle = ["#e8a8bf", "#f2c53a", "#a8c8e8", "#f6efdc"][i % 4]!;
         this.ell(bx - 3 * flap, by, 3.4 * flap, 2.4, -0.5);
@@ -8667,6 +8955,7 @@ export class Renderer {
       for (let i = 0; i < 7; i++) {
         const row = Math.ceil(i / 2), side = i === 0 ? 0 : i % 2 ? 1 : -1;
         const bx = fx - row * 17, by = fy + side * row * 11 + Math.sin(t * 2 + i) * 2;
+        if (!inView(bx, by, 60)) continue;
         const flap = Math.sin(t * 9 + i * 1.4) * 3.6;
         ctx.strokeStyle = "rgba(60,50,40,0.28)";
         ctx.lineWidth = 1.8;
@@ -8693,6 +8982,7 @@ export class Renderer {
       for (let i = 0; i < lampCount; i++) {
         const ang = (i / Math.max(1, lampCount)) * Math.PI * 2 + 0.4;
         const x = capX() + Math.cos(ang) * lampR, y = capY() + 8 + Math.sin(ang) * lampR * 0.9;
+        if (!inView(x, y, 50)) continue;
         const flick = 0.85 + Math.sin(t * 7 + i * 2.3) * 0.15;
         const g = ctx.createRadialGradient(x, y - 13, 2, x, y - 13, 34 * flick);
         g.addColorStop(0, `rgba(255,205,110,${0.5 * glowK})`);
@@ -8707,9 +8997,10 @@ export class Renderer {
         this.rr(x - 3, y - 17, 6, 7.4, 2);
         ctx.fill();
       }
-      for (let i = 0; i < 26; i++) {
+      for (let i = 0; lod > 0 && i < 26; i++) {
         const x = capX() - 330 + ((i * 211) % 660) + Math.sin(t * 0.8 + i * 2.7) * 20;
         const y = capY() - 250 + ((i * 157) % 520) + Math.cos(t * 0.6 + i * 1.8) * 14;
+        if (!inView(x, y, 20)) continue;
         const pulse = Math.max(0, Math.sin(t * 2.2 + i * 2.9));
         if (pulse < 0.25) continue;
         ctx.fillStyle = `rgba(240,230,140,${(pulse * 0.9).toFixed(3)})`;
@@ -8814,7 +9105,7 @@ export class Renderer {
     mix(explored.length);
     for (let i = 0; i < explored.length; i += 97) mix(explored.charCodeAt(i));
     return [
-      WORLD.seedText, WORLD.sizeId, this.layer, this.buildGrid ? 1 : 0,
+      WORLD.seedText, WORLD.sizeId, this.layer,
       this.hideLabels ? 1 : 0, selected ?? "", (h >>> 0).toString(36),
     ].join("|");
   }
@@ -8864,7 +9155,8 @@ export class Renderer {
             layer("land", () => this.drawLandRects(s, pal));
             layer("territory", () => this.drawTerritory(s));
             if (this.layer !== "nenhuma") layer("layer", () => this.drawLayer(s));
-            if (this.buildGrid && !this.hideLabels) layer("grid", () => this.drawBuildGrid());
+            // grade de construção NÃO assa aqui: é Graphics dinâmico no
+            // Pixi (redesenha só quando câmera/zoom muda)
             layer("trails", () => this.drawTrails(s));
             layer("estradas", () => this.drawDrawings(s, "estrada"));
             layer("pracas", () => this.drawDrawings(s, "praca"));
@@ -8894,6 +9186,7 @@ export class Renderer {
 
   // Sombras de chão da decoração (arbustos/pedras) como elipses.
   groundShadowSpots(): { x: number; y: number; rx: number; ry: number; alpha: number }[] {
+    if (this.entityLod !== 2) return []; // sombra de chão só no perto
     const view = this.viewportWorld();
     const vx0 = view.x - WORLD_OX - 60, vx1 = view.x - WORLD_OX + view.w + 60;
     const vy0 = view.y - WORLD_OY - 60, vy1 = view.y - WORLD_OY + view.h + 60;
@@ -8916,51 +9209,36 @@ export class Renderer {
     return out;
   }
 
-  // Rebanho como entidades assáveis (mesmas posições do drawHerd).
+  // Rebanho como entidades assáveis (mesmas posições do drawHerd, só
+  // dentro de cercado). LOD longe: marcador com chave estável (uma
+  // textura por espécie, sem animação); médio: sprite sem sombra;
+  // perto: detalhe com sombra e pastar.
   herdSprites(s: GameState): EntSprite[] {
-    const currals = s.buildings.filter((b) => b.type === "curral" && b.built >= 1);
-    const spots = currals.length
-      ? currals.map((b) => ({ x: b.x, y: b.y + 34, w: 168, h: 104 }))
-      : [{ x: capX() - 150, y: capY() + 128, w: 168, h: 104 }];
-    const kinds = ["vacas", "ovelhas", "cabras", "porcos", "galinhas", "cavalos"];
-    const night = this.isNight();
-    const view = this.viewBounds(110);
+    const lod = this.entityLod;
     const out: EntSprite[] = [];
-    spots.forEach((spot, si) => {
-      if (!boundsHit(view, spot.x - spot.w / 2, spot.y - spot.h / 2, spot.x + spot.w / 2, spot.y + spot.h / 2)) return;
-      for (const kind of kinds) {
-        if (night && kind === "galinhas") continue;
-        const total = Math.floor((s.herds[kind] ?? 0) / spots.length);
-        const visual = Math.min(kind === "galinhas" ? 9 : 7, Math.ceil(Math.sqrt(Math.max(0, total)) * 1.7));
-        for (let i = 0; i < visual; i++) {
-          const seed = i * 2.39 + si * 7.1 + kind.length * 1.7;
-          const wanderX = Math.sin(this.time * 0.11 + seed * 3.1) * 0.5 + Math.sin(this.time * 0.043 + seed) * 0.5;
-          const wanderY = Math.cos(this.time * 0.09 + seed * 2.3) * 0.5 + Math.sin(this.time * 0.061 + seed * 1.4) * 0.5;
-          const spread = night ? 0.34 : 1;
-          let x = spot.x + wanderX * (spot.w / 2 - 20) * spread;
-          let y = spot.y + wanderY * (spot.h / 2 - 18) * spread;
-          if (isWaterAt(x, y)) {
-            let dry = false;
-            for (const k of [0.72, 0.48, 0.26, 0]) {
-              const px = spot.x + (x - spot.x) * k, py = spot.y + (y - spot.y) * k;
-              if (!isWaterAt(px, py)) { x = px; y = py; dry = true; break; }
-            }
-            if (!dry) continue;
-          }
-          const dir = Math.cos(this.time * 0.11 + seed * 3.1) >= 0 ? 1 : -1;
-          const graze = !night && Math.sin(this.time * 0.7 + seed * 5) > 0.15;
-          const bobBucket = Math.round(Math.sin(this.time * 2.2 + seed * 4) * 2) / 2;
-          out.push({
-            kind: `animal:${kind}`, x, y, sortY: y + 4,
-            w: 72, h: 56, anchorFx: 0.5, anchorFy: 0.78,
-            key: `animal|${kind}|${graze ? 1 : 0}|${Math.round(seed * 10) % 4}|${bobBucket}`,
-            flipX: dir < 0,
-            shadowRx: 16, shadowRy: 4.6, shadowAlpha: 0.24,
-            draw: () => this.drawAnimal(kind, x, y, 1, graze, seed),
-          });
-        }
+    for (const a of this.herdPlacements(s)) {
+      if (lod === 0) {
+        out.push({
+          kind: `animal-marker:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
+          w: 40, h: 32, anchorFx: 0.5, anchorFy: 0.78,
+          key: `animal|marker|${a.kind}`,
+          flipX: a.dir < 0,
+          draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, false, a.seed),
+        });
+        continue;
       }
-    });
+      const bobBucket = lod === 2
+        ? Math.round(Math.sin(this.time * 2.2 + a.seed * 4) * 2) / 2 : 0;
+      out.push({
+        kind: `animal:${a.kind}`, x: a.x, y: a.y, sortY: a.y + 4,
+        w: 72, h: 56, anchorFx: 0.5, anchorFy: 0.78,
+        key: `animal|${a.kind}|${a.graze ? 1 : 0}|${Math.round(a.seed * 10) % 4}|${bobBucket}`,
+        flipX: a.dir < 0,
+        shadowRx: lod === 2 ? 16 : 0, shadowRy: lod === 2 ? 4.6 : 0,
+        shadowAlpha: 0.24,
+        draw: () => this.drawAnimal(a.kind, a.x, a.y, 1, a.graze, a.seed),
+      });
+    }
     return out;
   }
 
@@ -8979,7 +9257,12 @@ export class Renderer {
         bg: "rgba(58,40,24,0.9)", border: "rgba(217,164,65,0.8)", padX: 26, padY: 8,
       });
     }
-    out.push({
+    // LOD longe: só o estandarte (sem rótulo miúdo)
+    if (this.entityLod === 0) {
+      this.drawStats.labelsDrawn = out.length;
+      return out;
+    }
+    if (inView(capX(), capY())) out.push({
       x: capX(), y: capY() + 70 + (s.tier ?? 0) * 3,
       text: ["Cabana da coroa", "Casa da aldeia", "Prefeitura da vila", "Prefeitura da cidade", "Palácio da capital", "Prefeitura real"][s.tier ?? 0] ?? "Casa Central",
       size: 12.5, color: "#6e4a1e", font: "Cinzel, Georgia, serif", weight: 700,
@@ -9008,6 +9291,7 @@ export class Renderer {
         bg: "rgba(46,34,22,0.9)", padX: 17, padY: 7,
       });
     }
+    this.drawStats.labelsDrawn = out.length;
     return out;
   }
 
@@ -9154,10 +9438,19 @@ export class Renderer {
         ctx.stroke();
       }
     }
-    // pool SoA já avançado em updateEffects; desenho lê os typed arrays
+    // pool SoA já avançado em updateEffects; desenho lê os typed arrays.
+    // Culling: partícula fora da viewport+anel não desenha (chuva nasce
+    // no mundo inteiro); LOD longe não desenha partícula, médio metade.
     const pool = this.particles;
+    this.drawStats.particlesTotal = pool.count;
+    this.drawStats.particlesDrawn = 0;
+    if (this.entityLod === 0) return;
+    const pView = this.viewRect(50);
     for (let i = 0; i < pool.count; i++) {
+      if (this.entityLod === 1 && i % 2 === 1) continue;
       const px = pool.x[i]!, py = pool.y[i]!;
+      if (!pointInView(px, py, pView)) continue;
+      this.drawStats.particlesDrawn += 1;
       const size = pool.size[i]!;
       const fade = clamp(pool.life[i]! / Math.min(1, pool.maxLife[i]!), 0, 1);
       const kind = pool.kind[i]!;

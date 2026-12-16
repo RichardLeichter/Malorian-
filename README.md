@@ -107,6 +107,10 @@ Consequência honesta: os mundos são **deste navegador/aparelho**. Limpar os da
 
 O código de servidor da versão original (server actions + migrations Drizzle) **não** faz parte deste repositório: o build web não depende dele, e mantê-lo aqui só confundiria quem for hospedar o jogo como site estático.
 
+## Regra do cercado e do campo
+
+Animal doméstico só existe dentro de cercado: curral construído (70 cabeças) ou cerca desenhada **fechada** (capacidade proporcional à área). Sem cercado não há rebanho inicial nem produção — os vaqueiros capturam animais selvagens aos poucos para dentro do cercado (sem vaqueiro, ninguém captura), e quem sobra sem vaga fica em `herdsWaiting`, aguardando sem aparecer no mapa, até os vaqueiros conduzirem de volta. Save antigo com animal solto migra para aguardando, sem perder nenhuma cabeça. Pastagem sozinha não é cercado, só alimenta. Campo demarcado encaixa na grade de 40 (`BUILD_GRID_STEP` em `engine-core.ts`, origem na Casa Central), do mínimo de 40×40 ao máximo de 560×400; `customFieldCheck` (engine) devolve custo, hectares e o motivo exato quando não dá para demarcar.
+
 ## Limitações conhecidas
 
 - No modo Pixi, carroças, cervos e cachorros ambientes e a fumaça animada das chaminés não aparecem (a fumaça fica congelada no sprite da obra); o restante da cena tem paridade visual razoável, não pixel a pixel.
