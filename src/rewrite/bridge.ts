@@ -27,7 +27,7 @@
 // para sempre, as seguintes esperam: nesse caso o caminho é recarregar a
 // página (a tela de erro do main.ts oferece isso).
 
-import { initWasmCore, wasmGameCall } from "../game/wasm-core";
+import { initWasmCore, wasmGameCall } from "./wasm";
 import {
   deleteSave,
   exportSaveText,

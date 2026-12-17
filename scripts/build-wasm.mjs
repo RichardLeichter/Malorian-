@@ -4,10 +4,10 @@
 //   1. compila rust/ (crate maloria-core, sem dependências, ABI extern "C")
 //      para wasm32-unknown-unknown em release (opt-level 3, lto fat,
 //      panic=abort, strip — ver rust/Cargo.toml);
-//   2. embute o .wasm como base64 em src/game/wasm-bytes.ts, em linhas
+//   2. embute o .wasm como base64 em src/rewrite/wasm-bytes.ts, em linhas
 //      curtas. Por que base64 em TS e não o binário: o push para o GitHub
 //      rejeita binário; texto base64 versiona como código, e o bridge
-//      (src/game/wasm-core.ts) decodifica e instancia em runtime, sem
+//      (src/rewrite/wasm.ts) decodifica e instancia em runtime, sem
 //      fetch de asset separado (funciona em qualquer host estático);
 //   3. imprime tamanhos (wasm cru e base64) para o custo ficar visível.
 //
@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rustDir = join(root, "rust");
-const outFile = join(root, "src", "game", "wasm-bytes.ts");
+const outFile = join(root, "src", "rewrite", "wasm-bytes.ts");
 
 function findCargo() {
   const candidates = [
@@ -68,7 +68,7 @@ const content = `// GERADO por scripts/build-wasm.mjs — não editar à mão.
 // Núcleo Rust (rust/) compilado para wasm32-unknown-unknown, embutido em
 // base64 porque o push para o GitHub rejeita binário. Regerar com:
 //   npm run build:wasm
-// Quem decodifica/instancia é src/game/wasm-core.ts (initWasmCore).
+// Quem decodifica/instancia é src/rewrite/wasm.ts (initWasmCore).
 
 export const WASM_BYTE_LENGTH = ${wasm.length};
 

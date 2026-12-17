@@ -1,7 +1,6 @@
 # Maloria — reescrita Rust + PixiJS
 
-Jogo padrão a partir desta rodada. O jogo antigo continua em `?legacy=1`
-durante a transição.
+Jogo único: a versão anterior foi removida do código (sem legacy).
 
 ## Arquitetura
 - `rust/src/game.rs`: regras, estado, tick, ações, geopolítica, progressão,

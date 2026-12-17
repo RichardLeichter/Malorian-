@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../src/game/wasm-core", () => ({
+vi.mock("../src/rewrite/wasm", () => ({
   initWasmCore: mocks.init,
   wasmGameCall: mocks.gameCall,
 }));
@@ -482,12 +482,12 @@ let realBridgeReason = "";
 function realBridge(): Promise<RewriteBridge | null> {
   if (!realBridgePromise) {
     realBridgePromise = (async () => {
-      const actual = (await vi.importActual("../src/game/wasm-core")) as {
+      const actual = (await vi.importActual("../src/rewrite/wasm")) as {
         initWasmCore?: () => Promise<boolean>;
         wasmGameCall?: (op: number, input: unknown) => Promise<any | null>;
       };
       if (typeof actual.wasmGameCall !== "function" || !actual.initWasmCore) {
-        realBridgeReason = "wasmGameCall ainda não existe em src/game/wasm-core.ts";
+        realBridgeReason = "wasmGameCall ainda não existe em src/rewrite/wasm.ts";
         return null;
       }
       const bridge = createRewriteBridge({

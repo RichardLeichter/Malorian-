@@ -1,6 +1,6 @@
 // Bench da reescrita Rust+PixiJS: tick do núcleo via WASM cru.
 //
-// Lê o base64 de src/game/wasm-bytes.ts (arquivo TS gerado por
+// Lê o base64 de src/rewrite/wasm-bytes.ts (arquivo TS gerado por
 // `npm run build:wasm`), instancia o módulo e chama a ABI
 // `maloria_game_call(op, inputPtr, inputLen, outPtr, outCap) -> i32`
 // direto, sem passar pelo bridge TS: o número medido é o do núcleo Rust
@@ -51,14 +51,14 @@ function unavailable(reason) {
 // ------------------------------------------------------------- carrega WASM
 let bytes;
 try {
-  const source = readFileSync(join(root, "src", "game", "wasm-bytes.ts"), "utf8");
+  const source = readFileSync(join(root, "src", "rewrite", "wasm-bytes.ts"), "utf8");
   const base64 = [...source.matchAll(/"([A-Za-z0-9+/=]{4,})"/g)]
     .map((m) => m[1])
     .join("");
-  if (!base64) unavailable("nenhum base64 encontrado em src/game/wasm-bytes.ts");
+  if (!base64) unavailable("nenhum base64 encontrado em src/rewrite/wasm-bytes.ts");
   bytes = Buffer.from(base64, "base64");
 } catch (error) {
-  unavailable(`não consegui ler src/game/wasm-bytes.ts (${error.message})`);
+  unavailable(`não consegui ler src/rewrite/wasm-bytes.ts (${error.message})`);
 }
 
 let ex;

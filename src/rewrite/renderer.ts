@@ -7,7 +7,7 @@
 //   - câmera pan/pinça/roda com limites, zoom out liso;
 //   - mundo por chunk (320 un.) assado em textura a partir do atlas
 //     único (textures.ts); bioma/rio vêm do worldgen fino
-//     (climateAt/biomeAt/riverAt de src/game/worldgen.ts — a mesma
+//     (climateAt/biomeAt/riverAt de src/rewrite/worldgen.ts — a mesma
 //     fonte que o Rust porta — com o seedHash do state), nunca de
 //     fórmula local divergente; névoa Silent Hill em camada única
 //     que recua perto de capital/estradas/claims;
@@ -60,7 +60,7 @@ import {
   climateAt as worldgenClimateAt,
   riverAt as worldgenRiverAt, seedHash as worldgenSeedHash,
   type Biome as WorldgenBiome,
-} from "../game/worldgen";
+} from "./worldgen";
 
 export interface RewriteHost {
   call(op: number, input: unknown): Promise<any>;
@@ -398,7 +398,7 @@ class StateView {
 
 // --------------------------------------------------------- mundo
 // Apresentação lê o MESMO worldgen que decide a regra: bioma e rio
-// de climateAt/biomeAt/riverAt (src/game/worldgen.ts, port fiel do
+// de climateAt/biomeAt/riverAt (src/rewrite/worldgen.ts, port fiel do
 // Rust) com o seedHash do state, no espaço de coordenadas dos
 // chunks do Rust (ponto + offset de chunk). Explored/claims do
 // state mandam em névoa/território, não em inventar bioma.
@@ -1831,7 +1831,12 @@ export async function startRewrite(
   const holder = root as HTMLElement & { __maloriaRewriteDestroy?: () => void };
   holder.__maloriaRewriteDestroy?.();
 
+  // CAUSA RAIZ da tela marrom: #root não tinha altura; o canvas absoluto
+  // (inset:0, height:100%) colapsava para 0px e só sobrava o fundo do body.
   root.style.position = root.style.position || "relative";
+  root.style.width = "100%";
+  root.style.height = "100dvh";
+  root.style.minHeight = "100dvh";
   root.style.overflow = "hidden";
   root.style.touchAction = "none";
   root.style.userSelect = "none";

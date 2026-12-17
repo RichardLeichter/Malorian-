@@ -168,7 +168,11 @@ export async function bootRewrite(root: HTMLElement): Promise<void> {
   const host = createRewriteHost(bridge);
 
   try {
-    if (!(await bridge.ready())) {
+    const ready = await Promise.race([
+      bridge.ready(),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 15000)),
+    ]);
+    if (!ready) {
       throw new RewriteBridgeError(
         "wasm-unavailable",
         "O núcleo do jogo (Rust/WebAssembly) não inicializou neste aparelho/navegador.",
@@ -176,7 +180,11 @@ export async function bootRewrite(root: HTMLElement): Promise<void> {
     }
     // Root limpo: a partir daqui a tela é do renderer.
     root.replaceChildren();
-    const maybeDispose: unknown = await startRewrite(root, host);
+    const maybeDispose: unknown = await Promise.race([
+      startRewrite(root, host),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("tempo esgotado ao abrir o mapa")), 20000)),
+    ]);
     if (typeof maybeDispose === "function") {
       disposers.set(root, maybeDispose as () => void);
     }

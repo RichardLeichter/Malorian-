@@ -492,7 +492,7 @@ export function tileBaseColor(kind: TileKind): number {
 
 // ------------------------------------- bioma (worldgen) -> apresentação
 // O bioma quem decide é o worldgen fino (climateAt/biomeAt/riverAt
-// de src/game/worldgen.ts, port fiel do Rust): aqui só traduzimos o
+// de src/rewrite/worldgen.ts, port fiel do Rust): aqui só traduzimos o
 // bioma já decidido p/ tile/árvore do atlas. Nenhuma fórmula de
 // clima/bioma mora neste arquivo — apresentação nunca diverge da
 // regra porque lê a mesma fonte.
