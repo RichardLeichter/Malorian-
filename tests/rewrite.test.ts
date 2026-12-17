@@ -1041,3 +1041,39 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(renderer).not.toContain("0.5; // 1 dia a cada 2s");
   });
 });
+
+describe("rodada economia/interface/overlays", () => {
+  it("ghost nunca vaza fora do jogo nem com ferramenta inválida", () => {
+    const base = {
+      screen: "game", tool: "fence", stroke: true, pending: false,
+      pointerActive: true, pointerType: "touch", msSinceMove: 0,
+    };
+    for (const screen of ["home", "create", "build", "kingdom", "world",
+      "cards", "more", "settings", "economy", "summary"]) {
+      expect(ghostVisible({ ...base, screen })).toBe(false);
+      expect(ghostVisible({ ...base, screen, pending: true })).toBe(false);
+    }
+    expect(ghostVisible({ ...base, tool: "select" })).toBe(false);
+    expect(ghostVisible({ ...base, tool: "desconhecida" })).toBe(false);
+    expect(ghostVisible({ ...base, pointerOverUi: true, stroke: false })).toBe(false);
+    expect(ghostVisible({ ...base, pointerInside: false, stroke: false })).toBe(false);
+  });
+
+  it("mapa grande fecha por X, fora, Esc e voltar; economia acessível", () => {
+    const renderer = readFileSync(join(repoRoot, "src/rewrite/renderer.ts"), "utf8");
+    const game = readFileSync(join(repoRoot, "rust/src/game.rs"), "utf8");
+    expect(renderer).toContain("bigMapCloseRect");
+    expect(renderer).toContain("closeBigMap");
+    expect(renderer).toContain("popstate");
+    expect(renderer).toContain('"economy"');
+    expect(game).toContain("economy_rows");
+    expect(game).toContain('"market"');
+    expect(game).toContain('"loan"');
+  });
+
+  it("todas as construções têm arte própria no atlas", async () => {
+    const { BUILDING_TYPES } = await import("../src/rewrite/textures");
+    expect(BUILDING_TYPES.length).toBe(46);
+    expect(new Set(BUILDING_TYPES).size).toBe(46);
+  });
+});

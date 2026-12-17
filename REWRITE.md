@@ -40,3 +40,22 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
 - Terrenos: fundação de terra batida com pedras e caminho, campos
   com borda natural, margem de rio com areia/junco, clareira sem
   árvore invadindo obra/campo/estrada.
+
+## Rodada 2026-12-17 (economia, interface de jogo, overlays)
+- Economia completa no Rust: livro-caixa por dia/estação, preços
+  variáveis (estoque/estação/clima/demanda), mercado interno
+  comprar/vender, impostos e salários ajustáveis, manutenção,
+  comércio com vizinhos com câmbio e saciedade, moedas/tesouro,
+  empréstimo/dívida/austeridade/falência suave sem game over.
+  Tela `economy` por Mais/Reino e pelo próximo passo.
+- Interface: ícones desenhados por código (emoji do Rust vira ícone
+  vetorial), chip+descrição nas linhas, HUD de recursos com ícones,
+  estados hover/pressionado/ativo/desativado/perigo, texto sem
+  quebrar palavra.
+- Grade/ghost só em interação ativa de construção no mapa; sair
+  para menu/configurações/mapa grande/home cancela ferramenta,
+  traço e prévia. Mapa grande fecha por X, toque fora, Esc e
+  voltar (history); menus fecham por X/fora/Esc/voltar.
+- Atlas com arte própria das 46 construções (fundação, parede,
+  telhado, porta/janelas, emblema da função, props; canteiro com
+  andaime enquanto constrói).

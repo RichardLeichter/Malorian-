@@ -42,6 +42,17 @@
 //! (`encode_value`/`decode_value`, sem a trava de versão 20 do
 //! `encode_json`) embrulhado em base64 implementado aqui.
 //!
+//! Economia (estado opcional `economy`, save v1 antigo ganha os
+//! padrões no `normalize`): toda entrada/saída de recurso passa por
+//! `add_res` e é rastreada (fluxo do dia/da estação + categorias de
+//! ouro); preços de comida/madeira/pedra/ferro/sementes variam com
+//! estoque vs. alvo, estação, clima e demanda; mercado interno
+//! compra/vende (exige mercado), vizinho compra/vende com câmbio e
+//! saciedade, imposto/salário/ração são ajustáveis com efeito real,
+//! prédios têm manutenção, moedas do tesouro trocam por ouro, e
+//! dívida tem limite/juros/austeridade/reestruturação suave (sem
+//! game over). Relatório em Mais/Reino -> Economia (`economy_rows`).
+//!
 //! Desenho das 3 melhorias aprovadas:
 //! 2. Simulação por camadas — perto da capital/estradas há detalhe
 //!    (construções, campos, coortes de NPCs); longe (vizinhos,
@@ -1106,8 +1117,13 @@ fn res(st: &Value, key: &str) -> f64 {
 }
 fn add_res(st: &mut Value, key: &str, delta: f64) {
     let cur = res(st, key);
+    let next = (cur + delta).max(0.0);
     let r = subm(st, "resources");
-    sf(r, key, (cur + delta).max(0.0));
+    sf(r, key, next);
+    // Livro-caixa: registra o fluxo REAL (depois do clamp em 0).
+    if (next - cur).abs() > 1e-9 {
+        econ_flow(st, key, next - cur);
+    }
 }
 fn stat(st: &Value, key: &str) -> f64 {
     st.get("stats").map(|s| gf(s, key, 0.0)).unwrap_or(0.0)
@@ -1258,6 +1274,341 @@ fn suggested_job(st: &Value) -> &'static str {
     }
     best.0
 }
+
+// ---------------------------------------------------------------- economia
+//
+// Tudo opcional no save: `economy {debt, wageLevel, austerity,
+// insolventDays, restructuredDay, flowIn, flowOut, seasonIn,
+// seasonOut, categories, seasonCategories, lastDay, prices,
+// priceTrend}`. Save v1 sem o objeto carrega igual (normalize cria).
+
+pub const TRADE_RESOURCES: [&str; 5] = ["comida", "madeira", "pedra", "ferro", "sementes"];
+
+fn econ_flow(st: &mut Value, key: &str, actual: f64) {
+    let (day_key, season_key) = if actual > 0.0 {
+        ("flowIn", "seasonIn")
+    } else {
+        ("flowOut", "seasonOut")
+    };
+    let amount = actual.abs();
+    for bucket in [day_key, season_key] {
+        let cur = st.get("economy").and_then(|e| e.get(bucket)).map(|b| gf(b, key, 0.0)).unwrap_or(0.0);
+        let e = subm(st, "economy");
+        sf(subm(e, bucket), key, cur + amount);
+    }
+}
+/// Categoria de ouro/moedas do dia e da estação (impostos, salários…).
+fn econ_cat(st: &mut Value, cat: &str, amount: f64) {
+    if amount.abs() < 1e-9 {
+        return;
+    }
+    for bucket in ["categories", "seasonCategories"] {
+        let cur = st.get("economy").and_then(|e| e.get(bucket)).map(|b| gf(b, cat, 0.0)).unwrap_or(0.0);
+        let e = subm(st, "economy");
+        sf(subm(e, bucket), cat, cur + amount);
+    }
+}
+fn econ_f(st: &Value, key: &str, def: f64) -> f64 {
+    st.get("economy").map(|e| gf(e, key, def)).unwrap_or(def)
+}
+fn econ_set(st: &mut Value, key: &str, x: f64) {
+    sf(subm(st, "economy"), key, x);
+}
+fn debt(st: &Value) -> f64 {
+    econ_f(st, "debt", 0.0).max(0.0)
+}
+/// Valor de 1 moeda do jogador em ouro (lastro/oferta da geopolítica).
+fn coin_value(st: &Value) -> f64 {
+    for c in geo_arr(st, "currencies") {
+        if gf(&c, "id", 0.0) as u32 == PLAYER_CURRENCY {
+            return clamp(geo::currency_value(gf(&c, "supply", 0.0), gf(&c, "backing", 0.0)), 0.01, 1.0);
+        }
+    }
+    0.1
+}
+fn treasury_value(st: &Value) -> f64 {
+    gf(st, "moedas", 0.0).max(0.0) * coin_value(st)
+}
+fn credit_limit(st: &Value) -> f64 {
+    150.0 + gf(st, "pop", 0.0) * 1.2 + gf(st, "era", 0.0) * 120.0 + treasury_value(st) * 0.5
+}
+fn base_price(resource: &str) -> f64 {
+    match resource {
+        "comida" => 0.35,
+        "madeira" => 0.30,
+        "pedra" => 0.45,
+        "ferro" => 1.40,
+        "sementes" => 0.50,
+        _ => 0.0,
+    }
+}
+/// Estoque "saudável" p/ o tamanho atual do reino: preço nasce da
+/// distância até ele (escassez encarece, abundância barateia).
+fn target_stock(st: &Value, resource: &str) -> f64 {
+    let pop = gf(st, "pop", 0.0);
+    match resource {
+        "comida" => 60.0 + pop * 4.0,
+        "madeira" => 140.0 + pop * 0.7,
+        "pedra" => 70.0 + pop * 0.4,
+        "ferro" => 20.0 + pop * 0.12,
+        "sementes" => 35.0 + arr_of(st, "fields").len() as f64 * 10.0,
+        _ => 1.0,
+    }
+}
+fn season_price_factor(st: &Value, resource: &str) -> f64 {
+    // [primavera, verão, outono, inverno]
+    let table: [f64; 4] = match resource {
+        "comida" => [1.15, 0.95, 0.80, 1.45],
+        "madeira" => [1.0, 0.95, 1.05, 1.20],
+        "pedra" => [1.0, 0.95, 1.0, 1.15],
+        "ferro" => [1.0, 0.95, 1.05, 1.15],
+        "sementes" => [1.50, 1.0, 0.70, 0.90],
+        _ => [1.0; 4],
+    };
+    table[(gf(st, "season", 0.0) as usize).min(3)]
+}
+/// Preço de VENDA interno (ouro/unidade): estoque, estação, clima e
+/// demanda (pop/era/mercado). Comprar custa `buy_price` (spread).
+fn resource_price(st: &Value, resource: &str) -> f64 {
+    let base = base_price(resource);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let target = target_stock(st, resource);
+    let stock = res(st, resource);
+    let scarcity = clamp((target / (stock + target * 0.35)).powf(0.4), 0.5, 2.2);
+    let wcode = st.get("weather").map(|w| gf(w, "code", 0.0) as i32).unwrap_or(0);
+    let weather = match (resource, wcode) {
+        ("comida", 2) | ("comida", 4) | ("comida", 5) | ("comida", 7) => 1.15,
+        ("comida", 1) => 0.95,
+        ("madeira", 1) | ("madeira", 5) => 1.10,
+        ("sementes", 4) | ("sementes", 5) => 1.10,
+        _ => 1.0,
+    };
+    let demand = 1.0 + gf(st, "era", 0.0) * 0.03
+        + (count_buildings(st, "mercado") as f64 * 0.05).min(0.15)
+        + (job(st, "comerciantes") * 0.004).min(0.08)
+        + if resource == "comida" { (gf(st, "pop", 0.0) / 2000.0).min(0.2) } else { 0.0 };
+    clamp(base * scarcity * season_price_factor(st, resource) * weather * demand, base * 0.25, base * 4.0)
+}
+fn market_spread(st: &Value) -> f64 {
+    let discount = (count_buildings(st, "mercado") as f64 * 0.04
+        + job(st, "comerciantes") * 0.01)
+        .min(0.18)
+        + if has_law(st, "feiras") { 0.05 } else { 0.0 };
+    (1.38 - discount).max(1.12)
+}
+fn buy_price(st: &Value, resource: &str) -> f64 {
+    resource_price(st, resource) * market_spread(st)
+}
+fn wage_rate(job_id: &str) -> f64 {
+    match job_id {
+        "ferreiros" => 0.12,
+        "soldados" => 0.14,
+        "professores" => 0.10,
+        "escribas" | "comerciantes" => 0.09,
+        "mineiros" | "sacerdotes" => 0.08,
+        "construtores" => 0.07,
+        "lenhadores" | "vaqueiros" => 0.06,
+        _ => 0.05,
+    }
+}
+fn wage_level(st: &Value) -> i64 {
+    clamp(econ_f(st, "wageLevel", 1.0), 0.0, 2.0) as i64
+}
+fn wage_multiplier(st: &Value) -> f64 {
+    [0.6, 1.0, 1.6][wage_level(st) as usize]
+}
+fn daily_wages(st: &Value) -> f64 {
+    JOB_IDS.iter().map(|j| job(st, j) * wage_rate(j)).sum::<f64>() * wage_multiplier(st) * 0.55
+}
+/// Salário mexe na produtividade (e austeridade/atraso derrubam).
+fn productivity_factor(st: &Value) -> f64 {
+    let mut f = [0.90, 1.0, 1.12][wage_level(st) as usize];
+    if econ_f(st, "austerity", 0.0) > 0.5 {
+        f *= 0.85;
+    }
+    if has_law(st, "infantil") {
+        f *= 1.08;
+    }
+    f
+}
+fn tax_rate(st: &Value) -> f64 {
+    [0.0, 0.02, 0.04][(gf(st, "tax", 1.0) as usize).min(2)]
+        + if has_law(st, "imposto-guerra") { 0.01 } else { 0.0 }
+}
+/// Imposto esperado/dia: população × alíquota × coleta (esperança
+/// baixa = sonegação) × prosperidade (mercado/era/vinho).
+fn daily_tax_expected(st: &Value) -> f64 {
+    let collection = clamp(0.55 + gf(st, "hope", 50.0) / 150.0, 0.55, 1.05);
+    let prosperity = 1.0 + (count_buildings(st, "mercado") as f64 * 0.06).min(0.18)
+        + gf(st, "era", 0.0) * 0.02
+        + if has_law(st, "imposto-vinho") && count_buildings(st, "mercado") > 0 { 0.15 } else { 0.0 };
+    gf(st, "pop", 0.0) * tax_rate(st) * collection * prosperity
+}
+/// Manutenção diária dos prédios prontos (ouro/dia).
+fn daily_upkeep(st: &Value) -> f64 {
+    let mut total = 0.0;
+    for b in arr_of(st, "buildings") {
+        if gf(&b, "progress", 0.0) < 1.0 {
+            continue;
+        }
+        total += match gs(&b, "type", "") {
+            "casa" => 0.01,
+            "poco" | "celeiro" | "curral" | "lenhadora" | "pedreira" => 0.02,
+            "taverna" | "mercado" | "praca-fonte" | "forja" | "torre" | "armazem" => 0.05,
+            "quartel" | "templo" | "escola" | "posto-fronteira" => 0.08,
+            "centro-treinamento" | "biblioteca" | "hospital" | "casa-moeda" => 0.12,
+            "muralha" | "portao-muralha" => 0.03,
+            _ => 0.02,
+        };
+    }
+    total + arr_of(st, "walls").len() as f64 * 0.004
+        + if has_law(st, "propaganda") { 0.4 } else { 0.0 }
+}
+/// Defesa real: soldados por patente + muralhas/muros/torres + leis
+/// e pesquisas militares. Usada contra ladrão/lobos e na segurança.
+fn defense_score(st: &Value) -> f64 {
+    let soldiers = st.get("people").and_then(|p| p.get("soldiers")).cloned().unwrap_or(Value::Null);
+    let mut score = gf(&soldiers, "recruta", 0.0) * 0.7
+        + gf(&soldiers, "soldado", 0.0)
+        + gf(&soldiers, "veterano", 0.0) * 1.6
+        + gf(&soldiers, "capitao", 0.0) * 2.5
+        + count_buildings(st, "torre") as f64 * 1.5
+        + count_buildings(st, "muralha") as f64 * 0.8
+        + count_buildings(st, "portao-muralha") as f64 * 0.8
+        + (arr_of(st, "walls").len() as f64 * 0.08).min(6.0);
+    if has_law(st, "guardas") {
+        score += 3.0;
+    }
+    if has_law(st, "milicia") {
+        score += gf(st, "pop", 0.0) * 0.02;
+    }
+    if has_law(st, "servico") {
+        score += 2.0;
+    }
+    if has_tech(st, "muralhas2") {
+        score *= 1.25;
+    }
+    if has_tech(st, "polvora") {
+        score *= 1.3;
+    }
+    score
+}
+fn food_cap_total(st: &Value) -> f64 {
+    rules::food_cap(count_buildings(st, "celeiro"), geo_arr(st, "daughterCities").len()) as f64
+        + count_buildings(st, "armazem") as f64 * 300.0
+        + if has_tech(st, "defumacao") { 200.0 } else { 0.0 }
+}
+fn net_worth(st: &Value) -> f64 {
+    let stock: f64 = TRADE_RESOURCES.iter().map(|r| res(st, r) * resource_price(st, r)).sum();
+    res(st, "ouro") + treasury_value(st) + stock - debt(st)
+}
+/// Paga ouro; o que falta vira dívida (salário/manutenção atrasados)
+/// em vez de sumir — devolve o rombo.
+fn pay_gold_or_debt(st: &mut Value, amount: f64, cat: &str) -> f64 {
+    if amount <= 0.0 {
+        return 0.0;
+    }
+    let paid = res(st, "ouro").min(amount);
+    if paid > 0.0 {
+        add_res(st, "ouro", -paid);
+    }
+    let shortfall = amount - paid;
+    if shortfall > 0.0 {
+        econ_set(st, "debt", debt(st) + shortfall);
+    }
+    econ_cat(st, cat, -amount);
+    shortfall
+}
+fn ensure_economy(st: &mut Value) {
+    if !matches!(st.get("economy"), Some(Value::Obj(_))) {
+        st.set("economy", obj(vec![]));
+    }
+    for (k, v) in [("debt", 0.0), ("wageLevel", 1.0), ("austerity", 0.0),
+                   ("insolventDays", 0.0), ("restructuredDay", -999.0)] {
+        if st.get("economy").and_then(|e| e.num(k)).is_none() {
+            econ_set(st, k, v);
+        }
+    }
+    for k in ["flowIn", "flowOut", "seasonIn", "seasonOut", "categories",
+              "seasonCategories", "prices", "priceTrend"] {
+        let e = subm(st, "economy");
+        if !matches!(e.get(k), Some(Value::Obj(_))) {
+            e.set(k, obj(vec![]));
+        }
+    }
+}
+/// Fecha o dia econômico: juros, austeridade/falência suave, foto
+/// dos preços (tendência) e `lastDay` p/ o relatório. Sem game over:
+/// dívida impagável vira reestruturação (perdão parcial + custo).
+fn finalize_economy_day(st: &mut Value, msgs: &mut Vec<String>) {
+    let d = debt(st);
+    if d > 0.0 {
+        let interest = d * 0.0015;
+        let shortfall = pay_gold_or_debt(st, interest, "juros");
+        let _ = shortfall; // juros não pagos já capitalizaram na dívida
+    }
+    let d = debt(st);
+    let limit = credit_limit(st);
+    let insolvent = if d > limit { econ_f(st, "insolventDays", 0.0) + 1.0 } else { 0.0 };
+    econ_set(st, "insolventDays", insolvent);
+    let was_austerity = econ_f(st, "austerity", 0.0) > 0.5;
+    let austerity = d > limit;
+    econ_set(st, "austerity", if austerity { 1.0 } else { 0.0 });
+    if austerity && !was_austerity {
+        say(st, msgs, format!(
+            "Austeridade: a dívida ({d:.0}) passou do limite de crédito ({limit:.0}). Produção e pesquisa caem — venda excedente, ajuste imposto/salário e pague em Mais → Economia."
+        ));
+    }
+    if insolvent >= 30.0 && gf(st, "totalDays", 0.0) - econ_f(st, "restructuredDay", -999.0) >= 90.0 {
+        let forgiven = d * 0.4;
+        econ_set(st, "debt", d - forgiven);
+        econ_set(st, "insolventDays", 0.0);
+        econ_set(st, "restructuredDay", gf(st, "totalDays", 0.0));
+        let seized = (gf(st, "moedas", 0.0) * 0.5).floor();
+        sf(st, "moedas", (gf(st, "moedas", 0.0) - seized).max(0.0));
+        let hope = gf(st, "hope", 50.0);
+        sf(st, "hope", clamp(hope - 8.0, 0.0, 100.0));
+        let mut nbs = arr_of(st, "neighbors");
+        for n in nbs.iter_mut() {
+            sf(n, "relation", clamp(gf(n, "relation", 0.0) - 5.0, -100.0, 100.0));
+        }
+        set_arr(st, "neighbors", nbs);
+        say(st, msgs, format!(
+            "Reestruturação da dívida: credores perdoaram {forgiven:.0} de ouro e levaram {seized:.0} moedas do tesouro. O reino continua — com o crédito abalado."
+        ));
+    }
+    // Foto de preços + tendência vs. ontem.
+    let old_prices = st.get("economy").and_then(|e| e.get("prices")).cloned().unwrap_or(Value::Null);
+    let mut prices = obj(vec![]);
+    let mut trend = obj(vec![]);
+    for r in TRADE_RESOURCES {
+        let price = resource_price(st, r);
+        sf(&mut prices, r, price);
+        let old = gf(&old_prices, r, price);
+        sf(&mut trend, r, if old > 0.0 { price / old - 1.0 } else { 0.0 });
+    }
+    let flow_in = st.get("economy").and_then(|e| e.get("flowIn")).cloned().unwrap_or_else(|| obj(vec![]));
+    let flow_out = st.get("economy").and_then(|e| e.get("flowOut")).cloned().unwrap_or_else(|| obj(vec![]));
+    let categories = st.get("economy").and_then(|e| e.get("categories")).cloned().unwrap_or_else(|| obj(vec![]));
+    let (day_now, debt_now, coins_now, gold_now) = (
+        gf(st, "totalDays", 0.0), debt(st), gf(st, "moedas", 0.0), res(st, "ouro"),
+    );
+    let e = subm(st, "economy");
+    e.set("lastDay", obj(vec![
+        ("day", num(day_now)),
+        ("in", flow_in), ("out", flow_out), ("categories", categories),
+        ("debt", num(debt_now)), ("moedas", num(coins_now)),
+        ("ouro", num(gold_now)),
+    ]));
+    e.set("prices", prices);
+    e.set("priceTrend", trend);
+    e.set("flowIn", obj(vec![]));
+    e.set("flowOut", obj(vec![]));
+    e.set("categories", obj(vec![]));
+}
+
 fn clock_label(hour: f64) -> String {
     let h = hour.rem_euclid(24.0);
     let hh = h.floor() as i64;
@@ -1721,6 +2072,11 @@ fn new_game(input: &Value) -> Value {
         ("tax", num(1.0)),
         ("ration", num(1.0)),
         ("moedas", num(200.0)),
+        ("economy", obj(vec![
+            ("debt", num(0.0)), ("wageLevel", num(1.0)),
+            ("austerity", num(0.0)), ("insolventDays", num(0.0)),
+            ("restructuredDay", num(-999.0)),
+        ])),
         ("rng", num((seed_hash ^ 0x9e37_79b9) as f64)),
         ("nextId", num(100.0)),
         (
@@ -1974,6 +2330,7 @@ fn normalize(st: &mut Value) -> Result<(), String> {
     if st.num("dayLengthSeconds").is_none() {
         sf(st, "dayLengthSeconds", DAY_LENGTH_SECONDS);
     }
+    ensure_economy(st);
     // Cercado é fato espacial, não flag salva: recalcula se o layout
     // mudou (save antigo com heurística errada é corrigido aqui).
     refresh_pen(st);
@@ -2043,6 +2400,24 @@ fn compute_next_step(st: &Value) -> Value {
             ("action", txt(action)),
         ])
     };
+    // Urgências que ensinam economia sem travar a escada inicial.
+    let pop_now = gf(st, "pop", 0.0).max(1.0);
+    let food_days = res(st, "comida") / (pop_now * rules::FOOD_PER_POP_DAY).max(0.1);
+    if food_days < 6.0 && gf(st, "totalDays", 0.0) > 3.0 {
+        return step("fome", "Comida acabando".into(),
+            format!("Estoque p/ {food_days:.0} dias. Compre comida no mercado/vizinho (Mais → Economia) ou aperte a ração em Reino."),
+            (food_days / 6.0).min(1.0), "economy");
+    }
+    if econ_f(st, "austerity", 0.0) > 0.5 {
+        return step("divida", "Sair da austeridade".into(),
+            format!("Dívida {:.0} acima do limite {:.0}: venda excedente, suba o imposto ou baixe salários e pague a dívida em Mais → Economia.", debt(st), credit_limit(st)),
+            (credit_limit(st) / debt(st).max(1.0)).min(1.0), "economy");
+    }
+    let unfinished = arr_of(st, "buildings").iter().filter(|b| gf(b, "progress", 0.0) < 1.0).count();
+    if unfinished > 0 && job(st, "construtores") < 1.0 {
+        return step("obra-parada", "Obra parada: sem construtores".into(),
+            "Reino → Moradores: mova alguém para construtor ou contrate — obra sem construtor não anda.".into(), 0.0, "kingdom");
+    }
     let fields = arr_of(st, "fields").len() as f64;
     if fields < 2.0 {
         return step("campo", "Demarque campos".into(),
@@ -2085,6 +2460,20 @@ fn compute_next_step(st: &Value) -> Value {
         return step("comercio", "Comercie com um vizinho".into(),
             "Mundo → vizinho → vender excedente. Relação e câmbio importam.".into(), 0.0, "world");
     }
+    if count_buildings(st, "mercado") > 0 && stat(st, "marketTrades") < 1.0 {
+        return step("mercado-interno", "Use o mercado interno".into(),
+            "Mais → Economia: venda o que sobra (preço alto) e compre o que falta. Preço muda com estoque e estação.".into(), 0.0, "economy");
+    }
+    if res(st, "ouro") < 25.0 && treasury_value(st) > 40.0 {
+        return step("trocar-moedas", "Tesouro parado em moedas".into(),
+            format!("{:.0} moedas valem ~{:.0} ouro. Troque em Mais → Economia para pagar salários e obras.", gf(st, "moedas", 0.0), treasury_value(st)),
+            0.5, "economy");
+    }
+    if gf(st, "season", 0.0) == 2.0 && food_days < 45.0 {
+        return step("estoque-inverno", "Estoque para o inverno".into(),
+            format!("Comida p/ {food_days:.0} dias e o inverno encarece tudo: colha, compre barato no outono e guarde no celeiro."),
+            (food_days / 45.0).min(1.0), "economy");
+    }
     // Requisito de era incompleto mais próximo de fechar.
     let reqs = era_requirements(st);
     if let Some((label, cur, target, _)) = reqs.iter().filter(|r| !r.3).max_by(|a, b| {
@@ -2126,9 +2515,7 @@ fn refresh_people_intelligence(st: &mut Value) {
     let wcode = st.get("weather").map(|w| gf(w,"code",0.0) as i32).unwrap_or(0);
     let weather_penalty = match wcode { 1 => 8.0, 2 => 12.0, 4|5 => 20.0, 6 => 10.0, 7 => 18.0, _ => 0.0 };
     let season_penalty = if gf(st,"season",0.0)==3.0 { 10.0 } else { 0.0 };
-    let soldiers = st.get("people").and_then(|p|p.get("soldiers")).cloned().unwrap_or(Value::Null);
-    let guard: f64 = ["recruta","soldado","veterano","capitao"].iter().map(|k|gf(&soldiers,k,0.0)).sum();
-    let safety = clamp(48.0 + guard*4.0 + count_buildings(st,"torre") as f64*8.0 + count_buildings(st,"muralha") as f64*3.0 - weather_penalty*0.4, 0.0, 100.0);
+    let safety = clamp(48.0 + defense_score(st)*4.0 - weather_penalty*0.4, 0.0, 100.0);
     let rest = clamp(82.0 - weather_penalty*0.35 - if food<35.0 {18.0} else {0.0}, 0.0, 100.0);
     let family = clamp(45.0 + home*0.35 + gf(st,"hope",50.0)*0.2, 0.0, 100.0);
     let mood = clamp(food*0.28 + home*0.24 + rest*0.18 + safety*0.15 + family*0.15 - weather_penalty - season_penalty, 0.0, 100.0);
@@ -2178,7 +2565,9 @@ fn update_layers(st: &mut Value) {
     let mut cohorts: Vec<Value> = Vec::new();
     let mut assigned = 0.0;
     for j in JOB_IDS {
-        if j == "soldados" { assigned += job(st, j); continue; }
+        // Soldados vivem em people.soldiers (patentes); o job é o
+        // espelho p/ salário — contar os dois duplicava a coorte.
+        if j == "soldados" { continue; }
         let n = job(st, j);
         if n > 0.0 {
             assigned += n;
@@ -2374,14 +2763,14 @@ fn apply_event_choice(st: &mut Value, choice: i64) -> Result<String, String> {
     let msg = match (id.as_str(), a) {
         ("refugiados", true) => { sf(st, "pop", gf(st, "pop", 0.0) + 6.0); add_res(st, "comida", -30.0); "Refugiados acolhidos: +6 moradores." }
         ("refugiados", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) - 6.0, 0.0, 100.0)); "Portões fechados. O povo murmura." }
-        ("mercador", true) => { add_res(st, "ouro", -25.0); add_res(st, "sementes", 35.0); "Sementes compradas." }
+        ("mercador", true) => { let cost = (35.0 * buy_price(st, "sementes") * 0.8).ceil(); add_res(st, "ouro", -cost); add_res(st, "sementes", 35.0); econ_cat(st, "mercado", -cost); "Sementes compradas abaixo do preço do dia." }
         ("mercador", false) => "Mercador mandado embora.",
         ("colheita-boa", true) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) + 7.0, 0.0, 100.0)); "Festa na praça!" }
         ("colheita-boa", false) => { add_res(st, "comida", 60.0); "Celeiros cheios." }
         ("lobo", true) => {
             let soldiers = st.get("people").and_then(|p| p.get("soldiers")).cloned().unwrap_or(Value::Null);
             let total: f64 = ["recruta", "soldado", "veterano", "capitao"].iter().map(|k| gf(&soldiers, k, 0.0)).sum();
-            if total >= 3.0 { "Soldados espantaram os lobos." } else { add_res(st, "comida", -25.0); "Sem soldados, os lobos levaram comida." }
+            if total >= 3.0 || defense_score(st) >= 5.0 { "Soldados e defesas espantaram os lobos." } else { add_res(st, "comida", -25.0); "Sem defesa, os lobos levaram comida." }
         }
         ("lobo", false) => { add_res(st, "madeira", -20.0); "Cercas reforçadas." }
         ("tesouro", true) => { add_res(st, "ouro", 90.0); "Tesouro para a coroa." }
@@ -2393,8 +2782,20 @@ fn apply_event_choice(st: &mut Value, choice: i64) -> Result<String, String> {
             "Campos irrigados."
         }
         ("chuva", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) + 3.0, 0.0, 100.0)); "Água guardada." }
-        ("credores", true) => { add_res(st, "ouro", -60.0); "Dívida paga." }
-        ("credores", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) - 5.0, 0.0, 100.0)); "Credores furiosos espalham boatos." }
+        ("credores", true) => {
+            let due = debt(st).min(60.0);
+            if due > 0.0 {
+                let paid = res(st, "ouro").min(due);
+                add_res(st, "ouro", -paid);
+                econ_set(st, "debt", debt(st) - paid);
+                econ_cat(st, "divida", -paid);
+                "Parte da dívida foi paga aos credores."
+            } else {
+                add_res(st, "ouro", -60.0);
+                "Credores pagos (não havia dívida registrada)."
+            }
+        }
+        ("credores", false) => { econ_set(st, "debt", debt(st) + 40.0); sf(st, "hope", clamp(gf(st, "hope", 50.0) - 5.0, 0.0, 100.0)); "Enrolou: +40 de dívida e credores furiosos." }
         ("caravana", true) => {
             add_res(st, "ouro", 55.0);
             let mut nbs = arr_of(st, "neighbors");
@@ -2509,11 +2910,30 @@ fn far_tick(st: &mut Value, msgs: &mut Vec<String>) {
     if trade.routes_traded > 0 {
         add_stat(st, "trades", trade.routes_traded as f64);
     }
+    // Lucro/pedágio das rotas caem no tesouro em moedas (categorizado;
+    // troque por ouro em Mais -> Economia quando precisar de caixa).
+    for (id, amount) in &trade.profit_by_kingdom {
+        if *id == PLAYER_ID {
+            econ_cat(st, "rotas-moedas", *amount);
+        }
+    }
+    for (id, amount) in &trade.toll_by_kingdom {
+        if *id == PLAYER_ID {
+            econ_cat(st, "pedagio-moedas", *amount);
+        }
+    }
     // Imposto das cidades-filhas.
     let mut r2 = || rng(st);
     let tax = geo::daughter_tax_tick(&mut g, Some(&mut r2));
+    // Imposto alto demais trava o crescimento da cidade-filha.
+    for city in g.daughter_cities.iter_mut() {
+        if city.parent_id == PLAYER_ID && city.tax_rate >= 0.2 && city.population > 20 {
+            city.population -= 1;
+        }
+    }
     store_geo(st, &g);
     if tax.total_tax > 0.5 {
+        econ_cat(st, "cidades-filhas-moedas", tax.total_tax);
         say(st, msgs, format!("Cidades-filhas pagaram {:.0} moedas de imposto.", tax.total_tax));
     }
     // Rendimento agregado dos claims longe da capital (por bioma).
@@ -2547,12 +2967,24 @@ fn far_tick(st: &mut Value, msgs: &mut Vec<String>) {
     let mut nbs = arr_of(st, "neighbors");
     for nb in nbs.iter_mut() {
         let id = gf(nb, "id", 0.0) as u32;
+        // Saciedade comercial esfria: demanda do vizinho volta.
+        let satiety = gf(nb, "tradeSatiety", 0.0);
+        sf(nb, "tradeSatiety", (satiety * 0.6).max(0.0));
+        let pact = nb.boolean("pact").unwrap_or(false);
+        let alliance = nb.boolean("alliance").unwrap_or(false);
         let tension = geo::frontier_tension(&g2.claims, PLAYER_ID, id);
-        if tension > 0 {
+        if tension > 0 && !pact && !alliance {
             let rel = gf(nb, "relation", 0.0);
             sf(nb, "relation", clamp(rel - tension as f64 * 0.5, -100.0, 100.0));
-            nb.set("tradeOpen", Value::Bool(gf(nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
         }
+        // Aliança/pacto e corpo diplomático aquecem a relação.
+        let drift = if alliance { 1.5 } else if pact { 0.8 } else { 0.0 }
+            + if has_tech(st, "diplomacia") { 0.5 } else { 0.0 };
+        if drift > 0.0 {
+            let rel = gf(nb, "relation", 0.0);
+            sf(nb, "relation", clamp(rel + drift, -100.0, 100.0));
+        }
+        nb.set("tradeOpen", Value::Bool(gf(nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
         sf(nb, "territory", geo::territory_of(&g2.claims, id).len() as f64);
     }
     set_arr(st, "neighbors", nbs);
@@ -2582,7 +3014,18 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
             ("harvests", num(stat(st,"harvests")-gf(&start,"harvests",stat(st,"harvests")))),
             ("trades", num(stat(st,"trades")-gf(&start,"trades",stat(st,"trades")))),
             ("hope", num(gf(st,"hope",0.0))), ("approval", num(gf(st,"approval",0.0))),
+            ("debt", num(debt(st))), ("moedas", num(gf(st,"moedas",0.0))),
+            ("netWorth", num(net_worth(st))),
+            ("seasonCategories", st.get("economy").and_then(|e| e.get("seasonCategories")).cloned().unwrap_or_else(|| obj(vec![]))),
+            ("seasonIn", st.get("economy").and_then(|e| e.get("seasonIn")).cloned().unwrap_or_else(|| obj(vec![]))),
+            ("seasonOut", st.get("economy").and_then(|e| e.get("seasonOut")).cloned().unwrap_or_else(|| obj(vec![]))),
         ]);
+        {
+            let e = subm(st, "economy");
+            e.set("seasonIn", obj(vec![]));
+            e.set("seasonOut", obj(vec![]));
+            e.set("seasonCategories", obj(vec![]));
+        }
         st.set("seasonSummary", summary);
         st.set("seasonStart", obj(vec![("pop",num(gf(st,"pop",0.0))),("ouro",num(res(st,"ouro"))),("comida",num(res(st,"comida"))),("madeira",num(res(st,"madeira"))),("pedra",num(res(st,"pedra"))),("ferro",num(res(st,"ferro"))),("buildings",num(arr_of(st,"buildings").len() as f64)),("harvests",num(stat(st,"harvests"))),("trades",num(stat(st,"trades")))]));
         say(st, msgs, format!("Resumo de {} pronto em Mais → Resumo da estação.", SEASON_NAMES[season as usize]));
@@ -2667,11 +3110,19 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     let field_count = fields.len().max(1) as f64;
     let mut harvest_food = 0.0;
     let mut harvest_seeds = 0.0;
+    let drought = if dry > 10.0 && !has_tech(st, "cisterna2") { 0.75 } else { 1.0 };
     for f in fields.iter_mut() {
+        if has_tech(st, "rodizio") {
+            let fert = gf(f, "fertility", 0.85);
+            sf(f, "fertility", clamp(fert + 0.002, 0.3, 1.0));
+        }
         let growth = gf(f, "growth", 0.0)
             + 0.055 * season_factor * weather_factor * gf(f, "fertility", 0.85)
                 * (0.55 + farmers / field_count * 0.45)
-                * if has_tech(st, "sementes") { 1.2 } else { 1.0 };
+                * if has_tech(st, "sementes") { 1.2 } else { 1.0 }
+                * if has_tech(st, "arados") { 1.15 } else { 1.0 }
+                * if has_tech(st, "canais2") && wcode == 1 { 1.15 } else { 1.0 }
+                * drought * productivity_factor(st);
         if growth >= 1.0 {
             harvest_food += 95.0 * gf(f, "fertility", 0.85)
                 * clamp(gf(f, "fw", 128.0) * gf(f, "fh", 88.0) / (128.0 * 88.0), 0.6, 1.6);
@@ -2681,7 +3132,8 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
             if res(st, "sementes") >= 4.0 {
                 add_res(st, "sementes", -4.0);
             } else {
-                sf(f, "fertility", clamp(gf(f, "fertility", 0.85) - 0.08, 0.3, 1.0));
+                let floor = if has_tech(st, "terracos") { 0.55 } else { 0.3 };
+                sf(f, "fertility", clamp(gf(f, "fertility", 0.85) - 0.08, floor, 1.0));
             }
         } else {
             sf(f, "growth", growth);
@@ -2689,7 +3141,7 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     }
     set_arr(st, "fields", fields);
     if harvest_food > 0.0 {
-        let cap = rules::food_cap(count_buildings(st, "celeiro"), geo_arr(st, "daughterCities").len()) as f64;
+        let cap = food_cap_total(st);
         let room = (cap - res(st, "comida")).max(0.0);
         add_res(st, "comida", harvest_food.min(room.max(20.0)));
         add_res(st, "sementes", harvest_seeds);
@@ -2706,24 +3158,52 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
         .iter()
         .filter(|c| gf(c, "owner", 0.0) as u32 == PLAYER_ID && gf(c, "biome", -1.0) == 5.0)
         .count() as f64;
-    let jornada = if has_law(st, "jornada") { 1.2 } else { 1.0 };
-    add_res(st, "madeira", job(st, "lenhadores") * (0.85 + forest_claims * 0.10 + count_buildings(st, "lenhadora") as f64 * 0.40) * jornada);
+    let jornada = if has_law(st, "jornada") { 1.2 } else { 1.0 } * productivity_factor(st);
+    let outdoor = match wcode { 1 => 0.9, 5 => 0.7, 7 => 0.8, _ => 1.0 };
+    add_res(st, "madeira", job(st, "lenhadores") * (0.85 + forest_claims * 0.10 + count_buildings(st, "lenhadora") as f64 * 0.40) * jornada * outdoor
+        * if has_law(st, "guardas-floresta") { 1.15 } else { 1.0 });
     let ore = job(st, "mineiros") * (0.40 + mountain_claims * 0.15 + count_buildings(st, "pedreira") as f64 * 0.30) * jornada;
     add_res(st, "pedra", ore * 1.6);
     add_res(st, "ferro", ore * 0.5);
     if ore > 0.0 {
         add_stat(st, "oreMined", ore);
     }
-    add_res(st, "comida", job(st, "pescadores") * 0.9 * river.flow);
+    add_res(st, "comida", job(st, "pescadores") * 0.9 * river.flow * jornada);
+    if has_tech(st, "moinhos-agua") && river.flow > 0.5 {
+        add_res(st, "comida", arr_of(st, "fields").len() as f64 * 0.15);
+    }
     if count_buildings(st, "forja") > 0 && job(st, "ferreiros") > 0.0 && res(st, "ferro") >= 1.0 {
         let bars = (job(st, "ferreiros") * 0.35).min(res(st, "ferro"));
         add_res(st, "ferro", -bars);
-        add_res(st, "ouro", bars * 2.6);
+        let gold = bars * if has_tech(st, "forjas") { 3.1 } else { 2.6 };
+        add_res(st, "ouro", gold);
+        econ_cat(st, "forja", gold);
         add_stat(st, "barsForged", bars);
     }
     if count_buildings(st, "mercado") > 0 {
-        let gold = job(st, "comerciantes") * 0.9 + count_buildings(st, "mercado") as f64 * 1.6;
-        add_res(st, "ouro", gold * if has_law(st, "feiras") { 1.3 } else { 1.0 });
+        // Banca + comerciantes vendendo EXCEDENTE de verdade (acima do
+        // estoque-alvo) ao preço do dia: sem excedente, rende pouco.
+        let mut gold = count_buildings(st, "mercado") as f64 * 1.6
+            + job(st, "comerciantes") * 0.9;
+        let capacity = count_buildings(st, "mercado") as f64 * 3.0 + job(st, "comerciantes") * 2.0;
+        let mut best: Option<(&str, f64)> = None;
+        for r in TRADE_RESOURCES {
+            let surplus = res(st, r) - target_stock(st, r);
+            if surplus > 0.0 && best.map(|(_, b)| surplus > b).unwrap_or(true) {
+                best = Some((r, surplus));
+            }
+        }
+        if let Some((r, surplus)) = best {
+            let sold = (surplus * 0.02).min(capacity);
+            if sold > 0.05 {
+                add_res(st, r, -sold);
+                gold += sold * resource_price(st, r);
+            }
+        }
+        let gold = gold * if has_law(st, "feiras") { 1.3 } else { 1.0 }
+            * if has_tech(st, "vidro") { 1.1 } else { 1.0 };
+        add_res(st, "ouro", gold);
+        econ_cat(st, "mercado", gold);
         add_stat(st, "goodsSoldGold", gold);
     }
     // Professores: crianças aprendem (esperança) e a pesquisa anda.
@@ -2731,24 +3211,36 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
         let hope = gf(st, "hope", 50.0);
         sf(st, "hope", clamp(hope + job(st, "professores") * 0.04, 0.0, 100.0));
     }
-    // Salários: quem trabalha recebe um pouco de ouro todo dia.
-    // Sem ouro, a esperança cai — contratar sem caixa tem custo.
-    let wages = assigned_workers(st) * 0.07;
+    // Salários por ofício × nível (apertado/normal/generoso) e
+    // manutenção dos prédios. Sem caixa, o rombo vira dívida e a
+    // esperança cai — contratar/construir sem caixa tem custo real.
+    let wages = daily_wages(st);
     if wages > 0.0 {
-        if res(st, "ouro") >= wages {
-            add_res(st, "ouro", -wages);
-        } else {
-            add_res(st, "ouro", -res(st, "ouro"));
+        let shortfall = pay_gold_or_debt(st, wages, "salarios");
+        if shortfall > 0.0 {
             let hope = gf(st, "hope", 50.0);
             sf(st, "hope", clamp(hope - 0.6, 0.0, 100.0));
+            if (total as i64) % 7 == 0 {
+                say(st, msgs, format!(
+                    "Salários atrasados viraram dívida ({:.0} no total). Venda excedente ou ajuste imposto/salário em Mais → Economia.", debt(st)
+                ));
+            }
         }
+    }
+    let upkeep = daily_upkeep(st);
+    if upkeep > 0.0 {
+        pay_gold_or_debt(st, upkeep, "manutencao");
     }
     // Pesquisa.
     let research = st.get("research").cloned().unwrap_or(Value::Null);
     if !research.is_null() {
-        let speed = 0.8 + job(st, "escribas") * 0.5 + job(st, "professores") * 0.45
+        let scholars = job(st, "escribas") + job(st, "professores");
+        let base_speed = if scholars > 0.0 || count_buildings(st, "escola") > 0 { 0.8 } else { 0.3 };
+        let speed = (base_speed + job(st, "escribas") * 0.5 + job(st, "professores") * 0.45
             + count_buildings(st, "escola") as f64 * 0.7
-            + count_buildings(st, "biblioteca") as f64 * 0.8;
+            + count_buildings(st, "biblioteca") as f64 * 0.8
+            + if has_tech(st, "imprensa") { 0.5 } else { 0.0 })
+            * if econ_f(st, "austerity", 0.0) > 0.5 { 0.5 } else { 1.0 };
         let progress = gf(&research, "progress", 0.0) + speed;
         if progress >= gf(&research, "cost", 30.0) {
             let id = gs(&research, "id", "").to_string();
@@ -2788,7 +3280,8 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     }
     if enclosed {
         let total = herd_total(st);
-        let cap = rules::CURRAL_CAP as f64 + count_buildings(st, "curral") as f64 * 40.0;
+        let cap = rules::CURRAL_CAP as f64 + count_buildings(st, "curral") as f64 * 40.0
+            + if has_law(st, "rebanhos") { 15.0 } else { 0.0 };
         if total < 4.0 && rng(st) < 0.35 {
             let herd = subm(st, "herd");
             let galinhas = gf(herd, "galinhas", 0.0);
@@ -2796,7 +3289,8 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
             if total == 0.0 {
                 say(st, msgs, "Aldeões capturaram galinhas e puseram no cercado.".to_string());
             }
-        } else if total > 0.0 && total < cap && job(st, "vaqueiros") > 0.0 && rng(st) < 0.12 {
+        } else if total > 0.0 && total < cap && job(st, "vaqueiros") > 0.0
+            && rng(st) < 0.12 * if has_tech(st, "criacao") { 1.6 } else { 1.0 } {
             let herd = subm(st, "herd");
             for k in ["vacas", "ovelhas", "cabras", "galinhas"] {
                 if gf(herd, k, 0.0) > 0.0 {
@@ -2806,20 +3300,35 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
                 }
             }
         }
-        add_res(st, "comida", total * 0.14 * (0.5 + job(st, "vaqueiros") * 0.3));
+        add_res(st, "comida", total * 0.14 * (0.5 + job(st, "vaqueiros") * 0.3)
+            * if has_tech(st, "veterinaria") { 1.2 } else { 1.0 }
+            * if has_law(st, "terras-comuns") { 1.1 } else { 1.0 });
     }
 
     // Consumo, imposto, esperança, população (cidade viva resumida).
     let pop = gf(st, "pop", 0.0);
     let ration_factor = [1.25, 1.0, 0.65][(gf(st, "ration", 1.0) as usize).min(2)];
-    let eaten = pop * rules::FOOD_PER_POP_DAY * ration_factor
-        + if has_law(st, "sopa") { pop * 0.01 } else { 0.0 };
+    let eaten = (pop * rules::FOOD_PER_POP_DAY * ration_factor
+        + if has_law(st, "sopa") { pop * 0.01 } else { 0.0 })
+        * if has_law(st, "racionamento") { 0.92 } else { 1.0 };
     let food_before = res(st, "comida");
     add_res(st, "comida", -eaten);
     let starving = food_before < eaten;
-    let tax_rate = [0.0, 0.012, 0.03][(gf(st, "tax", 1.0) as usize).min(2)]
-        + if has_law(st, "imposto-guerra") { 0.01 } else { 0.0 };
-    add_res(st, "ouro", pop * tax_rate);
+    // Excesso sem celeiro/armazém apodrece (estoque tem teto real).
+    let cap = food_cap_total(st);
+    if res(st, "comida") > cap + 50.0 {
+        let spoiled = (res(st, "comida") - cap) * 0.01
+            * if has_tech(st, "celeiros2") { 0.5 } else { 1.0 };
+        add_res(st, "comida", -spoiled);
+        if spoiled > 3.0 && (total as i64) % 10 == 0 {
+            say(st, msgs, format!(
+                "Comida apodrecendo sem armazenamento ({spoiled:.0}/dia acima do teto {cap:.0}): celeiro/armazém ou venda o excedente."
+            ));
+        }
+    }
+    let tax_income = daily_tax_expected(st);
+    add_res(st, "ouro", tax_income);
+    econ_cat(st, "impostos", tax_income);
     let approval = compute_approval(st);
     sf(st, "approval", approval);
     let mut hope = gf(st, "hope", 50.0);
@@ -2830,6 +3339,15 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     if has_law(st, "sopa") { hope += 0.15; }
     if has_law(st, "festas") { hope += 0.1; }
     if has_law(st, "jornada") { hope -= 0.12; }
+    if has_law(st, "infantil") { hope -= 0.15; }
+    if has_law(st, "propaganda") { hope += 0.08; }
+    if has_law(st, "culto") && count_buildings(st, "templo") > 0 { hope += 0.1; }
+    if has_law(st, "refugiados") { hope += 0.05; }
+    if has_law(st, "racionamento") { hope -= 0.06; }
+    // Imposto e salário mexem no humor todo dia.
+    hope += match gf(st, "tax", 1.0) as i64 { 0 => 0.05, 2 => -0.08, _ => 0.0 };
+    hope += match wage_level(st) { 0 => -0.05, 2 => 0.06, _ => 0.0 };
+    if econ_f(st, "austerity", 0.0) > 0.5 { hope -= 0.1; }
     hope += job(st, "sacerdotes") * 0.03 + count_buildings(st, "templo") as f64 * 0.05;
     sf(st, "hope", clamp(hope, 0.0, 100.0));
 
@@ -2857,7 +3375,11 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
         }
         sf(subm(st, "people"), "birthAcc", (acc - born).max(0.0));
     }
-    if (starving && rng(st) < 0.4) || (season == 3 && count_buildings(st, "casa") == 0 && rng(st) < 0.1) {
+    let death_risk = 0.4
+        * if count_buildings(st, "hospital") > 0 { 0.5 } else { 1.0 }
+        * if has_tech(st, "medicina") { 0.7 } else { 1.0 }
+        * if has_law(st, "quarentena") { 0.8 } else { 1.0 };
+    if (starving && rng(st) < death_risk) || (season == 3 && count_buildings(st, "casa") == 0 && rng(st) < 0.1) {
         if pop > 5.0 {
             pop -= 1.0;
             deaths += 1.0;
@@ -2867,6 +3389,13 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
         }
     }
     sf(st, "pop", pop.max(1.0));
+    if assigned_workers(st) > gf(st, "pop", 0.0) && assigned_workers(st) > 0.0 {
+        let scale = gf(st, "pop", 0.0) / assigned_workers(st);
+        for j in JOB_IDS {
+            let cur = job(st, j);
+            sf(subm(st, "jobs"), j, (cur * scale).floor());
+        }
+    }
     let p = subm(st, "people");
     sf(p, "families", (pop / 4.0).ceil());
     sf(p, "children", (pop * 0.24).round());
@@ -2901,19 +3430,14 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
         scout_once(st, msgs);
     }
     if rng(st) < 0.02 {
-        let soldiers = st.get("people").and_then(|p| p.get("soldiers")).cloned().unwrap_or(Value::Null);
-        let guard: f64 = ["recruta", "soldado", "veterano", "capitao"]
-            .iter()
-            .map(|k| gf(&soldiers, k, 0.0))
-            .sum::<f64>()
-            + if has_law(st, "guardas") { 4.0 } else { 0.0 };
+        let guard = defense_score(st);
         if guard >= 3.0 {
             let p = subm(st, "people");
             let caught = gf(p, "thievesCaught", 0.0);
             sf(p, "thievesCaught", caught + 1.0);
             say(st, msgs, "Guardas pegaram um ladrão no mercado.".to_string());
         } else {
-            let stolen = (res(st, "ouro") * 0.05).min(30.0);
+            let stolen = ((res(st, "ouro") * 0.05).min(30.0) * (1.0 - (guard * 0.1).min(0.6))).max(0.0);
             add_res(st, "ouro", -stolen);
             let p = subm(st, "people");
             let escaped = gf(p, "thievesEscaped", 0.0);
@@ -2943,6 +3467,7 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     if (total as i64) % 7 == 0 {
         far_tick(st, msgs);
     }
+    finalize_economy_day(st, msgs);
     update_layers(st);
     update_next_step(st);
 }
@@ -3363,6 +3888,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             pay(st, &[("ouro", gold_each * count), ("comida", food_each * count)])
                 .map_err(|e| format!("Contratar {count:.0} {} custa {:.0} ouro e {:.0} comida — {e}.",
                     job_name(chosen).to_lowercase(), gold_each * count, food_each * count))?;
+            econ_cat(st, "contratacao", -(gold_each * count));
             sf(st, "pop", gf(st, "pop", 0.0) + count);
             let cur = job(st, chosen);
             sf(subm(st, "jobs"), chosen, cur + count);
@@ -3438,6 +3964,11 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 }
                 let cur = job(st, j);
                 sf(subm(st, "jobs"), j, (cur + delta).max(0.0));
+                if j == "soldados" && delta != 0.0 {
+                    let soldiers = subm(subm(st, "people"), "soldiers");
+                    let r0 = gf(soldiers, "recruta", 0.0);
+                    sf(soldiers, "recruta", (r0 + delta).max(0.0));
+                }
             }
             let assigned: f64 = JOB_IDS.iter().map(|j| job(st, j)).sum();
             Ok(format!("Empregos ajustados: {assigned:.0} trabalhadores de {:.0} moradores.", gf(st, "pop", 0.0)))
@@ -3445,12 +3976,140 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
         "tax" => {
             let level = clamp(gf(&args, "level", 1.0), 0.0, 2.0);
             sf(st, "tax", level);
-            Ok(format!("Imposto: {}.", ["baixo", "normal", "alto"][level as usize]))
+            Ok(format!(
+                "Imposto {}: ~{:.1} ouro/dia esperados. Alto enche o caixa e azeda o humor; baixo faz o contrário.",
+                ["baixo", "normal", "alto"][level as usize], daily_tax_expected(st)
+            ))
         }
         "ration" => {
             let level = clamp(gf(&args, "level", 1.0), 0.0, 2.0);
             sf(st, "ration", level);
-            Ok(format!("Ração: {}.", ["farta", "normal", "apertada"][level as usize]))
+            Ok(format!(
+                "Ração {}: o povo come {:.1} de comida/dia.",
+                ["farta", "normal", "apertada"][level as usize],
+                gf(st, "pop", 0.0) * rules::FOOD_PER_POP_DAY * [1.25, 1.0, 0.65][level as usize]
+            ))
+        }
+        "wages" => {
+            let level = if args.num("level").is_some() {
+                clamp(gf(&args, "level", 1.0), 0.0, 2.0)
+            } else {
+                ((wage_level(st) + 1) % 3) as f64
+            };
+            econ_set(st, "wageLevel", level);
+            Ok(format!(
+                "Salários {}: {:.1} ouro/dia no total. Generoso produz mais e anima; apertado economiza e desanima.",
+                ["apertados", "normais", "generosos"][level as usize], daily_wages(st)
+            ))
+        }
+        "market" => {
+            // Mercado interno: compra/vende ao preço do dia (estoque,
+            // estação, clima, demanda). Exige mercado pronto.
+            if count_buildings(st, "mercado") < 1 {
+                return Err("Mercado interno exige um mercado pronto (era Aldeia). Sem ele, comercie com vizinhos em Mundo.".into());
+            }
+            let resource = gs(&args, "resource", "comida");
+            if !TRADE_RESOURCES.contains(&resource) {
+                return Err("O mercado negocia comida, madeira, pedra, ferro e sementes.".into());
+            }
+            let amount = clamp(gf(&args, "amount", 10.0), 1.0, 500.0).floor();
+            let mode = gs(&args, "mode", "sell");
+            if mode == "buy" {
+                let cost = (amount * buy_price(st, resource) * 100.0).ceil() / 100.0;
+                pay(st, &[("ouro", cost)]).map_err(|e| format!(
+                    "Comprar {amount:.0} de {resource} custa {cost:.1} ouro ({:.2}/un) — {e}.",
+                    buy_price(st, resource)
+                ))?;
+                add_res(st, resource, amount);
+                econ_cat(st, "mercado", -cost);
+                add_stat(st, "marketTrades", 1.0);
+                Ok(format!("Comprou {amount:.0} de {resource} por {cost:.1} ouro. Estoque: {:.0} (alvo {:.0}).",
+                    res(st, resource), target_stock(st, resource)))
+            } else if mode == "sell" {
+                pay(st, &[(resource, amount)]).map_err(|e| format!("Vender {amount:.0} de {resource} — {e}."))?;
+                let bonus = if has_law(st, "feiras") { 1.1 } else { 1.0 }
+                    * (1.0 + (job(st, "comerciantes") * 0.005).min(0.05));
+                let gold = amount * resource_price(st, resource) * bonus;
+                add_res(st, "ouro", gold);
+                econ_cat(st, "mercado", gold);
+                add_stat(st, "goodsSoldGold", gold);
+                add_stat(st, "marketTrades", 1.0);
+                Ok(format!("Vendeu {amount:.0} de {resource} por {gold:.1} ouro ({:.2}/un). Estoque: {:.0} (alvo {:.0}).",
+                    resource_price(st, resource), res(st, resource), target_stock(st, resource)))
+            } else {
+                Err("Use mode buy (comprar) ou sell (vender).".into())
+            }
+        }
+        "loan" => {
+            let amount = clamp(gf(&args, "amount", 100.0), 10.0, 1000.0).floor();
+            let room = credit_limit(st) - debt(st);
+            if amount > room {
+                return Err(format!(
+                    "Crédito esgotado: dívida {:.0} de limite {:.0}. Pague parte da dívida ou cresça o reino/tesouro.",
+                    debt(st), credit_limit(st)
+                ));
+            }
+            add_res(st, "ouro", amount);
+            econ_set(st, "debt", debt(st) + amount * 1.02);
+            econ_cat(st, "emprestimo", amount);
+            Ok(format!("Empréstimo de {amount:.0} ouro (taxa de 2%, juros de 0,15%/dia). Dívida total: {:.0}.", debt(st)))
+        }
+        "repay" => {
+            let wanted = clamp(gf(&args, "amount", 50.0), 1.0, 100000.0);
+            let paid = wanted.min(debt(st)).min(res(st, "ouro"));
+            if paid <= 0.0 {
+                return Err(if debt(st) <= 0.0 {
+                    "Sem dívida para pagar. Caixa limpo!".into()
+                } else {
+                    "Sem ouro em caixa para pagar a dívida — venda excedente ou troque moedas do tesouro.".into()
+                });
+            }
+            add_res(st, "ouro", -paid);
+            econ_set(st, "debt", debt(st) - paid);
+            econ_cat(st, "divida", -paid);
+            Ok(format!("Pagou {paid:.0} da dívida. Restam {:.0}.", debt(st)))
+        }
+        "exchange_coins" => {
+            // Moedas do tesouro (rotas, cidades-filhas, cunhagem)
+            // viram ouro pelo valor do lastro, menos spread.
+            if count_buildings(st, "mercado") < 1 && count_buildings(st, "casa-moeda") < 1 {
+                return Err("Trocar moedas exige mercado ou casa da moeda prontos.".into());
+            }
+            let wanted = clamp(gf(&args, "amount", 100.0), 1.0, 100000.0).floor();
+            let amount = wanted.min(gf(st, "moedas", 0.0));
+            if amount < 1.0 {
+                return Err("Tesouro sem moedas para trocar.".into());
+            }
+            let value = coin_value(st);
+            let gold = amount * value * 0.92;
+            sf(st, "moedas", gf(st, "moedas", 0.0) - amount);
+            add_res(st, "ouro", gold);
+            econ_cat(st, "cambio", gold);
+            Ok(format!("Trocou {amount:.0} moedas por {gold:.1} ouro (moeda vale {value:.3} ouro de lastro)."))
+        }
+        "daughter_tax" => {
+            let (cx, cy) = (gf(&args, "cx", 0.0) as i64, gf(&args, "cy", 0.0) as i64);
+            let rates = [0.0, 0.05, 0.10, 0.15, 0.20];
+            let mut cities = geo_arr(st, "daughterCities");
+            let mut found = None;
+            for city in cities.iter_mut() {
+                if gf(city, "cx", 0.0) as i64 == cx && gf(city, "cy", 0.0) as i64 == cy {
+                    let cur = gf(city, "taxRate", 0.1);
+                    let idx = rates.iter().position(|r| (r - cur).abs() < 0.001).unwrap_or(2);
+                    let next = rates[(idx + 1) % rates.len()];
+                    sf(city, "taxRate", next);
+                    found = Some(next);
+                }
+            }
+            set_geo_arr(st, "daughterCities", cities);
+            match found {
+                Some(rate) => Ok(format!(
+                    "Imposto da cidade-filha: {:.0}% da renda dela toda semana.{}",
+                    rate * 100.0,
+                    if rate >= 0.2 { " Alto assim trava o crescimento dela." } else { "" }
+                )),
+                None => Err("Cidade-filha não encontrada aí.".into()),
+            }
         }
         "law" => {
             let id = gs(&args, "id", "");
@@ -3486,7 +4145,8 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             let id = gf(&nb, "id", 0.0) as u32;
             let mode = gs(&args, "mode", "gift");
             let (delta, msg) = match mode {
-                "gift" => { pay(st, &[("ouro", 40.0)])?; (8.0, "Presente enviado; relação melhorou.") }
+                "gift" => { pay(st, &[("ouro", 40.0)])?; econ_cat(st, "diplomacia", -40.0);
+                    (if has_tech(st, "diplomacia") { 12.0 } else { 8.0 }, "Presente enviado; relação melhorou.") }
                 "pact" => {
                     if gf(&nb, "relation", 0.0) < 0.0 {
                         return Err("A relação está baixa demais para um pacto. Envie um presente ou comercie primeiro.".into());
@@ -3507,6 +4167,18 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             for n in nbs.iter_mut() {
                 if gf(n, "id", 0.0) as u32 == id {
                     sf(n, "relation", clamp(gf(n, "relation", 0.0) + delta, -100.0, 100.0));
+                    match mode {
+                        "pact" => { n.set("pact", Value::Bool(true)); }
+                        "alliance" => {
+                            n.set("pact", Value::Bool(true));
+                            n.set("alliance", Value::Bool(true));
+                        }
+                        "insult" => {
+                            n.set("pact", Value::Bool(false));
+                            n.set("alliance", Value::Bool(false));
+                        }
+                        _ => {}
+                    }
                     n.set("tradeOpen", Value::Bool(gf(n, "relation", 0.0) > geo::TRADE_MIN_RELATION));
                 }
             }
@@ -3517,48 +4189,83 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             let nb = find_neighbor(st, &args)?;
             let id = gf(&nb, "id", 0.0) as u32;
             if gf(&nb, "relation", 0.0) <= geo::TRADE_MIN_RELATION {
-                return Err("Este vizinho está hostil demais para comerciar.".into());
+                return Err("Este vizinho está hostil demais para comerciar. Presente diplomático ajuda.".into());
             }
-            // Abre rota (comércio semanal agregado) + venda imediata opcional.
+            // Abre rota (comércio semanal agregado) + compra/venda imediata.
             let mut g = load_geo(st);
             let route = geo::open_trade_route(&mut g, PLAYER_ID, id, Some(14.0), gf(st, "totalDays", 0.0) as i64);
-            let exchange = geo::exchange_rate(&g, PLAYER_CURRENCY, gf(&nb, "currency", 0.0) as u32);
+            let exchange = clamp(geo::exchange_rate(&g, PLAYER_CURRENCY, gf(&nb, "currency", 0.0) as u32), 0.6, 1.6);
             store_geo(st, &g);
             if route.is_none() {
                 return Err("não foi possível abrir a rota".into());
             }
             let resource = gs(&args, "resource", "comida");
-            let amount = gf(&args, "amount", 0.0);
+            let amount = clamp(gf(&args, "amount", 0.0), 0.0, 500.0).floor();
             if amount > 0.0 {
-                if !RESOURCE_IDS.contains(&resource) || resource == "ouro" {
-                    return Err("venda comida/madeira/pedra/ferro/sementes".into());
+                if !TRADE_RESOURCES.contains(&resource) {
+                    return Err("Comercie comida, madeira, pedra, ferro ou sementes.".into());
                 }
-                pay(st, &[(resource, amount)])?;
-                let price = match resource {
-                    "comida" => 0.35,
-                    "madeira" => 0.3,
-                    "pedra" => 0.45,
-                    "ferro" => 1.4,
-                    _ => 0.5,
-                };
-                let gold = amount * price * clamp(exchange, 0.4, 2.5)
+                let mode = gs(&args, "mode", "sell");
+                // Saciedade: vender muito do mesmo derruba o preço dele
+                // (esfria toda semana); aliança/navegação pagam melhor.
+                let satiety = gf(&nb, "tradeSatiety", 0.0);
+                let bonus = if nb.boolean("alliance").unwrap_or(false) { 1.1 } else { 1.0 }
+                    * if has_tech(st, "navegacao") { 1.1 } else { 1.0 }
                     * if count_buildings(st, "mercado") > 0 { 1.25 } else { 1.0 };
-                add_res(st, "ouro", gold);
-                add_stat(st, "goodsSoldGold", gold);
+                let (gold, msg) = if mode == "buy" {
+                    let supply = 50.0 + gf(&nb, "pop", 0.0) * 0.05;
+                    if amount > supply {
+                        return Err(format!(
+                            "{} só tem {supply:.0} de {resource} para vender agora.",
+                            gs(&nb, "name", "O vizinho")
+                        ));
+                    }
+                    let cost = amount * buy_price(st, resource) * exchange / bonus;
+                    pay(st, &[("ouro", cost)]).map_err(|e| format!(
+                        "Comprar {amount:.0} de {resource} de {} custa {cost:.1} ouro (câmbio {exchange:.2}) — {e}.",
+                        gs(&nb, "name", "vizinho")
+                    ))?;
+                    add_res(st, resource, amount);
+                    econ_cat(st, "comercio", -cost);
+                    (cost, format!(
+                        "Comprou {amount:.0} de {resource} de {} por {cost:.1} ouro (câmbio {exchange:.2}). A rota semanal está ativa.",
+                        gs(&nb, "name", "vizinho")
+                    ))
+                } else if mode == "sell" {
+                    pay(st, &[(resource, amount)])?;
+                    let gold = amount * resource_price(st, resource) * exchange * bonus
+                        / (1.0 + satiety / 200.0);
+                    if gold > gf(&nb, "treasury", 0.0) {
+                        add_res(st, resource, amount);
+                        return Err(format!(
+                            "O tesouro de {} ({:.0} moedas) não cobre essa venda ({gold:.0} ouro). Venda menos.",
+                            gs(&nb, "name", "vizinho"), gf(&nb, "treasury", 0.0)
+                        ));
+                    }
+                    add_res(st, "ouro", gold);
+                    econ_cat(st, "comercio", gold);
+                    add_stat(st, "goodsSoldGold", gold);
+                    (gold, format!(
+                        "Venda feita: {amount:.0} de {resource} para {} por {gold:.1} ouro (câmbio {exchange:.2}). A rota semanal está ativa.",
+                        gs(&nb, "name", "vizinho")
+                    ))
+                } else {
+                    return Err("Use mode buy (comprar) ou sell (vender).".into());
+                };
                 add_stat(st, "trades", 1.0);
                 let mut nbs = arr_of(st, "neighbors");
                 for n in nbs.iter_mut() {
                     if gf(n, "id", 0.0) as u32 == id {
-                        sf(n, "relation", clamp(gf(n, "relation", 0.0) + 2.0, -100.0, 100.0));
+                        sf(n, "relation", clamp(gf(n, "relation", 0.0) + if mode == "buy" { 1.0 } else { 2.0 }, -100.0, 100.0));
+                        sf(n, "tradeSatiety", satiety + amount);
+                        let treasury = gf(n, "treasury", 0.0);
+                        sf(n, "treasury", (treasury + if mode == "buy" { gold } else { -gold }).max(0.0));
                     }
                 }
                 set_arr(st, "neighbors", nbs);
-                return Ok(format!(
-                    "Venda feita: {amount:.0} de {resource} para {} por {gold:.0} de ouro. A rota semanal está ativa.",
-                    gs(&nb, "name", "vizinho")
-                ));
+                return Ok(msg);
             }
-            Ok(format!("Rota comercial aberta com {} (câmbio {exchange:.2}). Lucro toda semana.", gs(&nb, "name", "vizinho")))
+            Ok(format!("Rota comercial aberta com {} (câmbio {exchange:.2}). Lucro em moedas toda semana — troque por ouro na Economia.", gs(&nb, "name", "vizinho")))
         }
         "mint" => {
             if count_buildings(st, "casa-moeda") < 1 && gf(st, "era", 0.0) < 3.0 {
@@ -3575,7 +4282,11 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             }
             let moedas = gf(st, "moedas", 0.0);
             sf(st, "moedas", moedas + minted);
-            Ok(format!("Cunhou {minted:.0} moedas com {gold:.0} ouro de lastro."))
+            econ_cat(st, "cunhagem", -gold);
+            Ok(format!(
+                "Cunhou {minted:.0} moedas com {gold:.0} ouro de lastro. Tesouro: {:.0} moedas (~{:.0} ouro); moeda forte melhora o câmbio.",
+                gf(st, "moedas", 0.0), treasury_value(st)
+            ))
         }
         "scout" => {
             pay(st, &[("ouro", 10.0)])?;
@@ -3595,6 +4306,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             }
             let count = clamp(gf(&args, "count", 3.0), 1.0, 20.0);
             pay(st, &[("ouro", count * 8.0), ("comida", count * 4.0)])?;
+            econ_cat(st, "contratacao", -(count * 8.0));
             let soldiers = subm(subm(st, "people"), "soldiers");
             let cur = gf(soldiers, "recruta", 0.0);
             sf(soldiers, "recruta", cur + count);
@@ -3885,6 +4597,10 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
             "noop", obj(vec![]), false,
         ));
     }
+    rows.push(row_styled(format!(
+        "💰 Economia: caixa {:.0} · tesouro ~{:.0} · dívida {:.0} — abrir relatório/mercado",
+        res(st, "ouro"), treasury_value(st), debt(st)),
+        "screen", obj(vec![("screen", txt("economy"))]), true, "primary"));
     rows.push(row(format!("Imposto: {} (toque para trocar)", ["baixo", "normal", "alto"][(gf(st, "tax", 1.0) as usize).min(2)]),
                   "action", obj(vec![("kind", txt("tax")), ("args", obj(vec![("level", num((gf(st, "tax", 1.0) + 1.0) % 3.0))]))]), true));
     rows.push(row(format!("Ração: {} (toque para trocar)", ["farta", "normal", "apertada"][(gf(st, "ration", 1.0) as usize).min(2)]),
@@ -3947,6 +4663,141 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
     rows
 }
 
+
+/// Relatório econômico claro + mercado interno + alavancas
+/// (imposto/salário/dívida/tesouro). Acessível por Mais e Reino.
+fn economy_rows(st: &Value) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let sign = |v: f64| if v >= 0.0 { format!("+{v:.1}") } else { format!("{v:.1}") };
+    rows.push(row_styled(format!(
+        "🪙 Caixa {:.0} ouro · tesouro {:.0} moedas (~{:.0} ouro) · dívida {:.0}/{:.0} · patrimônio {:.0}",
+        res(st, "ouro"), gf(st, "moedas", 0.0), treasury_value(st),
+        debt(st), credit_limit(st), net_worth(st)),
+        "noop", obj(vec![]), false, "info"));
+    if econ_f(st, "austerity", 0.0) > 0.5 {
+        rows.push(row_styled(
+            "⚠ AUSTERIDADE: dívida acima do limite — produção/pesquisa caem. Venda excedente e pague a dívida.".into(),
+            "noop", obj(vec![]), false, "danger"));
+    }
+    // Ontem: produção/consumo rastreados + categorias de ouro.
+    let last = st.get("economy").and_then(|e| e.get("lastDay")).cloned().unwrap_or(Value::Null);
+    if last.is_null() {
+        rows.push(row("📒 O livro-caixa fecha no fim do dia: produção, consumo e ouro por categoria.".into(),
+                      "noop", obj(vec![]), false));
+    } else {
+        let flow_in = last.get("in").cloned().unwrap_or(Value::Null);
+        let flow_out = last.get("out").cloned().unwrap_or(Value::Null);
+        rows.push(row_styled(format!(
+            "📒 Ontem — ouro entrou {:.1}, saiu {:.1} (saldo {})",
+            gf(&flow_in, "ouro", 0.0), gf(&flow_out, "ouro", 0.0),
+            sign(gf(&flow_in, "ouro", 0.0) - gf(&flow_out, "ouro", 0.0))),
+            "noop", obj(vec![]), false, "info"));
+        for r in TRADE_RESOURCES {
+            rows.push(row(format!(
+                "  {}: produziu/entrou {:.1} · consumiu/saiu {:.1} · estoque {:.0} (alvo {:.0})",
+                r, gf(&flow_in, r, 0.0), gf(&flow_out, r, 0.0), res(st, r), target_stock(st, r)),
+                "noop", obj(vec![]), false));
+        }
+        let cats = last.get("categories").cloned().unwrap_or(Value::Null);
+        for (key, label) in [
+            ("impostos", "Impostos"), ("mercado", "Mercado interno"),
+            ("comercio", "Comércio c/ vizinhos"), ("forja", "Forja"),
+            ("salarios", "Salários"), ("manutencao", "Manutenção"),
+            ("juros", "Juros"), ("contratacao", "Contratação"),
+            ("emprestimo", "Empréstimo"), ("divida", "Pagamento de dívida"),
+            ("cambio", "Troca de moedas"), ("cunhagem", "Cunhagem"),
+            ("rotas-moedas", "Rotas (moedas)"), ("pedagio-moedas", "Pedágio (moedas)"),
+            ("cidades-filhas-moedas", "Cidades-filhas (moedas)"),
+        ] {
+            let v = gf(&cats, key, 0.0);
+            if v.abs() > 0.05 {
+                rows.push(row(format!("  {label}: {}", sign(v)), "noop", obj(vec![]), false));
+            }
+        }
+    }
+    // Preços do dia + mercado interno comprar/vender.
+    let has_market = count_buildings(st, "mercado") > 0;
+    rows.push(row_styled(
+        if has_market {
+            "⚖ Mercado interno — preço muda com estoque, estação, clima e demanda".into()
+        } else {
+            "⚖ Sem mercado pronto: construa um (era Aldeia) p/ comprar/vender aqui; vizinhos vendem em Mundo".into()
+        },
+        "noop", obj(vec![]), false, "info"));
+    let trend = st.get("economy").and_then(|e| e.get("priceTrend")).cloned().unwrap_or(Value::Null);
+    for r in TRADE_RESOURCES {
+        let sell = resource_price(st, r);
+        let buy = buy_price(st, r);
+        let t = gf(&trend, r, 0.0);
+        let arrow = if t > 0.02 { "↑" } else if t < -0.02 { "↓" } else { "→" };
+        rows.push(row(format!(
+            "{} {r}: vende {sell:.2} · compra {buy:.2} ouro/un · estoque {:.0}/{:.0}",
+            arrow, res(st, r), target_stock(st, r)),
+            "noop", obj(vec![]), false));
+        for amount in [10.0, 50.0] {
+            rows.push(row(format!("  Vender {amount:.0} {r} (+{:.1} ouro)", amount * sell),
+                          "action", obj(vec![("kind", txt("market")), ("args", obj(vec![
+                              ("mode", txt("sell")), ("resource", txt(r)), ("amount", num(amount))]))]),
+                          has_market && res(st, r) >= amount));
+            rows.push(row(format!("  Comprar {amount:.0} {r} (-{:.1} ouro)", amount * buy),
+                          "action", obj(vec![("kind", txt("market")), ("args", obj(vec![
+                              ("mode", txt("buy")), ("resource", txt(r)), ("amount", num(amount))]))]),
+                          has_market && res(st, "ouro") >= amount * buy));
+        }
+    }
+    // Alavancas: imposto, salário, ração.
+    rows.push(row(format!(
+        "🧾 Imposto: {} (~{:.1} ouro/dia) — toque p/ trocar",
+        ["baixo", "normal", "alto"][(gf(st, "tax", 1.0) as usize).min(2)], daily_tax_expected(st)),
+        "action", obj(vec![("kind", txt("tax")), ("args", obj(vec![
+            ("level", num((gf(st, "tax", 1.0) + 1.0) % 3.0))]))]), true));
+    rows.push(row(format!(
+        "💼 Salários: {} ({:.1} ouro/dia) — toque p/ trocar",
+        ["apertados", "normais", "generosos"][wage_level(st) as usize], daily_wages(st)),
+        "action", obj(vec![("kind", txt("wages")), ("args", obj(vec![]))]), true));
+    rows.push(row(format!(
+        "🍞 Ração: {} ({:.1} comida/dia) — toque p/ trocar",
+        ["farta", "normal", "apertada"][(gf(st, "ration", 1.0) as usize).min(2)],
+        gf(st, "pop", 0.0) * rules::FOOD_PER_POP_DAY * [1.25, 1.0, 0.65][(gf(st, "ration", 1.0) as usize).min(2)]),
+        "action", obj(vec![("kind", txt("ration")), ("args", obj(vec![
+            ("level", num((gf(st, "ration", 1.0) + 1.0) % 3.0))]))]), true));
+    rows.push(row(format!("🏠 Manutenção dos prédios: {:.1} ouro/dia", daily_upkeep(st)),
+                  "noop", obj(vec![]), false));
+    // Dívida e tesouro.
+    let room = (credit_limit(st) - debt(st)).max(0.0);
+    rows.push(row(format!("🏦 Pegar empréstimo de 100 ouro (crédito livre: {room:.0})"),
+                  "action", obj(vec![("kind", txt("loan")), ("args", obj(vec![("amount", num(100.0))]))]),
+                  room >= 100.0));
+    rows.push(row(format!("🏦 Pagar 50 da dívida (deve {:.0})", debt(st)),
+                  "action", obj(vec![("kind", txt("repay")), ("args", obj(vec![("amount", num(50.0))]))]),
+                  debt(st) > 0.0 && res(st, "ouro") > 0.0));
+    rows.push(row("🏦 Quitar a dívida toda".into(),
+                  "action", obj(vec![("kind", txt("repay")), ("args", obj(vec![("amount", num(100000.0))]))]),
+                  debt(st) > 0.0 && res(st, "ouro") >= debt(st)));
+    rows.push(row(format!(
+        "🪙 Trocar 100 moedas por ouro (~{:.1} ouro; moeda vale {:.3})",
+        100.0 * coin_value(st) * 0.92, coin_value(st)),
+        "action", obj(vec![("kind", txt("exchange_coins")), ("args", obj(vec![("amount", num(100.0))]))]),
+        gf(st, "moedas", 0.0) >= 1.0 && (has_market || count_buildings(st, "casa-moeda") > 0)));
+    rows.push(row(format!("🪙 Cunhar moedas com 20 ouro (tesouro: {:.0} moedas)", gf(st, "moedas", 0.0)),
+                  "action", obj(vec![("kind", txt("mint")), ("args", obj(vec![("gold", num(20.0))]))]),
+                  count_buildings(st, "casa-moeda") > 0 && res(st, "ouro") >= 20.0));
+    for d in geo_arr(st, "daughterCities") {
+        rows.push(row(format!(
+            "🏘 Cidade-filha ({:.0}, {:.0}) · {:.0} hab · imposto {:.0}% — toque p/ trocar",
+            gf(&d, "cx", 0.0), gf(&d, "cy", 0.0),
+            gf(&d, "population", 0.0), gf(&d, "taxRate", 0.1) * 100.0),
+            "action", obj(vec![("kind", txt("daughter_tax")), ("args", obj(vec![
+                ("cx", num(gf(&d, "cx", 0.0))), ("cy", num(gf(&d, "cy", 0.0)))]))]), true));
+    }
+    rows.push(row(format!(
+        "🛡 Defesa {:.0} · rotas comerciais ativas: {}",
+        defense_score(st),
+        geo_arr(st, "tradeRoutes").iter().filter(|r| r.boolean("active").unwrap_or(true)).count()),
+        "noop", obj(vec![]), false));
+    rows
+}
+
 fn world_rows(st: &Value) -> Vec<Row> {
     let mut rows = vec![
         row(format!("Território: {} regiões · exploradas: {} · névoa a {:.0}",
@@ -3958,21 +4809,37 @@ fn world_rows(st: &Value) -> Vec<Row> {
             "action", obj(vec![("kind", txt("mint")), ("args", obj(vec![("gold", num(20.0))]))]),
             count_buildings(st, "casa-moeda") > 0),
     ];
+    let geo_now = load_geo(st);
     for nb in arr_of(st, "neighbors") {
         let id = gf(&nb, "id", 0.0);
+        let exchange = clamp(geo::exchange_rate(&geo_now, PLAYER_CURRENCY, gf(&nb, "currency", 0.0) as u32), 0.6, 1.6);
+        let bond = if nb.boolean("alliance").unwrap_or(false) { " · ⚔ aliança" }
+            else if nb.boolean("pact").unwrap_or(false) { " · 🕊 pacto" } else { "" };
         rows.push(row(
-            format!("{} · relação {:.0} · {} regiões · {}",
+            format!("{} · relação {:.0} · {} regiões · {} · câmbio {exchange:.2}{bond}",
                     gs(&nb, "name", "Vizinho"), gf(&nb, "relation", 0.0),
                     gf(&nb, "territory", 0.0), gs(&nb, "currencyName", "moeda")),
             "noop", obj(vec![]), false,
         ));
-        rows.push(row(format!("  🤝 Comerciar com {}", gs(&nb, "name", "vizinho")), "action",
+        rows.push(row(format!("  🤝 Abrir rota com {}", gs(&nb, "name", "vizinho")), "action",
                       obj(vec![("kind", txt("trade")), ("args", obj(vec![("neighbor", num(id))]))]),
                       gf(&nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
-        rows.push(row("  🍞 Vender 50 comida".into(), "action",
+        rows.push(row(format!("  🍞 Vender 50 comida (~{:.0} ouro)", 50.0 * resource_price(st, "comida") * exchange), "action",
                       obj(vec![("kind", txt("trade")), ("args", obj(vec![
-                          ("neighbor", num(id)), ("resource", txt("comida")), ("amount", num(50.0))]))]),
-                      res(st, "comida") >= 50.0));
+                          ("neighbor", num(id)), ("mode", txt("sell")), ("resource", txt("comida")), ("amount", num(50.0))]))]),
+                      res(st, "comida") >= 50.0 && gf(&nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
+        rows.push(row(format!("  🍞 Comprar 50 comida (~{:.0} ouro)", 50.0 * buy_price(st, "comida") * exchange), "action",
+                      obj(vec![("kind", txt("trade")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("mode", txt("buy")), ("resource", txt("comida")), ("amount", num(50.0))]))]),
+                      gf(&nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
+        rows.push(row(format!("  🪵 Vender 50 madeira (~{:.0} ouro)", 50.0 * resource_price(st, "madeira") * exchange), "action",
+                      obj(vec![("kind", txt("trade")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("mode", txt("sell")), ("resource", txt("madeira")), ("amount", num(50.0))]))]),
+                      res(st, "madeira") >= 50.0 && gf(&nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
+        rows.push(row(format!("  ⛏ Comprar 20 ferro (~{:.0} ouro)", 20.0 * buy_price(st, "ferro") * exchange), "action",
+                      obj(vec![("kind", txt("trade")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("mode", txt("buy")), ("resource", txt("ferro")), ("amount", num(20.0))]))]),
+                      gf(&nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
         rows.push(row("  🎁 Presente diplomático (40 ouro)".into(), "action",
                       obj(vec![("kind", txt("diplomacy")), ("args", obj(vec![
                           ("neighbor", num(id)), ("mode", txt("gift"))]))]),
@@ -3981,6 +4848,10 @@ fn world_rows(st: &Value) -> Vec<Row> {
                       obj(vec![("kind", txt("diplomacy")), ("args", obj(vec![
                           ("neighbor", num(id)), ("mode", txt("pact"))]))]),
                       gf(&nb, "relation", 0.0) >= 0.0));
+        rows.push(row("  ⚔ Aliança (80 ouro, relação 40+)".into(), "action",
+                      obj(vec![("kind", txt("diplomacy")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("mode", txt("alliance"))]))]),
+                      gf(&nb, "relation", 0.0) >= 40.0 && res(st, "ouro") >= 80.0));
     }
     for d in geo_arr(st, "daughterCities") {
         rows.push(row(format!("🏘 Cidade-filha ({:.0}, {:.0}) · {:.0} hab · imposto {:.0}%",
@@ -4058,6 +4929,7 @@ fn summary_rows(st: &Value) -> Vec<Row> {
         row(format!("🪙 Ouro {:.0} ({}) · 🍞 comida {:.0} ({})", gf(&sum,"ouro",0.0),delta(gf(&sum,"ouroDelta",0.0)),gf(&sum,"comida",0.0),delta(gf(&sum,"comidaDelta",0.0))), "noop", obj(vec![]), false),
         row(format!("🪵 Madeira {} · 🪨 pedra {} · ⛏ ferro {}", delta(gf(&sum,"madeiraDelta",0.0)),delta(gf(&sum,"pedraDelta",0.0)),delta(gf(&sum,"ferroDelta",0.0))), "noop", obj(vec![]), false),
         row(format!("🏠 Construções {:.0} · 🌾 colheitas {} · 🤝 comércios {}", gf(&sum,"buildings",0.0),delta(gf(&sum,"harvests",0.0)),delta(gf(&sum,"trades",0.0))), "noop", obj(vec![]), false),
+        row(format!("💰 Tesouro {:.0} moedas · dívida {:.0} · patrimônio {:.0}", gf(&sum,"moedas",0.0),gf(&sum,"debt",0.0),gf(&sum,"netWorth",0.0)), "noop", obj(vec![]), false),
     ]
 }
 
@@ -4132,10 +5004,13 @@ fn ui_nodes(input: &Value) -> Value {
                 "cards" => menu(&mut ui, "🃏 Cartas e crônica", cards_rows(&st), page, None),
                 "settings" => menu(&mut ui, "⚙ Configurações", settings_rows(input), page, Some("Qualidade muda resolução/partículas na hora; som começa desligado.")),
                 "summary" => menu(&mut ui, "📜 Resumo da estação", summary_rows(&st), page, None),
+                "economy" => menu(&mut ui, "💰 Economia e mercado", economy_rows(&st), page,
+                                Some("Preço sobe com escassez/inverno e cai com excedente. Venda o que sobra, compre o que falta, cuide da dívida.")),
                 "more" => menu(&mut ui, "☰ Mais", vec![
                     row("💾 Salvar".into(), "save", obj(vec![]), true),
                     row("📂 Carregar".into(), "load", obj(vec![]), has_save),
                     row("⚙ Configurações".into(), "screen", obj(vec![("screen",txt("settings"))]), true),
+                    row("💰 Economia e mercado".into(), "screen", obj(vec![("screen",txt("economy"))]), true),
                     row("📜 Resumo da estação".into(), "screen", obj(vec![("screen",txt("summary"))]), true),
                     row("🗺 Mapa grande".into(), "map_big", obj(vec![]), true),
                     row("🧭 Minimapa ligar/desligar".into(), "setting:minimap", obj(vec![]), true),
@@ -5277,6 +6152,238 @@ mod tests {
         }
         let fisher=arr_of(nav,"routes").into_iter().find(|r|gs(r,"role","")=="pescadores").expect("rota pescador");
         let to=arr_of(&fisher,"to");assert!(land_at(&st,to[0].as_f64().unwrap(),to[1].as_f64().unwrap()));
+    }
+
+
+    #[test]
+    fn economia_precos_variam_com_estoque_estacao_e_demanda() {
+        let mut st = new_state();
+        // Escassez encarece, abundância barateia.
+        sf(subm(&mut st, "resources"), "comida", 5.0);
+        let scarce = resource_price(&st, "comida");
+        sf(subm(&mut st, "resources"), "comida", 5000.0);
+        let abundant = resource_price(&st, "comida");
+        assert!(scarce > abundant * 1.5, "escassez {scarce} vs abundância {abundant}");
+        // Inverno encarece comida; outono (colheita) barateia.
+        sf(subm(&mut st, "resources"), "comida", 200.0);
+        sf(&mut st, "season", 2.0);
+        let autumn = resource_price(&st, "comida");
+        sf(&mut st, "season", 3.0);
+        let winter = resource_price(&st, "comida");
+        assert!(winter > autumn * 1.4, "inverno {winter} vs outono {autumn}");
+        // Comprar sempre custa mais que vender (sem arbitragem interna).
+        assert!(buy_price(&st, "comida") > resource_price(&st, "comida"));
+        assert!(market_spread(&st) >= 1.12);
+    }
+
+    #[test]
+    fn economia_mercado_interno_compra_vende_e_exige_mercado() {
+        let mut st = new_state();
+        rich(&mut st);
+        // Sem mercado, recusa ensinando o caminho.
+        let (st2, ok, msg) = act(st.clone(), "market", obj(vec![
+            ("mode", txt("sell")), ("resource", txt("madeira")), ("amount", num(10.0)),
+        ]));
+        assert!(!ok && msg.contains("mercado"), "{msg}");
+        let _ = st2;
+        // Mercado pronto na hora p/ o teste.
+        push_arr(&mut st, "buildings", obj(vec![
+            ("id", num(900.0)), ("type", txt("mercado")),
+            ("x", num(200.0)), ("y", num(-200.0)), ("progress", num(1.0)), ("level", num(1.0)),
+        ]));
+        let gold0 = res(&st, "ouro");
+        let wood0 = res(&st, "madeira");
+        let (st, ok, msg) = act(st, "market", obj(vec![
+            ("mode", txt("sell")), ("resource", txt("madeira")), ("amount", num(50.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert!(res(&st, "ouro") > gold0 && (wood0 - res(&st, "madeira") - 50.0).abs() < 0.01);
+        assert!(stat(&st, "goodsSoldGold") > 0.0 && stat(&st, "marketTrades") >= 1.0);
+        let gold1 = res(&st, "ouro");
+        let iron0 = res(&st, "ferro");
+        let (st, ok, msg) = act(st, "market", obj(vec![
+            ("mode", txt("buy")), ("resource", txt("ferro")), ("amount", num(10.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert!(res(&st, "ouro") < gold1 && (res(&st, "ferro") - iron0 - 10.0).abs() < 0.01);
+        // Sem estoque, erro claro sem cobrar.
+        let mut poor = st.clone();
+        sf(subm(&mut poor, "resources"), "ferro", 5.0);
+        let (_, ok, _) = act(poor, "market", obj(vec![
+            ("mode", txt("sell")), ("resource", txt("ferro")), ("amount", num(500.0)),
+        ]));
+        assert!(!ok);
+    }
+
+    #[test]
+    fn economia_livro_caixa_rastreia_producao_consumo_e_categorias() {
+        let st = tick(new_state(), 3.0);
+        let last = st.get("economy").and_then(|e| e.get("lastDay")).cloned().unwrap();
+        let flow_in = last.get("in").cloned().unwrap();
+        let flow_out = last.get("out").cloned().unwrap();
+        // Lenhadores produzem madeira; o povo come comida; salários saem.
+        assert!(gf(&flow_in, "madeira", 0.0) > 0.0, "produção de madeira não rastreada");
+        assert!(gf(&flow_out, "comida", 0.0) > 0.0, "consumo de comida não rastreado");
+        let cats = last.get("categories").cloned().unwrap();
+        assert!(gf(&cats, "salarios", 0.0) < 0.0, "salários sem categoria");
+        assert!(gf(&cats, "impostos", 0.0) > 0.0, "impostos sem categoria");
+        assert!(gf(&cats, "manutencao", 0.0) < 0.0, "manutenção sem categoria");
+        // Preços fotografados p/ tendência do relatório.
+        let prices = st.get("economy").and_then(|e| e.get("prices")).cloned().unwrap();
+        assert!(gf(&prices, "comida", 0.0) > 0.0);
+    }
+
+    #[test]
+    fn economia_divida_limite_juros_austeridade_e_falencia_suave() {
+        let mut st = new_state();
+        let gold0 = res(&st, "ouro");
+        let (st, ok, msg) = act(st, "loan", obj(vec![("amount", num(100.0))]));
+        assert!(ok, "{msg}");
+        assert!(res(&st, "ouro") - gold0 >= 100.0,
+            "ouro {} -> {}", gold0, res(&st, "ouro"));
+        assert!((debt(&st) - 102.0).abs() < 0.01, "taxa de 2% na dívida: {}", debt(&st));
+        // Pagar reduz; limite barra empréstimo infinito.
+        let (st, ok, _) = act(st, "repay", obj(vec![("amount", num(50.0))]));
+        assert!(ok && (debt(&st) - 52.0).abs() < 0.01);
+        let (_, ok, msg) = act(st.clone(), "loan", obj(vec![("amount", num(1000.0))]));
+        assert!(!ok && msg.contains("Crédito"), "{msg}");
+        // Dívida impagável: austeridade e, depois, reestruturação
+        // suave (perdão parcial) — sem game over, pop continua viva.
+        let mut st = st;
+        let big_debt = credit_limit(&st) * 3.0;
+        econ_set(&mut st, "debt", big_debt);
+        econ_set(&mut st, "insolventDays", 29.0);
+        sf(subm(&mut st, "resources"), "ouro", 0.0);
+        let debt_before = debt(&st);
+        let st = tick(st, 2.0);
+        assert!(debt(&st) < debt_before * 0.75, "reestruturação não perdoou: {} -> {}", debt_before, debt(&st));
+        assert!(gf(&st, "pop", 0.0) >= 1.0);
+        assert!(arr_of(&st, "chronicle").iter()
+            .any(|c| c.as_str().map(|t| t.contains("Reestruturação")).unwrap_or(false)));
+    }
+
+    #[test]
+    fn economia_salario_imposto_e_tesouro_moedas() {
+        let mut st = new_state();
+        // Salário generoso custa mais e produz mais; apertado, o inverso.
+        econ_set(&mut st, "wageLevel", 0.0);
+        let (cheap, slow) = (daily_wages(&st), productivity_factor(&st));
+        econ_set(&mut st, "wageLevel", 2.0);
+        assert!(daily_wages(&st) > cheap * 2.0 && productivity_factor(&st) > slow);
+        // Imposto alto rende mais que baixo (mesma pop/esperança).
+        sf(&mut st, "tax", 0.0);
+        assert_eq!(daily_tax_expected(&st), 0.0);
+        sf(&mut st, "tax", 2.0);
+        assert!(daily_tax_expected(&st) > 0.5);
+        // Moedas do tesouro viram ouro (com mercado pronto).
+        push_arr(&mut st, "buildings", obj(vec![
+            ("id", num(901.0)), ("type", txt("mercado")),
+            ("x", num(200.0)), ("y", num(-200.0)), ("progress", num(1.0)), ("level", num(1.0)),
+        ]));
+        let (gold0, coins0) = (res(&st, "ouro"), gf(&st, "moedas", 0.0));
+        let (st, ok, msg) = act(st, "exchange_coins", obj(vec![("amount", num(100.0))]));
+        assert!(ok, "{msg}");
+        assert!(res(&st, "ouro") > gold0 && (coins0 - gf(&st, "moedas", 0.0) - 100.0).abs() < 0.01);
+        assert!(treasury_value(&st) > 0.0 && coin_value(&st) > 0.0);
+    }
+
+    #[test]
+    fn economia_comercio_vizinho_compra_e_saciedade() {
+        let mut st = new_state();
+        rich(&mut st);
+        // Vizinho amigável e com tesouro p/ comprar.
+        let mut nbs = arr_of(&st, "neighbors");
+        sf(&mut nbs[0], "relation", 50.0);
+        sf(&mut nbs[0], "treasury", 5000.0);
+        let nb_id = gf(&nbs[0], "id", 0.0);
+        set_arr(&mut st, "neighbors", nbs);
+        let food0 = res(&st, "comida");
+        let (st, ok, msg) = act(st, "trade", obj(vec![
+            ("neighbor", num(nb_id)), ("mode", txt("buy")),
+            ("resource", txt("comida")), ("amount", num(50.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert!((res(&st, "comida") - food0 - 50.0).abs() < 0.01);
+        // Vender repetido satura o vizinho (preço cai, sem loop infinito).
+        let gold0 = res(&st, "ouro");
+        let (st, ok, msg) = act(st, "trade", obj(vec![
+            ("neighbor", num(nb_id)), ("mode", txt("sell")),
+            ("resource", txt("comida")), ("amount", num(50.0)),
+        ]));
+        assert!(ok, "{msg}");
+        let first_gain = res(&st, "ouro") - gold0;
+        let gold1 = res(&st, "ouro");
+        let (st, ok, msg) = act(st, "trade", obj(vec![
+            ("neighbor", num(nb_id)), ("mode", txt("sell")),
+            ("resource", txt("comida")), ("amount", num(50.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert!(res(&st, "ouro") - gold1 < first_gain, "saciedade não derrubou o preço");
+        let nb = arr_of(&st, "neighbors").into_iter().find(|n| gf(n, "id", 0.0) == nb_id).unwrap();
+        assert!(gf(&nb, "tradeSatiety", 0.0) >= 150.0);
+    }
+
+    #[test]
+    fn economia_tela_e_save_antigo_sem_economy() {
+        // Save v1 sem o objeto economy carrega e ganha padrões.
+        let mut st = new_state();
+        st.set("economy", Value::Null);
+        let st = tick(st, 2.0);
+        assert!(matches!(st.get("economy"), Some(Value::Obj(_))));
+        assert_eq!(debt(&st), 0.0);
+        // Tela de economia com fechar e linhas de mercado/dívida.
+        let out = game_call(4, &obj(vec![
+            ("state", st.clone()), ("screen", txt("economy")),
+            ("viewport", obj(vec![("w", num(390.0)), ("h", num(844.0))])),
+            ("selected", Value::Null),
+        ])).unwrap();
+        let nodes = arr_of(&out, "nodes");
+        assert!(nodes.iter().any(|n| gs(n, "label", "") == "✕"), "economia sem fechar");
+        assert!(nodes.iter().any(|n| gs(n, "label", "").contains("Caixa")), "sem saldo");
+        assert!(nodes.iter().any(|n| gs(n, "label", "").contains("Ontem")), "sem livro-caixa");
+        // Acesso por Mais e Reino.
+        for screen in ["more", "kingdom"] {
+            let out = game_call(4, &obj(vec![
+                ("state", st.clone()), ("screen", txt(screen)),
+                ("viewport", obj(vec![("w", num(390.0)), ("h", num(844.0))])),
+                ("selected", Value::Null), ("page", num(0.0)),
+            ])).unwrap();
+            assert!(arr_of(&out, "nodes").iter()
+                .any(|n| gs(n, "label", "").contains("Economia")),
+                "{screen} sem acesso à economia");
+        }
+        // Round-trip de save preserva dívida/salário.
+        let mut st = st;
+        econ_set(&mut st, "debt", 77.0);
+        econ_set(&mut st, "wageLevel", 2.0);
+        let saved = game_call(5, &obj(vec![("state", st)])).unwrap();
+        let loaded = game_call(6, &obj(vec![("save", txt(saved.text("save").unwrap()))])).unwrap();
+        let back = loaded.get("state").unwrap();
+        assert_eq!(debt(back), 77.0);
+        assert_eq!(wage_level(back), 2);
+    }
+
+    #[test]
+    fn economia_proximo_passo_ensina_e_defesa_conta_muros() {
+        let mut st = new_state();
+        // Fome iminente vira próximo passo econômico.
+        sf(&mut st, "totalDays", 10.0);
+        sf(subm(&mut st, "resources"), "comida", 5.0);
+        update_next_step(&mut st);
+        let next = st.get("nextStep").unwrap().clone();
+        assert_eq!(gs(&next, "id", ""), "fome");
+        // Defesa soma muros/muralha/torre, não só soldados.
+        let base = defense_score(&st);
+        let mut walls = arr_of(&st, "walls");
+        for i in 0..20 {
+            walls.push(obj(vec![("x", num(i as f64 * 40.0)), ("y", num(400.0)), ("gate", Value::Bool(false))]));
+        }
+        set_arr(&mut st, "walls", walls);
+        push_arr(&mut st, "buildings", obj(vec![
+            ("id", num(902.0)), ("type", txt("torre")),
+            ("x", num(-200.0)), ("y", num(-200.0)), ("progress", num(1.0)), ("level", num(1.0)),
+        ]));
+        assert!(defense_score(&st) > base + 2.0);
     }
 
     #[test]

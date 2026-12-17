@@ -516,8 +516,8 @@ function flushPool(pool: ParticlePool): void {
 }
 
 interface BuildingSprite {
-  root: Container; shadow: Sprite; wall: Sprite; roof: Sprite;
-  door: Sprite; winL: Sprite; winR: Sprite; bar: Sprite; sig: string;
+  root: Container; shadow: Sprite; body: Sprite; banner: Sprite;
+  barBg: Sprite; bar: Sprite; sig: string;
 }
 
 class WorldRenderer {
@@ -1075,7 +1075,7 @@ class WorldRenderer {
       const [ox, oy] = s.chunkOrigin(c.cx, c.cy);
       const color = ownerColor(c.owner);
       const mine = c.owner === "1" || c.owner === "coroa" || c.owner === "player";
-      g.rect(ox, oy, CHUNK, CHUNK).fill({ color, alpha: mine ? 0.035 : 0.018 });
+      if (mine) g.rect(ox, oy, CHUNK, CHUNK).fill({ color, alpha: 0.028 });
       const edges: [string, number, number, number, number][] = [
         [`${c.cx},${c.cy - 1}`, ox, oy, ox + CHUNK, oy],
         [`${c.cx},${c.cy + 1}`, ox, oy + CHUNK, ox + CHUNK, oy + CHUNK],
@@ -1085,7 +1085,7 @@ class WorldRenderer {
       for (const [nk, x0, y0, x1, y1] of edges) {
         if (claimMap.get(nk) !== c.owner) {
           g.moveTo(x0, y0).lineTo(x1, y1)
-            .stroke({ width: 2, color, alpha: mine ? 0.3 : 0.16 });
+            .stroke({ width: 2, color, alpha: mine ? 0.26 : 0.13 });
         }
       }
     }
@@ -1117,8 +1117,25 @@ class WorldRenderer {
     };
     foundation(s.homeX, s.homeY + 28, 96, 58);
     for (const b of s.buildings) {
-      const [bw] = buildingSize(b.type, b.level);
-      foundation(b.x, b.y + 4, bw, 46);
+      const [bw, bh] = buildingSize(b.type, b.level);
+      if (b.type === "curral" || b.type === "praca-fonte"
+        || b.type === "canais" || b.type === "aqueduto") {
+        // o próprio sprite traz o chão (terra do curral, bacia,
+        // canal): só uma sombra de contato, sem platô quadrado
+        g.ellipse(b.x, b.y + 6, bw * 0.62, 13)
+          .fill({ color: 0x2e4020, alpha: 0.22 });
+      } else if (b.type === "muralha" || b.type === "portao-muralha") {
+        g.roundRect(b.x - bw / 2 - 8, b.y - 6, bw + 16, 20, 8)
+          .fill({ color: 0x8a7a5e, alpha: 0.8 });
+      } else if (bh <= 36) {
+        // prop pequeno (poço, colmeia...): base de pedra enxuta
+        g.ellipse(b.x, b.y + 4, bw * 0.72, 14)
+          .fill({ color: 0x9a7a4e, alpha: 0.85 });
+        g.ellipse(b.x, b.y + 2, bw * 0.6, 11)
+          .fill({ color: 0xb08d5a, alpha: 0.9 });
+      } else {
+        foundation(b.x, b.y + 4, bw, Math.min(52, bh * 0.8));
+      }
     }
     for (const st of s.settlements) foundation(st.x, st.y + 18, 92, 52);
 
@@ -1316,12 +1333,27 @@ class WorldRenderer {
     for (const b of s.buildings) {
       if (b.built >= 1) continue;
       const [w, h] = buildingSize(b.type, b.level);
-      g.rect(b.x - w / 2, b.y - h, 4, h).fill({ color: 0x8a6a45 });
-      g.rect(b.x + w / 2 - 4, b.y - h, 4, h).fill({ color: 0x8a6a45 });
-      g.moveTo(b.x - w / 2, b.y - h).lineTo(b.x + w / 2, b.y - h * 0.4)
-        .stroke({ width: 3, color: 0xa87e52 });
-      g.moveTo(b.x + w / 2, b.y - h).lineTo(b.x - w / 2, b.y - h * 0.4)
-        .stroke({ width: 3, color: 0xa87e52 });
+      const x0 = b.x - w / 2 - 6, x1 = b.x + w / 2 + 2;
+      const top = b.y - h - 8;
+      // postes + travessas horizontais + diagonais (andaime)
+      for (const pxv of [x0, x1]) {
+        g.rect(pxv, top, 4.5, h + 8).fill({ color: 0x8a6a45 });
+        g.rect(pxv, top, 1.8, h + 8).fill({ color: 0xb08d5a });
+      }
+      for (const t of [0.08, 0.45, 0.82]) {
+        g.rect(x0, top + (h + 8) * t, x1 - x0 + 4.5, 3.5)
+          .fill({ color: 0xa87e52 });
+      }
+      g.moveTo(x0 + 2, b.y).lineTo(x1 + 2, top + h * 0.45)
+        .stroke({ width: 3, color: 0x96783e });
+      g.moveTo(x1 + 2, b.y).lineTo(x0 + 2, top + h * 0.45)
+        .stroke({ width: 3, color: 0x96783e });
+      // plataforma de tábuas na altura do progresso + material ao pé
+      const platY = b.y - h * (0.3 + 0.6 * b.built);
+      g.rect(x0 - 3, platY, x1 - x0 + 11, 4).fill({ color: 0xb98c5e });
+      g.rect(x1 + 8, b.y - 9, 13, 9).fill({ color: 0x9da2a8 });
+      g.rect(x1 + 11, b.y - 16, 10, 7).fill({ color: 0xadb2b8 });
+      g.circle(x0 - 6, b.y - 3, 6).fill({ color: 0x9a7044 });
     }
     // mastro + bandeira da Casa Central
     g.rect(s.homeX - 2, s.homeY - 118, 4, 44).fill({ color: 0x5d4630 });
@@ -1339,22 +1371,21 @@ class WorldRenderer {
       if (this.buildingPool.length >= 260) {
         b = this.buildingPool[0]!;
       } else {
-        const mk = (tex: Texture) => {
+        const mk = (tex: Texture, ax = 0.5, ay = 1) => {
           const sp = new Sprite(tex);
-          sp.anchor.set(0.5, 1);
+          sp.anchor.set(ax, ay);
           return sp;
         };
         const root = new Container();
         const shadow = mk(this.atlas.util.shadow);
-        const wall = mk(this.atlas.tiles.tijolo);
-        const roof = mk(this.atlas.tiles.telhado);
-        const door = mk(this.atlas.util.white);
-        const winL = mk(this.atlas.util.white);
-        const winR = mk(this.atlas.util.white);
+        // Corpo: sprite único do atlas (85x96, base em y=90/96).
+        const body = mk(this.atlas.buildings.casa!, 0.5, 90 / 96);
+        const banner = mk(this.atlas.util.white, 0, 0);
+        const barBg = mk(this.atlas.util.white);
         const bar = mk(this.atlas.util.white);
-        root.addChild(shadow, wall, roof, door, winL, winR, bar);
+        root.addChild(shadow, body, banner, barBg, bar);
         this.buildingSprites.addChild(root);
-        b = { root, shadow, wall, roof, door, winL, winR, bar, sig: "" };
+        b = { root, shadow, body, banner, barBg, bar, sig: "" };
         this.buildingPool.push(b);
       }
     }
@@ -1375,45 +1406,51 @@ class WorldRenderer {
     b.root.zIndex = y;
     if (sig === b.sig) return;
     b.sig = sig;
-    const wallH = h * 0.62;
-    const roofH = h * 0.46;
-    b.shadow.position.set(0, 4);
-    b.shadow.width = w * 1.25; b.shadow.height = 20 * scaleMul;
-    b.shadow.alpha = 0.85;
-    const wallKind: TileKind = type === "muralha" || type === "torre"
-      || type === "portao-muralha" || type === "pedreira" ? "pedregulho"
-      : type === "casa" || type === "celeiro" || type === "lenhadora"
-        || type === "curral" ? "tabuas" : "tijolo";
-    b.wall.texture = this.atlas.tiles[wallKind];
-    b.wall.position.set(0, 0);
-    b.wall.width = w; b.wall.height = wallH;
-    b.wall.tint = type === "hospital" ? 0xf2ead2 : 0xffffff;
-    b.roof.texture = this.atlas.tiles.telhado;
-    b.roof.position.set(0, -wallH + 4);
-    b.roof.width = w * 1.14; b.roof.height = roofH;
-    b.roof.tint = roofTint;
-    b.door.position.set(0, 0);
-    b.door.width = Math.max(9, w * 0.17);
-    b.door.height = wallH * 0.62;
-    b.door.tint = 0x4a3826;
-    b.winL.position.set(-w * 0.3, -wallH * 0.34);
-    b.winR.position.set(w * 0.3, -wallH * 0.34);
-    for (const win of [b.winL, b.winR]) {
-      win.width = Math.max(7, w * 0.13);
-      win.height = Math.max(7, wallH * 0.24);
-      win.tint = 0xffe9a8;
-      win.alpha = 0.95;
+    // Sombra de contato no chão (o sprite já traz a sua; esta
+    // ancora a obra no terreno e cresce com a largura).
+    b.shadow.position.set(2, 5);
+    b.shadow.width = w * 1.3; b.shadow.height = 18 * scaleMul;
+    b.shadow.alpha = 0.7;
+    // Sprite do atlas: a arte ocupa ~76% da largura e ~79% da
+    // altura da célula; escalar p/ a pegada (w,h) encaixa a obra
+    // na fundação sem esticar textura de tile.
+    b.body.texture = this.atlas.buildings[type] ?? this.atlas.buildings.casa!;
+    const grow = built >= 1 ? 1 : 0.38 + 0.62 * built;
+    b.body.position.set(0, 0);
+    b.body.width = w * 1.3;
+    b.body.height = h * 1.26 * grow;
+    // Em obra: silhueta sobe com o progresso, cor de canteiro
+    // (andaime + barra completam a leitura "construindo").
+    b.body.tint = built >= 1 ? 0xffffff : 0xcbb59a;
+    b.body.alpha = built >= 1 ? 1 : 0.92;
+    // Bandeira da cor do dono na Casa Central/vilas vizinhas.
+    b.banner.visible = scaleMul !== 1 && built >= 1;
+    if (b.banner.visible) {
+      // mastro reaproveita o fundo da barra (ocioso quando pronta)
+      b.barBg.visible = true;
+      b.barBg.position.set(0, -h * 0.8);
+      b.barBg.width = 3; b.barBg.height = h * 0.36;
+      b.barBg.tint = 0x5d4630; b.barBg.alpha = 1;
+      b.banner.position.set(1.5, -h * 1.16);
+      b.banner.width = Math.max(10, w * 0.22);
+      b.banner.height = Math.max(6, h * 0.13);
+      b.banner.tint = roofTint;
+      b.banner.alpha = 0.95;
     }
     b.bar.visible = built < 1;
+    if (built < 1) b.barBg.visible = true;
+    else if (!b.banner.visible) b.barBg.visible = false;
     if (built < 1) {
-      b.bar.position.set(-w / 2 + (w * built) / 2, -h - 10);
+      b.barBg.position.set(0, -h - 12);
+      b.barBg.width = w; b.barBg.height = 7;
+      b.barBg.tint = 0x2e2118; b.barBg.alpha = 0.75;
+      b.bar.position.set(-w / 2 + (w * built) / 2, -h - 12);
       b.bar.width = Math.max(4, w * built);
-      b.bar.height = 6;
+      b.bar.height = 5;
       b.bar.tint = 0xe8b84a;
-      b.root.alpha = 0.72;
-    } else {
-      b.root.alpha = 1;
+      b.bar.alpha = 1;
     }
+    b.root.alpha = 1;
   }
 
   private redrawBuildings(): void {
@@ -2150,6 +2187,64 @@ export async function startRewrite(
   const snap=(v:number)=>Math.round(v/BUILD_GRID)*BUILD_GRID;
   const snapPt=(x:number,y:number):[number,number]=>[snap(x),snap(y)];
   const isBuildTool=()=>tool.startsWith("build:")||["field","road","fence","fence-gate","wall","demolish","found_daughter","border_post"].includes(tool);
+
+  // ---- overlays nunca prendem o jogador -------------------------
+  // Toda saída de estado (menu, configurações, mapa grande, home,
+  // criação) cancela a interação de construção: grade/ghost/
+  // quadrado vermelho só existem DURANTE a interação ativa no
+  // mapa do jogo. Fechar overlay: X desenhado, toque fora, Esc e
+  // botão voltar (sentinela no history p/ o popstate fechar o
+  // overlay em vez de sair do jogo).
+  let lastUiNodes: UiNode[] = [];
+  let overlayHistoryArmed = false;
+  function armOverlayHistory(): void {
+    if (overlayHistoryArmed) return;
+    try {
+      history.pushState({ maloriaOverlay: true }, "");
+      overlayHistoryArmed = true;
+    } catch { /* file:// ou iframe sem history: Esc/X/fora fecham */ }
+  }
+  function disarmOverlayHistory(): void {
+    if (!overlayHistoryArmed) return;
+    overlayHistoryArmed = false;
+    try {
+      if ((history.state as Rec | null)?.maloriaOverlay) {
+        history.replaceState(null, "");
+      }
+    } catch { /* idem */ }
+  }
+  function clearBuildInteraction(resetTool = true): void {
+    pending = null;
+    stroke = null;
+    strokeStart = null;
+    pointerWorld = null;
+    pointerActive = false;
+    if (resetTool) tool = "select";
+    world.ghostGfx.clear();
+  }
+  function closeBigMap(fromPop = false): void {
+    if (!bigMap) return;
+    bigMap = false;
+    minimapGfx.clear();
+    world.ghostGfx.clear();
+    if (fromPop) overlayHistoryArmed = false;
+    else if (screen === "game" && !pending) disarmOverlayHistory();
+  }
+  function openBigMap(): void {
+    clearBuildInteraction();
+    selected = null;
+    bigMap = true;
+    screen = "game";
+    armOverlayHistory();
+    ui.toast("Mapa do reino — feche no X ou tocando fora.");
+  }
+  function onPopState(): void {
+    // Voltar do aparelho/navegador fecha o overlay do topo.
+    overlayHistoryArmed = false;
+    if (bigMap) { closeBigMap(true); void refreshUi(true); return; }
+    if (pending) { clearBuildInteraction(); void refreshUi(true); return; }
+    if (isMenuScreen(screen)) void handleUiAction("close_menu", null);
+  }
   const draft: CreateDraft = {
     kingdom: randomKingdomName(),
     king: randomKingName(),
@@ -2378,6 +2473,13 @@ export async function startRewrite(
     return { hasSave, kingdom, detail, objective };
   }
 
+  function setUiNodes(
+    nodes: UiNode[], vp: ViewportInfo,
+    meta: Parameters<RewriteUi["setNodes"]>[2],
+  ): void {
+    lastUiNodes = nodes;
+    ui.setNodes(nodes, vp, meta);
+  }
   let uiSeq = 0;
   let lastUiAt = 0;
   async function refreshUi(force = false): Promise<void> {
@@ -2398,12 +2500,12 @@ export async function startRewrite(
     // segue dono de HUD/menus do jogo (op4) e da simulação.
     if (screen === "home") {
       hideCreateInputs();
-      ui.setNodes(homeNodes(vp, homeInfo()), vp, meta);
+      setUiNodes(homeNodes(vp, homeInfo()), vp, meta);
       return;
     }
     if (screen === "create") {
       const nodes = createNodes(vp, draft);
-      ui.setNodes([...nodes, ...pendingNodes(vp)], vp, meta);
+      setUiNodes([...nodes, ...pendingNodes(vp)], vp, meta);
       syncCreateInputs(nodes);
       return;
     }
@@ -2426,17 +2528,22 @@ export async function startRewrite(
         (n) => n && typeof n === "object",
       ) as UiNode[];
       if (nodes.length === 0) throw new Error("ui vazia");
-      ui.setNodes([...nodes, ...pendingNodes(vp)], vp, meta);
+      setUiNodes([...nodes, ...pendingNodes(vp)], vp, meta);
     } catch {
       if (destroyed || seq !== uiSeq) return;
       // Emergência local: HUD mínimo jogável, nunca tela preta.
       if (!state) {
         screen = "home";
+        closeBigMap();
+        clearBuildInteraction();
+        selected = null;
+        minimapGfx.clear();
+        disarmOverlayHistory();
         syncDawn();
-        ui.setNodes(homeNodes(vp, homeInfo()), vp, { ...meta, screen });
+        setUiNodes(homeNodes(vp, homeInfo()), vp, { ...meta, screen });
       } else {
         if (isMenuScreen(screen)) screen = "game";
-        ui.setNodes(emergencyHudNodes(vp, speed, tool), vp,
+        setUiNodes(emergencyHudNodes(vp, speed, tool), vp,
           { ...meta, screen });
       }
     }
@@ -2478,8 +2585,10 @@ export async function startRewrite(
     });
     screen = "game";
     speed = 1;
-    tool = "select";
+    closeBigMap();
+    clearBuildInteraction();
     selected = null;
+    disarmOverlayHistory();
     centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     ui.toast("Reino fundado. Boa sorte, majestade!");
     await refreshUi(true);
@@ -2515,6 +2624,10 @@ export async function startRewrite(
     });
     screen = "game";
     speed = 1;
+    closeBigMap();
+    clearBuildInteraction();
+    selected = null;
+    disarmOverlayHistory();
     centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     ui.toast("Reino carregado.");
     await refreshUi(true);
@@ -2547,19 +2660,23 @@ export async function startRewrite(
     }
     screen = next === "hud" || next === "map" ? "game" : next;
     if (screen !== "game") {
-      // Sair do mapa limpa grade/ghost/traço: nada vaza p/ o menu
-      // nem fica desenhado quando voltar (quadrados vermelhos).
-      pending = null;
-      pointerWorld = null;
-      stroke = null;
-      strokeStart = null;
-      world.ghostGfx.clear();
+      // Sair do mapa cancela a construção por inteiro (ferramenta
+      // inclusa) e fecha o mapa grande: nada vaza p/ menu,
+      // configurações, home ou criação, nem reaparece ao voltar.
+      closeBigMap();
+      clearBuildInteraction();
+      if (isDawnScreen()) { selected = null; minimapGfx.clear(); }
+      if (isMenuScreen(screen)) armOverlayHistory();
+      else disarmOverlayHistory();
+    } else {
+      disarmOverlayHistory();
     }
     page = 0;
     await refreshUi(true);
   }
   function setTool(next: string): void {
-    pending=null;
+    closeBigMap();
+    clearBuildInteraction(false);
     tool = next === "build:campo" ? "field"
       : next === "build:cerca" ? "fence" : next;
     const hints: Record<string, string> = {
@@ -2600,11 +2717,11 @@ export async function startRewrite(
     }catch{ p.reason="Validação indisponível — confirme para o reino decidir."; }
     await refreshUi(true);
   }
-  function setPending(p:PendingBuild): void { pending=p; selected=null; void refreshUi(true); void validatePending(); }
+  function setPending(p:PendingBuild): void { pending=p; selected=null; armOverlayHistory(); void refreshUi(true); void validatePending(); }
   async function confirmPending(): Promise<void> {
     if(!pending) return;
     if(!pending.ok){ui.toast(pending.reason);return;}
-    const p=pending; pending=null; chime(520);
+    const p=pending; pending=null; disarmOverlayHistory(); chime(520);
     await doAction(p.kind,p.args);
     if(p.kind==="found_daughter"||p.kind==="border_post") tool="select";
     await refreshUi(true);
@@ -2647,6 +2764,7 @@ export async function startRewrite(
     if (action.startsWith("tool:")) {
       setTool(action.slice("tool:".length) || "select");
       screen = "game";
+      disarmOverlayHistory();
       await refreshUi(true);
       return;
     }
@@ -2673,8 +2791,8 @@ export async function startRewrite(
         return;
       case "build_confirm": await confirmPending(); return;
       case "build_cancel":
-        pending = null; pointerWorld = null; stroke = null; strokeStart = null;
-        world.ghostGfx.clear();
+        clearBuildInteraction();
+        disarmOverlayHistory();
         ui.toast("Obra cancelada."); await refreshUi(true); return;
       case "setting:quality": {
         const order:Quality[]=["auto","high","balanced","performance"];
@@ -2685,7 +2803,12 @@ export async function startRewrite(
       case "setting:minimap": settings.minimap=!settings.minimap; saveSettings(); await refreshUi(true); return;
       case "setting:particles": settings.particles=!settings.particles; saveSettings(); await refreshUi(true); return;
       case "setting:summary": settings.summaryAuto=!settings.summaryAuto; saveSettings(); await refreshUi(true); return;
-      case "map_big": bigMap=!bigMap; screen="game"; await refreshUi(true); return;
+      case "map_big":
+        // Abrir pelas configurações fecha o menu e cancela a
+        // construção; fechar volta ao mapa limpo. X/toque fora/
+        // Esc/voltar também fecham (ver pointerdown/onKey/popstate).
+        if (bigMap) closeBigMap(); else openBigMap();
+        await refreshUi(true); return;
       case "photo": await takePhoto(); return;
       case "export_save": await exportSaveFile(); return;
       case "import_save": importSaveFile(); return;
@@ -2699,6 +2822,7 @@ export async function startRewrite(
         const t = str(a.tool, "select");
         setTool(t === "build" && a.type ? `build:${String(a.type)}` : t);
         screen = "game";
+        disarmOverlayHistory();
         await refreshUi(true);
         return;
       }
@@ -2707,15 +2831,16 @@ export async function startRewrite(
         return;
       case "close":
       case "close_menu":
+        closeBigMap();
         screen = state ? "game" : "home";
-        tool = "select";
+        clearBuildInteraction();
         selected = null;
-        pending = null; pointerWorld = null; stroke = null; strokeStart = null;
-        world.ghostGfx.clear();
+        disarmOverlayHistory();
         await refreshUi(true);
         return;
       case "deselect":
         selected = null;
+        world.ghostGfx.clear();
         await refreshUi(true);
         return;
       case "page":
@@ -2727,7 +2852,10 @@ export async function startRewrite(
         if (target === "road" || target === "fence") {
           setTool(target);
           screen = "game";
+          disarmOverlayHistory();
           await refreshUi(true);
+        } else if (["build", "kingdom", "world", "cards", "more", "economy", "settings"].includes(target)) {
+          await setScreen(target);
         } else {
           await setScreen("build");
         }
@@ -2770,6 +2898,32 @@ export async function startRewrite(
     }
   }
 
+  // Geometria do minimapa/mapa grande: desenho e toque leem daqui.
+  function minimapRect(): { x: number; y: number; size: number } | null {
+    if (!state || screen !== "game" || (!settings.minimap && !bigMap)) {
+      return null;
+    }
+    const vp = viewportInfo();
+    const size = bigMap
+      ? Math.max(180, Math.min(vp.w - 32, vp.h - 190, 620))
+      : Math.min(88, vp.w * 0.24);
+    return {
+      x: bigMap ? (vp.w - size) / 2 : vp.w - vp.safe.right - size - 8,
+      y: bigMap ? Math.max(vp.safe.top + 64, 72) : 74,
+      size,
+    };
+  }
+  /** Botão X do mapa grande (alvo >= 52px, canto do painel). */
+  function bigMapCloseRect(): { x: number; y: number; w: number; h: number } | null {
+    const r = minimapRect();
+    if (!r || !bigMap) return null;
+    return { x: r.x + r.size - 26, y: r.y - 26, w: 52, h: 52 };
+  }
+  const inRect = (
+    x: number, y: number,
+    r: { x: number; y: number; w: number; h: number },
+  ) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+
   // ------------------------------------------------------- entrada
   const pointers = new Map<number, { x: number; y: number }>();
   let dragMoved = 0;
@@ -2798,7 +2952,7 @@ export async function startRewrite(
   }
 
   async function tapWorld(rawX: number, rawY: number): Promise<void> {
-    if (!state) return;
+    if (!state || screen !== "game" || bigMap) return;
     const [x,y]=isBuildTool()?snapPt(rawX,rawY):[rawX,rawY];
     if (tool.startsWith("build:")) {
       const type=tool.slice("build:".length);
@@ -2826,7 +2980,9 @@ export async function startRewrite(
   }
 
   async function finishStroke(): Promise<void> {
-    if(!stroke||!strokeStart||!state){stroke=null;return;}
+    if(!stroke||!strokeStart||!state||screen!=="game"||bigMap){
+      stroke=null;strokeStart=null;world.ghostGfx.clear();return;
+    }
     const pts=stroke.map(([x,y])=>snapPt(x,y)).filter((pt,i,a)=>i===0||pt[0]!==a[i-1]![0]||pt[1]!==a[i-1]![1]);
     const start=snapPt(strokeStart[0],strokeStart[1]);
     stroke=null;strokeStart=null;
@@ -2837,7 +2993,7 @@ export async function startRewrite(
       setPending({kind:"field",label:`Demarcar campo ${w}×${h}`,args:{crop:"trigo",x:x0+w/2,y:y0+h/2,w,h},rect:{x:x0,y:y0,w,h},ok:true,reason:"Conferindo fertilidade, água e sobreposição…"});
       return;
     }
-    if(pts.length<2){ui.toast("Arraste um trecho maior na grade.");return;}
+    if(pts.length<2){disarmOverlayHistory();ui.toast("Arraste um trecho maior na grade.");return;}
     const kind=tool==="road"?"road":tool==="wall"?"wall":"fence";
     const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
     setPending({kind,label:kind==="road"?"Abrir estrada/ponte neste traço?":kind==="wall"?"Levantar muro neste traço?":"Levantar cerca neste traço?",args:{gate:tool==="fence-gate",points:pts,path:pts.map(([x,y])=>({x,y}))},points:pts,rect:{x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys)},ok:true,reason:"Conferindo traço, água e custo…"});
@@ -2849,12 +3005,53 @@ export async function startRewrite(
   };
 
   canvas.addEventListener("pointerdown", (e) => {
+    const [x, y] = canvasPos(e);
+    // Mapa grande: X fecha, toque fora fecha, dentro só consome —
+    // nunca vaza p/ câmera/construção atrás do overlay.
+    if (bigMap) {
+      const close = bigMapCloseRect();
+      const panel = minimapRect();
+      if ((close && inRect(x, y, close))
+        || (panel && !inRect(x, y,
+          { x: panel.x - 6, y: panel.y - 6, w: panel.size + 12, h: panel.size + 12 }))) {
+        closeBigMap();
+        void refreshUi(true);
+      }
+      pointerActive = false;
+      pointerWorld = null;
+      return;
+    }
+    if (ui.hitTest(x, y)) return; // botão Pixi cuida do toque
+    if (isDawnScreen()) return; // amanhecer: sem câmera/toque no mundo
+    if (screen !== "game") {
+      // Menu/configurações: toque dentro de um painel só consome;
+      // toque fora de tudo fecha o menu. Nada mexe no mundo atrás.
+      const inside = lastUiNodes.some((n) => n.w > 0 && n.h > 0
+        && inRect(x, y, n));
+      if (!inside && isMenuScreen(screen)) {
+        void handleUiAction("close_menu", null);
+      }
+      pointerActive = false;
+      pointerWorld = null;
+      return;
+    }
+    // Toque no minimapa pequeno abre o mapa grande.
+    const mini = minimapRect();
+    if (mini && inRect(x, y,
+      { x: mini.x - 4, y: mini.y - 4, w: mini.size + 8, h: mini.size + 8 })) {
+      openBigMap();
+      void refreshUi(true);
+      return;
+    }
+    // Painel de confirmação/HUD: toque no painel não é toque no mundo.
+    if (lastUiNodes.some((n) => n.kind === "panel" && inRect(x, y, n))) {
+      pointerActive = false;
+      pointerWorld = null;
+      return;
+    }
     pointerActive = true;
     pointerType = e.pointerType || "";
     lastPointerMoveAt = performance.now();
-    const [x, y] = canvasPos(e);
-    if (ui.hitTest(x, y)) return; // botão Pixi cuida do toque
-    if (isDawnScreen()) return; // amanhecer: sem câmera/toque no mundo
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x, y });
     dragMoved = 0;
@@ -2864,17 +3061,27 @@ export async function startRewrite(
       const [a, b] = [...pointers.values()];
       pinchDist = Math.hypot(a!.x - b!.x, a!.y - b!.y);
       pinchActive=true; // pinça preserva desenho/preview pendente
-    } else if (isStrokeTool() && state && screen !== "home") {
+    } else if (isStrokeTool() && state && screen === "game" && !bigMap) {
       const snapped=snapPt(pointerWorld[0],pointerWorld[1]);
       stroke=[snapped];strokeStart=snapped;pending=null;
     }
   });
 
   canvas.addEventListener("pointermove", (e) => {
+    if (bigMap || screen !== "game") {
+      pointerWorld = null; // hover não acende ghost atrás de overlay
+      return;
+    }
     pointerType = e.pointerType || pointerType;
     lastPointerMoveAt = performance.now();
     const [x, y] = canvasPos(e);
-    pointerWorld = screenToWorld(x, y);
+    const mini = minimapRect();
+    pointerWorld = ui.hitTest(x, y)
+      || (mini && inRect(x, y,
+        { x: mini.x - 4, y: mini.y - 4, w: mini.size + 8, h: mini.size + 8 }))
+      || lastUiNodes.some((n) => n.kind === "panel" && inRect(x, y, n))
+      ? null
+      : screenToWorld(x, y);
     const prev = pointers.get(e.pointerId);
     if (!prev) return;
     pointers.set(e.pointerId, { x, y });
@@ -2939,7 +3146,7 @@ export async function startRewrite(
   });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
-    if (isDawnScreen()) return;
+    if (isDawnScreen() || bigMap || screen !== "game") return;
     const [x, y] = canvasPos(e as unknown as PointerEvent);
     const before = screenToWorld(x, y);
     cam.scale = clamp(
@@ -2952,7 +3159,10 @@ export async function startRewrite(
   }, { passive: false });
   canvas.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    tool = "select";
+    if (bigMap) closeBigMap();
+    clearBuildInteraction();
+    selected = null;
+    disarmOverlayHistory();
     void refreshUi(true);
   });
 
@@ -2961,25 +3171,37 @@ export async function startRewrite(
     // Digitando num campo da criação: teclas são do input.
     if (e.target instanceof HTMLInputElement) return;
     const pan = 90 / cam.scale;
+    const worldKeys = screen === "game" && !bigMap;
     if (e.key === " ") {
       e.preventDefault();
       speed = speed === 0 ? prevSpeed : 0;
       void refreshUi(true);
     } else if (e.key === "Escape") {
-      if (isMenuScreen(screen)) void handleUiAction("close_menu", null);
-      else { tool = "select"; void refreshUi(true); }
+      if (bigMap) { closeBigMap(); void refreshUi(true); }
+      else if (pending || stroke) {
+        clearBuildInteraction();
+        disarmOverlayHistory();
+        void refreshUi(true);
+      } else if (isMenuScreen(screen)) {
+        void handleUiAction("close_menu", null);
+      } else if (tool !== "select" || selected) {
+        clearBuildInteraction();
+        selected = null;
+        void refreshUi(true);
+      }
     } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
       speed = [1, 2, 4, 12, 30][Number(e.key) - 1]!;
       prevSpeed = speed;
       void refreshUi(true);
-    } else if (e.key === "ArrowLeft" || e.key === "a") { cam.x -= pan; applyCamera(); }
-    else if (e.key === "ArrowRight" || e.key === "d") { cam.x += pan; applyCamera(); }
-    else if (e.key === "ArrowUp" || e.key === "w") { cam.y -= pan; applyCamera(); }
-    else if (e.key === "ArrowDown" || e.key === "s") { cam.y += pan; applyCamera(); }
-    else if (e.key === "+" || e.key === "=") { cam.scale *= 1.18; applyCamera(); }
-    else if (e.key === "-") { cam.scale /= 1.18; applyCamera(); }
+    } else if (worldKeys && (e.key === "ArrowLeft" || e.key === "a")) { cam.x -= pan; applyCamera(); }
+    else if (worldKeys && (e.key === "ArrowRight" || e.key === "d")) { cam.x += pan; applyCamera(); }
+    else if (worldKeys && (e.key === "ArrowUp" || e.key === "w")) { cam.y -= pan; applyCamera(); }
+    else if (worldKeys && (e.key === "ArrowDown" || e.key === "s")) { cam.y += pan; applyCamera(); }
+    else if (worldKeys && (e.key === "+" || e.key === "=")) { cam.scale *= 1.18; applyCamera(); }
+    else if (worldKeys && e.key === "-") { cam.scale /= 1.18; applyCamera(); }
   };
   window.addEventListener("keydown", onKey);
+  window.addEventListener("popstate", onPopState);
 
   // ------------------------------------------------- ghost/seleção
   // Ghost pintado conforme a validação local (placementValidity):
@@ -3039,27 +3261,41 @@ export async function startRewrite(
 
   function drawGhost(time: number): void {
     const g=world.ghostGfx;g.clear();
-    if(screen!=="game") return;
+    // Portão único e estrito: fora do mapa do jogo (HUD é o jogo;
+    // menu, configurações, mapa grande, home, criação não são)
+    // nada de grade/ghost/seleção — nem resíduo de quadro anterior.
+    if(screen!=="game"||bigMap||!state) return;
     const sel=rec(selected);
-    if(typeof sel.x==="number"&&typeof sel.y==="number"&&!pending&&!stroke){
+    if(tool==="select"&&typeof sel.x==="number"&&typeof sel.y==="number"&&!pending&&!stroke){
       const pulse=1+Math.sin(time*3.2)*0.06;
       g.circle(sel.x,sel.y-14,44*pulse).stroke({width:3.5,color:0xe8b84a,alpha:0.95});
     }
-    // Grade/ghost SÓ durante a interação (arrastar, confirmar,
-    // tocar ou mouse pairando). Fora disso, mapa limpo.
-    const showGhost = ghostVisible({
+    // Grade/ghost SÓ durante a interação ativa de construção
+    // (arrastar, confirmar, tocar ou mouse pairando com ferramenta
+    // de obra). Ferramenta selecionar nunca acende grade.
+    const showGhost = isBuildTool() && ghostVisible({
       screen, tool, stroke: stroke !== null, pending: pending !== null,
       pointerActive, pointerType,
       msSinceMove: performance.now() - lastPointerMoveAt,
     });
     if (!showGhost) return;
-    // Grade de construção alinhada ao snap (40), forte a cada 200.
-    if(isBuildTool()){
+    // Grade alinhada ao snap (40) só ao redor da interação
+    // (ponteiro/traço/confirmação), nunca a tela inteira: contida
+    // visualmente e mais barata de desenhar a cada quadro.
+    const focus: [number, number] | null = pending?.rect
+      ? [pending.rect.x + pending.rect.w / 2, pending.rect.y + pending.rect.h / 2]
+      : stroke && stroke.length
+        ? stroke[stroke.length - 1]!
+        : pointerWorld;
+    if(focus){
+      const R=340;
       const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
-      const x0=Math.floor((cam.x-vw/2)/40)*40,x1=cam.x+vw/2;
-      const y0=Math.floor((cam.y-vh/2)/40)*40,y1=cam.y+vh/2;
-      for(let x=x0;x<=x1;x+=40){const major=((x%200)+200)%200===0;g.moveTo(x,y0).lineTo(x,y1).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.42:0.18});}
-      for(let y=y0;y<=y1;y+=40){const major=((y%200)+200)%200===0;g.moveTo(x0,y).lineTo(x1,y).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.42:0.18});}
+      const x0=Math.max(Math.floor((cam.x-vw/2)/40)*40,Math.floor((focus[0]-R)/40)*40);
+      const x1=Math.min(cam.x+vw/2,focus[0]+R);
+      const y0=Math.max(Math.floor((cam.y-vh/2)/40)*40,Math.floor((focus[1]-R)/40)*40);
+      const y1=Math.min(cam.y+vh/2,focus[1]+R);
+      for(let x=x0;x<=x1;x+=40){const major=((x%200)+200)%200===0;g.moveTo(x,y0).lineTo(x,y1).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.38:0.15});}
+      for(let y=y0;y<=y1;y+=40){const major=((y%200)+200)%200===0;g.moveTo(x0,y).lineTo(x1,y).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.38:0.15});}
     }
     const cross=(cx:number,cy:number,r:number)=>{g.moveTo(cx-r,cy-r).lineTo(cx+r,cy+r).stroke({width:5,color:0xe05a3c});g.moveTo(cx+r,cy-r).lineTo(cx-r,cy+r).stroke({width:5,color:0xe05a3c});};
     const rectPreview=(r:{x:number;y:number;w:number;h:number},ok:boolean)=>{
@@ -3099,7 +3335,6 @@ export async function startRewrite(
         const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
         const kind=tool==="road"?"road":"fence";
         const check=ghostCheck(kind,Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
-        rectPreview({x:Math.min(...xs),y:Math.min(...ys),w:Math.max(40,Math.max(...xs)-Math.min(...xs)),h:Math.max(40,Math.max(...ys)-Math.min(...ys))},check.ok);
         g.moveTo(pts[0]![0],pts[0]![1]);for(const [px,py] of pts.slice(1))g.lineTo(px,py);
         g.stroke({width:tool==="road"?22:tool==="wall"?15:8,color:!check.ok?0xe05a3c:tool==="road"?0xd8bc8a:0xa87e52,alpha:0.9});
         for(const [px,py] of pts)g.circle(px,py,5).fill({color:check.ok?0xe8b84a:0xe05a3c});
@@ -3109,13 +3344,17 @@ export async function startRewrite(
 
   function drawMinimap(): void {
     const g=minimapGfx;g.clear();
-    if(!state||screen==="home"||screen==="create"||(!settings.minimap&&!bigMap))return;
+    // Só no mapa do jogo: em menu/configurações/home/criação o
+    // minimapa (e o mapa grande) não desenham nada.
+    const rect=minimapRect();
+    if(!rect)return;
     const vp=viewportInfo();
-    // Minimapa pequeno e compreensível: terra, água, fronteira,
-    // capital e retângulo da câmera. Abaixo da HUD, à direita.
-    const size=bigMap?Math.min(vp.w-32,vp.h-190,620):Math.min(88,vp.w*0.24);
-    const x=bigMap?(vp.w-size)/2:vp.w-vp.safe.right-size-8;
-    const y=bigMap?72:74;
+    const {x,y,size}=rect;
+    if(bigMap){
+      // Fundo escurecido: deixa claro que é overlay e que tocar
+      // fora fecha. X desenhado e clicável no canto do painel.
+      g.rect(0,0,vp.w,vp.h).fill({color:0x0c1410,alpha:0.55});
+    }
     const range=bigMap?5200:2600;
     const sx=(wx:number)=>x+size/2+(wx-world.state.homeX)/range*size;
     const sy=(wy:number)=>y+size/2+(wy-world.state.homeY)/range*size;
@@ -3138,6 +3377,16 @@ export async function startRewrite(
     const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
     g.roundRect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size,3).stroke({width:1.6,color:0xffffff,alpha:0.95});
     g.roundRect(x,y,size,size,10).stroke({width:1.5,color:0xe8b84a,alpha:0.65});
+    if(bigMap){
+      const close=bigMapCloseRect()!;
+      const ccx=close.x+close.w/2, ccy=close.y+close.h/2;
+      g.circle(ccx,ccy,24).fill({color:0x142118,alpha:0.95});
+      g.circle(ccx,ccy,24).stroke({width:2,color:0xe8b84a,alpha:0.9});
+      g.moveTo(ccx-9,ccy-9).lineTo(ccx+9,ccy+9)
+        .stroke({width:4.5,color:0xf2ead2,alpha:1});
+      g.moveTo(ccx+9,ccy-9).lineTo(ccx-9,ccy+9)
+        .stroke({width:4.5,color:0xf2ead2,alpha:1});
+    }
   }
 
   // --------------------------------------------- clima/partículas
@@ -3269,7 +3518,10 @@ export async function startRewrite(
 
     if (isDawnScreen()) {
       // Amanhecer: só chama das tochas + clima leve; mundo dorme
-      // (sem assar chunk nem entidade atrás do menu).
+      // (sem assar chunk nem entidade atrás do menu). Ghost e
+      // minimapa são apagados p/ não sobrar resíduo sobre a home.
+      world.ghostGfx.clear();
+      minimapGfx.clear();
       dawn.update(elapsed);
       updateWeather(dt, elapsed, 0.4);
       ui.update(now);
@@ -3336,6 +3588,8 @@ export async function startRewrite(
     window.removeEventListener("resize", onResize);
     window.removeEventListener("orientationchange", onResize);
     window.removeEventListener("keydown", onKey);
+    window.removeEventListener("popstate", onPopState);
+    disarmOverlayHistory();
     document.removeEventListener("visibilitychange", onVisibility);
     inputLayer.remove();
     dawn.destroy();

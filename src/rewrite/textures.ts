@@ -15,6 +15,11 @@
 //   linha 3-4: árvores blocadas detalhadas (32x64 cada: copa em
 //              camadas/tons, tronco visível, pinheiro em tiers,
 //              frutífera com frutas, variações por bioma/estação)
+//   abaixo:    construções (85x96 cada, 3 por linha): os 46 tipos
+//              do catálogo com fundação de pedra, parede com
+//              textura, telhado com beiral/cumeeira, porta/janelas
+//              e detalhe da função (emblema + props) — 1 sprite
+//              por obra no renderer, mesmo atlas, lote intacto
 // Árvore entra assada no chunk (drawImage do atlas) ou como sprite
 // do mesmo atlas: variação por instância = flip/escala/tint leve,
 // sem textura nova e sem quebrar o lote.
@@ -56,9 +61,39 @@ export const TILE_TONES: Record<TileKind, [string, string, string, string]> = {
 
 export const TILE_PX = 32;
 const ATLAS_COLS = 8;
-const ATLAS_ROWS = 5;
-export const ATLAS_W = ATLAS_COLS * TILE_PX;
-export const ATLAS_H = ATLAS_ROWS * TILE_PX;
+export const ATLAS_W = ATLAS_COLS * TILE_PX; // 256
+// Seção de construções abaixo de tiles/util/árvores (160px).
+export const BUILDING_W = 85;
+export const BUILDING_H = 96;
+const BUILDING_COLS = 3;
+const BUILDINGS_Y = 5 * TILE_PX;
+
+/** Os 46 tipos do catálogo Rust (rust/src/catalog.rs BUILDINGS). */
+export const BUILDING_TYPES = [
+  "casa", "poco", "barril-chuva", "cisterna-chuva", "patio",
+  "lenhadora", "pedreira", "serraria", "taverna", "celeiro",
+  "armazem", "mercado", "quartel", "templo", "oficina",
+  "canais", "aqueduto", "muralha", "estufa", "hospital",
+  "moinho", "biblioteca", "porto", "curral", "queijaria",
+  "torre", "forja", "ferraria", "padaria", "cervejaria",
+  "tecelagem", "farol", "espantalho", "composteira", "colmeia",
+  "caixa-entregas", "fazenda-galpao", "joalheria", "estabulo",
+  "fundicao", "centro-treinamento", "praca-fonte", "escola",
+  "posto-fronteira", "casa-moeda", "portao-muralha",
+] as const;
+export type BuildingKind = typeof BUILDING_TYPES[number];
+export const ATLAS_H = BUILDINGS_Y
+  + Math.ceil(BUILDING_TYPES.length / BUILDING_COLS) * BUILDING_H;
+
+/** Retângulo (UV em px) da construção no atlas. */
+export function buildingFrame(type: string): Rectangle {
+  const i = Math.max(0, (BUILDING_TYPES as readonly string[]).indexOf(type));
+  return new Rectangle(
+    (i % BUILDING_COLS) * BUILDING_W,
+    BUILDINGS_Y + Math.floor(i / BUILDING_COLS) * BUILDING_H,
+    BUILDING_W, BUILDING_H,
+  );
+}
 
 /** Hash determinístico 0..1 (mesmo do atlas publicado: sem emenda). */
 export function tileHash(x: number, y: number, salt = 0): number {
@@ -308,6 +343,588 @@ function paintTrees(ctx: Ctx2D): void {
   }
 }
 
+// ------------------------------------------------------ construções
+// Um sprite 85x96 por tipo do catálogo, desenhado em código no
+// mesmo atlas: fundação de pedra encaixando no chão, parede com
+// textura (tábua/tijolo/pedra/reboco), telhado com beiral,
+// cumeeira e telhas, porta com batente/degrau, janelas com
+// caixilho e detalhe da função (emblema na fachada + props ao pé:
+// barris, caixas, lenha, feno, sacos...). Tipos que não são casa
+// (poço, curral, muralha, canais, farol...) têm silhueta própria.
+// O renderer usa 1 sprite/obra (antes: 6 sprites esticados do
+// tile 32px) — menos draw calls e textura sem esticar.
+type WallStyle = "tabuas" | "tijolo" | "pedra" | "reboco";
+interface BuildingSpec {
+  wall: string; wallDark: string; style: WallStyle;
+  roof: string; roofDark: string; roofLight: string;
+  accent: string; detail: string;
+  awning?: boolean; chimney?: boolean; flag?: boolean; wide?: boolean;
+}
+const B = (
+  wall: string, wallDark: string, style: WallStyle,
+  roof: string, roofDark: string, roofLight: string,
+  accent: string, detail: string, extra: Partial<BuildingSpec> = {},
+): BuildingSpec => ({
+  wall, wallDark, style, roof, roofDark, roofLight, accent, detail, ...extra,
+});
+const WOOD = ["#b98c5e", "#6e5233"] as const;
+const PLASTER = ["#e8dcc0", "#b8a888"] as const;
+const BRICK = ["#b86850", "#7a4030"] as const;
+const STONE = ["#9da2a8", "#565b62"] as const;
+const ROOF_RED = ["#c05a34", "#8a3a20", "#d06840"] as const;
+const ROOF_BROWN = ["#8a6844", "#5d4630", "#a87e52"] as const;
+const ROOF_SLATE = ["#5d6a8a", "#3c465e", "#7a8aaa"] as const;
+const ROOF_THATCH = ["#c9a86a", "#96783e", "#e0c184"] as const;
+const ROOF_GREEN = ["#4e7d4a", "#33552f", "#6a9c62"] as const;
+
+const BUILDING_SPECS: Record<string, BuildingSpec> = {
+  casa: B(...PLASTER, "reboco", ...ROOF_RED, "#7a9a3c", "flor", { chimney: true }),
+  lenhadora: B(...WOOD, "tabuas", ...ROOF_THATCH, "#5d7a3a", "lenha"),
+  serraria: B(...WOOD, "tabuas", ...ROOF_BROWN, "#8a6a45", "serra", { wide: true }),
+  taverna: B(...PLASTER, "reboco", ...ROOF_BROWN, "#a84a6a", "caneca", { chimney: true, awning: true }),
+  celeiro: B("#a84a3a", "#6e2f24", "tabuas", ...ROOF_BROWN, "#e8c84a", "feno", { wide: true }),
+  armazem: B(...WOOD, "tabuas", ...ROOF_SLATE, "#c9a86a", "caixas", { wide: true }),
+  mercado: B(...PLASTER, "reboco", ...ROOF_RED, "#c0392b", "banca", { awning: true, wide: true }),
+  quartel: B(...STONE, "pedra", ...ROOF_SLATE, "#8a3a3a", "escudo", { flag: true, wide: true }),
+  templo: B("#f2ead2", "#c9bda0", "reboco", ...["#bfa04e", "#8a7434", "#dcc06a"] as const, "#e8b84a", "sol", { wide: true }),
+  oficina: B(...BRICK, "tijolo", ...ROOF_BROWN, "#6a6f76", "engrenagem", { chimney: true }),
+  hospital: B("#f6f1e2", "#c9bda0", "reboco", ...ROOF_GREEN, "#c0392b", "cruz", { wide: true }),
+  biblioteca: B(...BRICK, "tijolo", ...ROOF_SLATE, "#5d6a8a", "livro", { wide: true }),
+  queijaria: B(...PLASTER, "reboco", ...ROOF_THATCH, "#e8c84a", "queijo"),
+  forja: B(...STONE, "pedra", ...["#4e4e58", "#2e2e36", "#6a6a76"] as const, "#e86a2e", "bigorna", { chimney: true }),
+  ferraria: B(...STONE, "pedra", ...["#4e4e58", "#2e2e36", "#6a6a76"] as const, "#e86a2e", "espada", { chimney: true, wide: true }),
+  padaria: B(...PLASTER, "reboco", ...ROOF_RED, "#d98a3c", "pao", { chimney: true, awning: true }),
+  cervejaria: B(...BRICK, "tijolo", ...ROOF_BROWN, "#c98a2e", "barril", { chimney: true }),
+  tecelagem: B(...PLASTER, "reboco", ...ROOF_GREEN, "#7a5aa8", "tecido"),
+  joalheria: B(...PLASTER, "reboco", ...ROOF_SLATE, "#2ecc71", "gema", { awning: true }),
+  estabulo: B(...WOOD, "tabuas", ...ROOF_THATCH, "#8a6844", "ferradura", { wide: true }),
+  fundicao: B(...STONE, "pedra", ...["#4e4e58", "#2e2e36", "#6a6a76"] as const, "#e86a2e", "lingote", { chimney: true, wide: true }),
+  "centro-treinamento": B(...WOOD, "tabuas", ...ROOF_RED, "#8a3a3a", "alvo", { flag: true, wide: true }),
+  escola: B(...PLASTER, "reboco", ...ROOF_SLATE, "#5d6a8a", "livro", { flag: true }),
+  "posto-fronteira": B(...WOOD, "tabuas", ...ROOF_BROWN, "#e8b84a", "escudo", { flag: true }),
+  "casa-moeda": B(...STONE, "pedra", ...["#b08d4a", "#7d6230", "#cda85e"] as const, "#f2c14e", "moeda", { wide: true }),
+  "fazenda-galpao": B(...WOOD, "tabuas", ...ROOF_THATCH, "#7a9a3c", "trigo", { wide: true }),
+  porto: B(...WOOD, "tabuas", ...ROOF_SLATE, "#4f8a94", "ancora", { wide: true }),
+};
+
+function shadeHex(hex: string, f: number): string {
+  const [r, g, b] = hexRgb(hex);
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * f)));
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+}
+/** Parede com textura: fileiras/juntas conforme o material. */
+function wallPanel(
+  ctx: Ctx2D, x: number, y: number, w: number, h: number,
+  spec: BuildingSpec,
+) {
+  px(ctx, x, y, w, h, spec.wall);
+  px(ctx, x, y, 3, h, shadeHex(spec.wall, 1.12)); // luz esquerda
+  px(ctx, x + w - 4, y, 4, h, shadeHex(spec.wall, 0.78)); // sombra direita
+  ctx.fillStyle = spec.wallDark;
+  ctx.globalAlpha = 0.45;
+  if (spec.style === "tabuas") {
+    for (let i = x + 7; i < x + w - 2; i += 8) ctx.fillRect(i, y, 1.6, h);
+    ctx.fillRect(x, y + h * 0.45, w, 2); // travessa
+  } else if (spec.style === "tijolo") {
+    for (let j = y + 6; j < y + h; j += 7) ctx.fillRect(x, j, w, 1.6);
+    for (let j = y, row = 0; j < y + h; j += 7, row++) {
+      for (let i = x + (row % 2) * 8; i < x + w; i += 16) {
+        ctx.fillRect(i, j, 1.6, 7);
+      }
+    }
+  } else if (spec.style === "pedra") {
+    for (let j = y + 8; j < y + h; j += 9) ctx.fillRect(x, j, w, 2);
+    for (let j = y, row = 0; j < y + h; j += 9, row++) {
+      for (let i = x + (row % 2) * 10; i < x + w; i += 20) {
+        ctx.fillRect(i, j, 2, 9);
+      }
+    }
+  } else { // reboco: vigas de madeira (enxaimel)
+    ctx.globalAlpha = 0.8;
+    ctx.fillRect(x, y, 4, h);
+    ctx.fillRect(x + w - 4, y, 4, h);
+    ctx.fillRect(x, y, w, 4);
+    ctx.fillRect(x + w / 2 - 2, y, 4, h * 0.5);
+  }
+  ctx.globalAlpha = 1;
+  // fundação de pedra: encaixa a obra no chão
+  px(ctx, x - 2, y + h - 7, w + 4, 7, "#7d8288");
+  px(ctx, x - 2, y + h - 7, w + 4, 2, "#9da2a8");
+  ctx.fillStyle = "#565b62";
+  for (let i = x + 4; i < x + w; i += 11) ctx.fillRect(i, y + h - 6, 2, 5);
+}
+/** Telhado de duas águas em degraus: beiral, telhas, cumeeira. */
+function gableRoof(
+  ctx: Ctx2D, cx: number, topY: number, w: number, h: number,
+  spec: BuildingSpec,
+) {
+  const steps = 7;
+  for (let i = 0; i < steps; i++) {
+    const t = i / steps;
+    const rw = w * (0.16 + 0.84 * t);
+    const y = topY + t * h;
+    px(ctx, cx - rw / 2, y, rw, h / steps + 1, i % 2 ? spec.roof : shadeHex(spec.roof, 0.92));
+    px(ctx, cx - rw / 2, y, rw * 0.42, h / steps + 1, spec.roofLight); // luz
+    px(ctx, cx + rw * 0.3, y, rw * 0.2, h / steps + 1, spec.roofDark); // sombra
+  }
+  px(ctx, cx - w * 0.11, topY - 2, w * 0.22, 4, spec.roofDark); // cumeeira
+  px(ctx, cx - w / 2 - 2, topY + h - 2, w + 4, 4, spec.roofDark); // beiral
+  px(ctx, cx - w / 2 - 2, topY + h + 2, w + 4, 2, "rgba(46,32,20,0.35)");
+}
+function doorDraw(ctx: Ctx2D, cx: number, baseY: number, w: number, h: number, color = "#5d4630") {
+  px(ctx, cx - w / 2 - 2, baseY - h - 2, w + 4, h + 2, "#4a3826"); // batente
+  px(ctx, cx - w / 2, baseY - h, w, h, color);
+  px(ctx, cx - 1, baseY - h, 2, h, shadeHex(color, 0.7));
+  px(ctx, cx - w / 2, baseY - h * 0.55, w, 2, shadeHex(color, 0.75));
+  px(ctx, cx + w / 2 - 4, baseY - h * 0.45, 3, 3, "#e8b84a"); // maçaneta
+  px(ctx, cx - w / 2 - 4, baseY, w + 8, 3, "#8d9299"); // degrau de pedra
+}
+function windowDraw(ctx: Ctx2D, x: number, y: number, w: number, h: number, lit = "#ffe9a8") {
+  px(ctx, x - 2, y - 2, w + 4, h + 4, "#4a3826");
+  px(ctx, x, y, w, h, lit);
+  px(ctx, x, y, w, h * 0.4, "#fff6d8");
+  px(ctx, x + w / 2 - 1, y, 2, h, "#4a3826");
+  px(ctx, x, y + h / 2 - 1, w, 2, "#4a3826");
+  px(ctx, x - 3, y + h + 2, w + 6, 3, "#6e5233"); // peitoril
+}
+/** Emblema da função numa placa redonda sobre a porta. */
+function emblem(ctx: Ctx2D, cx: number, cy: number, spec: BuildingSpec) {
+  ctx.fillStyle = "#4a3826";
+  ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#f2ead2";
+  ctx.beginPath(); ctx.arc(cx, cy, 6.5, 0, Math.PI * 2); ctx.fill();
+  const a = spec.accent;
+  switch (spec.detail) {
+    case "cruz": px(ctx, cx - 1.5, cy - 5, 3, 10, a); px(ctx, cx - 5, cy - 1.5, 10, 3, a); break;
+    case "moeda": ctx.fillStyle = a; ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill(); px(ctx, cx - 1, cy - 3, 2, 6, "#8a6a1e"); break;
+    case "sol": ctx.fillStyle = a; ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill();
+      for (let i = 0; i < 8; i++) { const t = i * Math.PI / 4; px(ctx, cx + Math.cos(t) * 5 - 1, cy + Math.sin(t) * 5 - 1, 2, 2, a); } break;
+    case "livro": px(ctx, cx - 5, cy - 4, 10, 8, a); px(ctx, cx - 1, cy - 4, 2, 8, "#f2ead2"); break;
+    case "gema": ctx.fillStyle = a; ctx.beginPath(); ctx.moveTo(cx, cy - 5); ctx.lineTo(cx + 4, cy); ctx.lineTo(cx, cy + 5); ctx.lineTo(cx - 4, cy); ctx.closePath(); ctx.fill(); break;
+    case "queijo": ctx.fillStyle = a; ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill();
+      px(ctx, cx - 3, cy - 2, 2, 2, "#c9a83c"); px(ctx, cx + 1, cy + 1, 2, 2, "#c9a83c"); break;
+    case "escudo": px(ctx, cx - 4, cy - 5, 8, 7, a); px(ctx, cx - 2, cy + 2, 4, 3, a); px(ctx, cx - 1, cy - 4, 2, 8, "#f2ead2"); break;
+    case "alvo": for (const [r, c] of [[5, a], [3.5, "#f2ead2"], [2, a]] as const) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); } break;
+    case "pao": ctx.fillStyle = a; ctx.beginPath(); ctx.ellipse(cx, cy, 5.5, 3.5, 0, 0, Math.PI * 2); ctx.fill(); px(ctx, cx - 3, cy - 2, 2, 2, "#f2d49a"); px(ctx, cx + 1, cy - 2, 2, 2, "#f2d49a"); break;
+    case "caneca": px(ctx, cx - 4, cy - 3, 7, 7, a); px(ctx, cx - 4, cy - 5, 7, 3, "#f6e8bc"); px(ctx, cx + 3, cy - 2, 3, 4, a); break;
+    case "ancora": px(ctx, cx - 1, cy - 5, 2, 9, a); px(ctx, cx - 4, cy - 3, 8, 2, a); px(ctx, cx - 5, cy + 2, 3, 3, a); px(ctx, cx + 2, cy + 2, 3, 3, a); break;
+    case "ferradura": ctx.strokeStyle = a; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(cx, cy, 4, Math.PI * 0.15, Math.PI * 0.85, true); ctx.stroke(); break;
+    case "trigo": px(ctx, cx - 1, cy - 5, 2, 10, a); px(ctx, cx - 4, cy - 4, 3, 3, a); px(ctx, cx + 1, cy - 4, 3, 3, a); px(ctx, cx - 4, cy, 3, 3, a); px(ctx, cx + 1, cy, 3, 3, a); break;
+    case "flor": px(ctx, cx - 1, cy, 2, 5, "#4e8a38"); for (const [dx, dy] of [[-3, -3], [1, -3], [-3, 0], [1, 0]] as const) px(ctx, cx + dx, cy + dy, 3, 3, "#e86a8a"); px(ctx, cx - 1, cy - 2, 3, 3, "#f6c453"); break;
+    case "engrenagem": ctx.fillStyle = a; ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill();
+      for (let i = 0; i < 6; i++) { const t = i * Math.PI / 3; px(ctx, cx + Math.cos(t) * 5 - 1, cy + Math.sin(t) * 5 - 1, 2.5, 2.5, a); }
+      ctx.fillStyle = "#f2ead2"; ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, Math.PI * 2); ctx.fill(); break;
+    case "bigorna": px(ctx, cx - 5, cy - 3, 10, 3, "#3c3c44"); px(ctx, cx - 2, cy, 4, 3, "#3c3c44"); px(ctx, cx - 4, cy + 3, 8, 2, "#3c3c44"); px(ctx, cx - 1, cy - 5, 2, 2, a); break;
+    case "espada": ctx.strokeStyle = "#8d9299"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(cx - 4, cy + 4); ctx.lineTo(cx + 4, cy - 5); ctx.stroke();
+      px(ctx, cx - 5, cy + 1, 4, 2, a); break;
+    case "lingote": ctx.fillStyle = a; ctx.beginPath();
+      ctx.moveTo(cx - 5, cy + 3); ctx.lineTo(cx - 3, cy - 2); ctx.lineTo(cx + 3, cy - 2);
+      ctx.lineTo(cx + 5, cy + 3); ctx.closePath(); ctx.fill(); break;
+    case "serra": ctx.fillStyle = "#adb2b8"; ctx.beginPath();
+      ctx.moveTo(cx - 5, cy + 2); ctx.lineTo(cx + 3, cy - 3); ctx.lineTo(cx + 5, cy + 2);
+      ctx.closePath(); ctx.fill(); px(ctx, cx + 3, cy - 4, 3, 4, a); break;
+    case "lenha": for (const [dx, dy] of [[-4, 1], [1, 1], [-1, -3]] as const) {
+      ctx.fillStyle = a; ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#d8b98a"; ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 1.4, 0, Math.PI * 2); ctx.fill(); } break;
+    case "caixas": px(ctx, cx - 4, cy - 4, 8, 8, a); px(ctx, cx - 4, cy - 1, 8, 2, "#6e5233"); px(ctx, cx - 1, cy - 4, 2, 8, "#6e5233"); break;
+    case "feno": blob(ctx, cx, cy + 2, 6, 4, a); blob(ctx, cx - 1, cy, 4, 3, "#f2d49a"); break;
+    case "banca": for (let i = 0; i < 3; i++) px(ctx, cx - 6 + i * 4, cy - 4, 4, 4, i % 2 ? "#f2ead2" : a);
+      px(ctx, cx - 5, cy + 1, 10, 4, "#8a6844"); break;
+    case "tecido": for (let i = 0; i < 3; i++) px(ctx, cx - 5, cy - 4 + i * 3, 10, 2, i % 2 ? "#f2ead2" : a); break;
+    case "barril": px(ctx, cx - 4, cy - 5, 8, 10, "#8a6844");
+      px(ctx, cx - 4, cy - 2, 8, 2, "#4a3826"); px(ctx, cx - 4, cy + 2, 8, 2, "#4a3826"); break;
+    default: px(ctx, cx - 3, cy - 3, 6, 6, a); // losango genérico
+  }
+}
+/** Props ao pé da parede, conforme a função. */
+function props(ctx: Ctx2D, ox: number, baseY: number, spec: BuildingSpec) {
+  const barrel = (x: number) => {
+    px(ctx, x, baseY - 11, 9, 11, "#8a6844");
+    px(ctx, x, baseY - 11, 9, 2, "#a87e52");
+    px(ctx, x, baseY - 7, 9, 2, "#4a3826");
+    px(ctx, x, baseY - 3, 9, 2, "#4a3826");
+  };
+  const crate = (x: number, y: number, s = 10) => {
+    px(ctx, x, y - s, s, s, "#b98c5e");
+    px(ctx, x, y - s, s, 2, "#6e5233"); px(ctx, x, y - 2, s, 2, "#6e5233");
+    px(ctx, x, y - s, 2, s, "#6e5233"); px(ctx, x + s - 2, y - s, 2, s, "#6e5233");
+  };
+  const logs = (x: number) => {
+    for (const [dx, dy] of [[0, 0], [7, 0], [14, 0], [3, -6], [10, -6]] as const) {
+      ctx.fillStyle = "#7d5f3c"; ctx.beginPath();
+      ctx.arc(x + dx + 3, baseY - 3 + dy, 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#d8b98a"; ctx.beginPath();
+      ctx.arc(x + dx + 3, baseY - 3 + dy, 2, 0, Math.PI * 2); ctx.fill();
+    }
+  };
+  const hay = (x: number) => {
+    blob(ctx, x + 8, baseY - 5, 9, 6, "#e0c184");
+    blob(ctx, x + 7, baseY - 7, 6, 4, "#c9a86a");
+  };
+  const sacks = (x: number) => {
+    blob(ctx, x + 5, baseY - 5, 5, 6, "#cbb894");
+    blob(ctx, x + 13, baseY - 4, 5, 5, "#b8a888");
+    px(ctx, x + 3, baseY - 12, 4, 3, "#8a7a68");
+  };
+  switch (spec.detail) {
+    case "lenha": case "serra": logs(ox + 2); break;
+    case "barril": case "caneca": barrel(ox + 3); barrel(ox + 70); break;
+    case "caixas": crate(ox + 2, baseY); crate(ox + 4, baseY - 10, 8); crate(ox + 72, baseY); break;
+    case "feno": case "ferradura": hay(ox + 1); break;
+    case "trigo": case "pao": sacks(ox + 2); break;
+    case "bigorna": case "espada": case "lingote": case "engrenagem":
+      px(ctx, ox + 3, baseY - 6, 12, 4, "#3c3c44"); px(ctx, ox + 6, baseY - 10, 6, 4, "#565662");
+      px(ctx, ox + 70, baseY - 8, 10, 8, "#6a6f76"); break;
+    case "banca": crate(ox + 1, baseY); crate(ox + 73, baseY); hay(ox + 60); break;
+    case "flor": // canteiro
+      px(ctx, ox + 2, baseY - 4, 14, 4, "#5d4028");
+      for (let i = 0; i < 4; i++) px(ctx, ox + 4 + i * 4, baseY - 8, 3, 4, i % 2 ? "#e86a8a" : "#f6c453");
+      break;
+    default: barrel(ox + 72); break;
+  }
+}
+/** Casa genérica polida (a maioria dos tipos). */
+function houseDraw(ctx: Ctx2D, ox: number, oy: number, spec: BuildingSpec) {
+  const baseY = oy + 90;
+  const w = spec.wide ? 68 : 60;
+  const x = ox + (BUILDING_W - w) / 2;
+  const wallY = oy + 46, wallH = baseY - wallY;
+  // sombra de contato
+  ctx.fillStyle = "rgba(30,40,20,0.30)";
+  ctx.beginPath(); ctx.ellipse(ox + 42, baseY + 2, w * 0.58, 5, 0, 0, Math.PI * 2); ctx.fill();
+  wallPanel(ctx, x, wallY, w, wallH, spec);
+  if (spec.chimney) {
+    px(ctx, x + w - 16, oy + 12, 9, 22, "#8d9299");
+    px(ctx, x + w - 18, oy + 10, 13, 4, "#6a6f76");
+    ctx.fillStyle = "rgba(240,240,240,0.55)";
+    ctx.beginPath(); ctx.arc(x + w - 11, oy + 7, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + w - 8, oy + 4, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  gableRoof(ctx, ox + 42, oy + 14, w + 12, 34, spec);
+  if (spec.flag) {
+    px(ctx, ox + 41, oy + 2, 2.5, 14, "#5d4630");
+    ctx.fillStyle = spec.accent;
+    ctx.beginPath();
+    ctx.moveTo(ox + 43, oy + 2); ctx.lineTo(ox + 56, oy + 6);
+    ctx.lineTo(ox + 43, oy + 10); ctx.closePath(); ctx.fill();
+  }
+  if (spec.awning) { // toldo listrado da loja
+    for (let i = 0; i < 6; i++) {
+      px(ctx, x + 4 + i * ((w - 8) / 6), wallY + 12, (w - 8) / 6, 7,
+        i % 2 ? "#f2ead2" : spec.accent);
+    }
+    px(ctx, x + 4, wallY + 19, w - 8, 2, "rgba(46,32,20,0.35)");
+  }
+  const bigDoor = ["celeiro", "estabulo", "armazem", "fazenda-galpao"]
+    .includes(spec.detail) || spec.detail === "feno";
+  doorDraw(ctx, ox + 42, baseY, bigDoor ? 20 : 14, bigDoor ? 30 : 26,
+    bigDoor ? "#7a4a3a" : "#5d4630");
+  if (bigDoor) { // X de celeiro nas folhas
+    ctx.strokeStyle = "#e8dcc0"; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(ox + 33, baseY - 29); ctx.lineTo(ox + 51, baseY - 2);
+    ctx.moveTo(ox + 51, baseY - 29); ctx.lineTo(ox + 33, baseY - 2);
+    ctx.stroke();
+  }
+  windowDraw(ctx, x + 7, wallY + (spec.awning ? 24 : 10), 10, 11);
+  windowDraw(ctx, x + w - 17, wallY + (spec.awning ? 24 : 10), 10, 11);
+  emblem(ctx, ox + 42, wallY + 9, spec);
+  props(ctx, ox, baseY, spec);
+}
+/** Silhuetas próprias dos tipos que não são casa. */
+function specialDraw(ctx: Ctx2D, ox: number, oy: number, type: string): boolean {
+  const baseY = oy + 90;
+  const cx = ox + 42;
+  const shadow = (rw: number) => {
+    ctx.fillStyle = "rgba(30,40,20,0.30)";
+    ctx.beginPath(); ctx.ellipse(cx, baseY + 2, rw, 5, 0, 0, Math.PI * 2); ctx.fill();
+  };
+  const stoneSpec = B(...STONE, "pedra", ...ROOF_BROWN, "#e8b84a", "sol");
+  switch (type) {
+    case "poco": { // poço: anel de pedra, telhadinho, balde
+      shadow(26);
+      px(ctx, cx - 20, baseY - 20, 40, 20, "#8d9299");
+      px(ctx, cx - 20, baseY - 20, 40, 4, "#adb2b8");
+      for (let i = -16; i < 18; i += 9) px(ctx, cx + i, baseY - 15, 2, 13, "#565b62");
+      px(ctx, cx - 14, baseY - 24, 28, 6, "#2f6a8a"); // água
+      px(ctx, cx - 24, baseY - 52, 5, 34, "#6e5233");
+      px(ctx, cx + 19, baseY - 52, 5, 34, "#6e5233");
+      gableRoof(ctx, cx, oy + 26, 58, 18, B(...WOOD, "tabuas", ...ROOF_RED, "#fff", "sol"));
+      px(ctx, cx - 1, baseY - 46, 2, 14, "#4a3826");
+      px(ctx, cx - 6, baseY - 34, 12, 10, "#8a6844"); // balde
+      px(ctx, cx - 6, baseY - 34, 12, 3, "#4fb0e0");
+      return true;
+    }
+    case "barril-chuva": case "cisterna-chuva": {
+      shadow(30);
+      const n = type === "barril-chuva" ? 3 : 0;
+      for (let i = 0; i < n; i++) {
+        const bx = cx - 30 + i * 21;
+        px(ctx, bx, baseY - 34, 19, 34, "#8a6844");
+        px(ctx, bx, baseY - 34, 5, 34, "#a87e52");
+        px(ctx, bx, baseY - 26, 19, 3, "#4a3826");
+        px(ctx, bx, baseY - 12, 19, 3, "#4a3826");
+        px(ctx, bx + 1, baseY - 37, 17, 4, "#4fb0e0"); // água no topo
+      }
+      if (type === "cisterna-chuva") { // cisterna de pedra com tampa e cano
+        px(ctx, cx - 26, baseY - 40, 52, 40, "#8d9299");
+        px(ctx, cx - 26, baseY - 40, 52, 5, "#adb2b8");
+        for (let i = -20; i < 24; i += 11) px(ctx, cx + i, baseY - 34, 2, 30, "#565b62");
+        px(ctx, cx - 16, baseY - 48, 32, 9, "#6e5233");
+        px(ctx, cx + 26, baseY - 30, 8, 4, "#565b62");
+        px(ctx, cx + 30, baseY - 26, 4, 12, "#4fb0e0");
+      }
+      return true;
+    }
+    case "patio": case "caixa-entregas": { // pilhas de caixas/sacos
+      shadow(36);
+      px(ctx, ox + 6, baseY - 4, 73, 5, "#8a6a45"); // estrado
+      const crate = (x: number, y: number, s: number) => {
+        px(ctx, x, y - s, s, s, "#b98c5e");
+        px(ctx, x, y - s, s, 2.5, "#6e5233"); px(ctx, x, y - 2.5, s, 2.5, "#6e5233");
+        px(ctx, x, y - s, 2.5, s, "#6e5233"); px(ctx, x + s - 2.5, y - s, 2.5, s, "#6e5233");
+      };
+      crate(ox + 8, baseY - 4, 24); crate(ox + 13, baseY - 28, 18);
+      crate(ox + 36, baseY - 4, 20);
+      blob(ctx, ox + 66, baseY - 10, 10, 9, "#cbb894");
+      blob(ctx, ox + 62, baseY - 22, 8, 7, "#b8a888");
+      if (type === "caixa-entregas") {
+        px(ctx, ox + 40, oy + 30, 4, 34, "#6e5233");
+        px(ctx, ox + 30, oy + 22, 24, 16, "#8a6844");
+        px(ctx, ox + 28, oy + 18, 28, 6, "#a84a2a");
+        px(ctx, ox + 38, oy + 27, 8, 6, "#f2ead2"); // carta
+      }
+      return true;
+    }
+    case "pedreira": { // frente de pedra com blocos e andaime
+      shadow(38);
+      ctx.fillStyle = "#7d8288";
+      ctx.beginPath();
+      ctx.moveTo(ox + 6, baseY); ctx.lineTo(ox + 14, oy + 34);
+      ctx.lineTo(ox + 38, oy + 20); ctx.lineTo(ox + 62, oy + 30);
+      ctx.lineTo(ox + 79, baseY); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#9da2a8";
+      ctx.beginPath();
+      ctx.moveTo(ox + 14, oy + 34); ctx.lineTo(ox + 38, oy + 20);
+      ctx.lineTo(ox + 48, oy + 44); ctx.lineTo(ox + 24, baseY);
+      ctx.lineTo(ox + 6, baseY); ctx.closePath(); ctx.fill();
+      px(ctx, ox + 30, oy + 40, 18, 14, "#565b62"); // corte
+      px(ctx, ox + 8, baseY - 14, 16, 14, "#adb2b8"); // bloco cortado
+      px(ctx, ox + 58, baseY - 12, 15, 12, "#9da2a8");
+      px(ctx, ox + 60, baseY - 22, 13, 10, "#adb2b8");
+      px(ctx, ox + 66, oy + 26, 4, 44, "#6e5233"); // guindaste
+      px(ctx, ox + 48, oy + 24, 24, 4, "#6e5233");
+      px(ctx, ox + 50, oy + 28, 2, 16, "#4a3826");
+      px(ctx, ox + 44, oy + 44, 14, 10, "#8d9299");
+      return true;
+    }
+    case "canais": case "aqueduto": { // água correndo em pedra
+      shadow(38);
+      if (type === "canais") {
+        px(ctx, ox + 4, baseY - 26, 77, 26, "#7a9a5c");
+        px(ctx, ox + 4, baseY - 20, 77, 14, "#4fb0e0");
+        px(ctx, ox + 4, baseY - 20, 77, 3, "#bdeaf7");
+        for (let i = 0; i < 5; i++) px(ctx, ox + 10 + i * 16, baseY - 12, 9, 2.5, "#ffffff");
+        px(ctx, ox + 4, baseY - 26, 77, 4, "#8d9299");
+        px(ctx, ox + 4, baseY - 6, 77, 4, "#8d9299");
+      } else {
+        for (const ax of [ox + 8, ox + 38, ox + 66]) {
+          px(ctx, ax, oy + 40, 10, 50, "#9da2a8");
+          px(ctx, ax, oy + 40, 3, 50, "#adb2b8");
+        }
+        px(ctx, ox + 2, oy + 30, 81, 12, "#8d9299");
+        px(ctx, ox + 2, oy + 30, 81, 4, "#4fb0e0");
+        px(ctx, ox + 2, oy + 42, 81, 3, "#565b62");
+        for (let i = 0; i < 4; i++) px(ctx, ox + 8 + i * 20, oy + 31, 10, 2, "#bdeaf7");
+      }
+      return true;
+    }
+    case "muralha": case "portao-muralha": {
+      shadow(40);
+      wallPanel(ctx, ox + 4, oy + 44, 77, 46, stoneSpec);
+      for (let i = 0; i < 6; i++) px(ctx, ox + 6 + i * 13, oy + 34, 9, 12, "#8d9299");
+      px(ctx, ox + 4, oy + 44, 77, 4, "#adb2b8");
+      if (type === "portao-muralha") {
+        px(ctx, cx - 17, baseY - 38, 34, 38, "#3c3226"); // vão
+        px(ctx, cx - 15, baseY - 36, 14, 36, "#6e5233"); // folhas
+        px(ctx, cx + 1, baseY - 36, 14, 36, "#5d4630");
+        px(ctx, cx - 15, baseY - 26, 30, 3, "#3c3c44");
+        px(ctx, cx - 15, baseY - 12, 30, 3, "#3c3c44");
+        px(ctx, cx - 20, baseY - 44, 40, 7, "#6a6f76"); // verga
+        emblem(ctx, cx, oy + 52, B(...STONE, "pedra", ...ROOF_RED, "#e8b84a", "escudo"));
+      } else {
+        px(ctx, ox + 12, oy + 58, 5, 12, "#3c3226"); // seteiras
+        px(ctx, ox + 66, oy + 58, 5, 12, "#3c3226");
+      }
+      return true;
+    }
+    case "estufa": { // vidro com armação e plantas dentro
+      shadow(36);
+      px(ctx, ox + 10, oy + 44, 65, 46, "rgba(170,220,230,0.75)");
+      ctx.fillStyle = "#4e8a38";
+      for (let i = 0; i < 5; i++) blob(ctx, ox + 20 + i * 12, baseY - 12, 7, 10, i % 2 ? "#5d9c44" : "#3f7830");
+      gableRoof(ctx, cx, oy + 16, 74, 30,
+        B("#cfe8ec", "#8ab8c0", "reboco", "#a8d4dc", "#6a9aa4", "#dff2f5", "#fff", "sol"));
+      ctx.strokeStyle = "#5d7a72"; ctx.lineWidth = 2.5;
+      for (let i = 0; i <= 4; i++) {
+        ctx.beginPath(); ctx.moveTo(ox + 10 + i * 16, oy + 44);
+        ctx.lineTo(ox + 10 + i * 16, baseY); ctx.stroke();
+      }
+      px(ctx, ox + 8, baseY - 6, 69, 6, "#7d8288");
+      doorDraw(ctx, cx, baseY, 13, 24, "#5d7a72");
+      return true;
+    }
+    case "curral": { // cerca redonda, feno, cocho (animais vêm do renderer)
+      shadow(38);
+      ctx.fillStyle = "#b08d5a";
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 14, 38, 17, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#c9a86a";
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 16, 33, 14, 0, 0, Math.PI * 2); ctx.fill();
+      blob(ctx, ox + 24, baseY - 18, 10, 7, "#e0c184"); // feno
+      px(ctx, ox + 52, baseY - 16, 20, 7, "#6e5233"); // cocho
+      px(ctx, ox + 54, baseY - 18, 16, 4, "#4fb0e0");
+      for (let i = 0; i <= 8; i++) { // postes da cerca (frente)
+        const t = i / 8, a = Math.PI * (0.08 + 0.84 * t);
+        const x = cx + Math.cos(a) * 38, y = baseY - 14 + Math.sin(a) * 16;
+        px(ctx, x - 2.5, y - 15, 5, 17, "#6e5233");
+        px(ctx, x - 2.5, y - 15, 2, 17, "#8a6a45");
+      }
+      ctx.strokeStyle = "#a87e52"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 22, 38, 16, 0, Math.PI * 0.05, Math.PI * 0.95); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 14, 38, 16, 0, Math.PI * 0.05, Math.PI * 0.95); ctx.stroke();
+      return true;
+    }
+    case "torre": case "farol": {
+      shadow(24);
+      const tw = type === "torre" ? 40 : 34;
+      const x = cx - tw / 2;
+      if (type === "farol") {
+        for (let i = 0; i < 5; i++) {
+          px(ctx, x + i * 1.2, oy + 30 + i * 12, tw - i * 2.4, 12,
+            i % 2 ? "#f2ead2" : "#c0392b");
+        }
+        px(ctx, cx - 13, oy + 18, 26, 14, "#3c3c44"); // lanterna
+        px(ctx, cx - 9, oy + 21, 18, 8, "#ffe9a8");
+        gableRoof(ctx, cx, oy + 4, 34, 15, B(...STONE, "pedra", ...ROOF_RED, "#fff", "sol"));
+        ctx.fillStyle = "rgba(255,233,168,0.35)";
+        ctx.beginPath(); ctx.moveTo(cx + 10, oy + 25);
+        ctx.lineTo(ox + 84, oy + 12); ctx.lineTo(ox + 84, oy + 40);
+        ctx.closePath(); ctx.fill();
+      } else {
+        wallPanel(ctx, x, oy + 34, tw, baseY - oy - 34, stoneSpec);
+        px(ctx, x - 4, oy + 26, tw + 8, 10, "#8d9299"); // ameias
+        for (let i = 0; i < 4; i++) px(ctx, x - 3 + i * 12, oy + 18, 8, 10, "#7d8288");
+        gableRoof(ctx, cx, oy + 2, 46, 20, B(...STONE, "pedra", ...ROOF_RED, "#fff", "sol"));
+        windowDraw(ctx, cx - 5, oy + 44, 10, 13);
+      }
+      doorDraw(ctx, cx, baseY, 13, 24);
+      return true;
+    }
+    case "moinho": { // torre + pás em X
+      shadow(28);
+      const spec = B(...PLASTER, "reboco", ...ROOF_BROWN, "#fff", "sol");
+      wallPanel(ctx, cx - 19, oy + 38, 38, baseY - oy - 38, spec);
+      gableRoof(ctx, cx, oy + 20, 46, 20, spec);
+      doorDraw(ctx, cx, baseY, 13, 24);
+      windowDraw(ctx, cx - 5, oy + 52, 10, 11);
+      ctx.strokeStyle = "#6e5233"; ctx.lineWidth = 4;
+      for (const [dx, dy] of [[-26, -26], [26, -26], [-26, 26], [26, 26]] as const) {
+        ctx.beginPath(); ctx.moveTo(cx, oy + 30);
+        ctx.lineTo(cx + dx, oy + 30 + dy); ctx.stroke();
+        // lâmina de lona na ponta do braço, deslocada p/ o lado
+        for (let i = 2; i <= 3; i++) {
+          const bx = cx + (dx * i) / 3 - Math.sign(dy) * 4;
+          const by = oy + 30 + (dy * i) / 3 + Math.sign(dx) * 4;
+          px(ctx, bx - 4, by - 4, 8, 8, "#f2ead2");
+          px(ctx, bx - 4, by - 4, 8, 2.5, "#d8cbb2");
+        }
+      }
+      ctx.fillStyle = "#4a3826";
+      ctx.beginPath(); ctx.arc(cx, oy + 30, 5, 0, Math.PI * 2); ctx.fill();
+      return true;
+    }
+    case "espantalho": {
+      shadow(20);
+      px(ctx, cx - 2, oy + 34, 4, 56, "#6e5233");
+      px(ctx, cx - 24, oy + 44, 48, 4, "#6e5233");
+      px(ctx, cx - 13, oy + 40, 26, 26, "#7a9a3c"); // camisa
+      px(ctx, cx - 24, oy + 42, 12, 10, "#7a9a3c");
+      px(ctx, cx + 12, oy + 42, 12, 10, "#7a9a3c");
+      for (const hx of [cx - 26, cx + 22]) px(ctx, hx, oy + 46, 6, 8, "#e0c184"); // palha
+      ctx.fillStyle = "#e8c98a";
+      ctx.beginPath(); ctx.arc(cx, oy + 30, 10, 0, Math.PI * 2); ctx.fill();
+      px(ctx, cx - 14, oy + 20, 28, 4, "#c9a86a"); // chapéu
+      px(ctx, cx - 8, oy + 12, 16, 9, "#c9a86a");
+      px(ctx, cx - 5, oy + 28, 3, 3, "#3c3226");
+      px(ctx, cx + 3, oy + 28, 3, 3, "#3c3226");
+      blob(ctx, cx, baseY - 4, 16, 5, "#e0c184");
+      return true;
+    }
+    case "composteira": {
+      shadow(30);
+      px(ctx, cx - 28, baseY - 30, 56, 30, "#6e5233");
+      for (let i = 0; i < 5; i++) px(ctx, cx - 28 + i * 12, baseY - 30, 5, 30, "#8a6a45");
+      px(ctx, cx - 28, baseY - 30, 56, 5, "#4a3826");
+      blob(ctx, cx, baseY - 32, 24, 10, "#4e6a38"); // monte orgânico
+      blob(ctx, cx - 8, baseY - 38, 12, 7, "#5d7f42");
+      for (const [dx, dy, c] of [[-14, -36, "#e86a2e"], [4, -40, "#c0392b"], [14, -34, "#e8c84a"]] as const) {
+        px(ctx, cx + dx, baseY + dy, 5, 5, c);
+      }
+      px(ctx, cx + 24, baseY - 44, 4, 30, "#8a6a45"); // pá
+      px(ctx, cx + 21, baseY - 50, 10, 8, "#6a6f76");
+      return true;
+    }
+    case "colmeia": {
+      shadow(28);
+      for (const [hx, s] of [[cx - 26, 1], [cx - 2, 1.15], [cx + 20, 0.9]] as const) {
+        for (let i = 0; i < 4; i++) {
+          const w = (22 - i * 3) * s;
+          px(ctx, hx + 11 * s - w / 2, baseY - 12 - i * 10 * s, w, 10 * s,
+            i % 2 ? "#e8b84a" : "#d9a83c");
+        }
+        px(ctx, hx + 8 * s, baseY - 16 * s, 6, 5, "#4a3826"); // entrada
+      }
+      for (const [dx, dy] of [[-30, -58], [-6, -66], [18, -56], [30, -44]] as const) {
+        px(ctx, cx + dx, baseY + dy, 4, 3, "#f2c14e"); // abelhas
+        px(ctx, cx + dx + 1, baseY + dy - 2, 2, 2, "#ffffff");
+      }
+      return true;
+    }
+    case "praca-fonte": {
+      shadow(38);
+      ctx.fillStyle = "#8d9299";
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 12, 38, 16, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#4fb0e0";
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 14, 32, 12, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#bdeaf7";
+      ctx.beginPath(); ctx.ellipse(cx - 8, baseY - 17, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
+      px(ctx, cx - 4, baseY - 44, 8, 32, "#9da2a8"); // coluna
+      ctx.fillStyle = "#adb2b8";
+      ctx.beginPath(); ctx.ellipse(cx, baseY - 44, 15, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "rgba(189,234,247,0.9)"; ctx.lineWidth = 2.5;
+      for (const dx of [-13, -6, 6, 13]) {
+        ctx.beginPath(); ctx.moveTo(cx, baseY - 52);
+        ctx.quadraticCurveTo(cx + dx, baseY - 58, cx + dx * 1.6, baseY - 18);
+        ctx.stroke();
+      }
+      px(ctx, cx - 2, baseY - 58, 4, 10, "#6a6f76");
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+function paintBuildings(ctx: Ctx2D): void {
+  for (const type of BUILDING_TYPES) {
+    const f = buildingFrame(type);
+    if (specialDraw(ctx, f.x, f.y, type)) continue;
+    const spec = BUILDING_SPECS[type]
+      ?? B(...PLASTER, "reboco", ...ROOF_RED, "#7a9a3c", "flor");
+    houseDraw(ctx, f.x, f.y, spec);
+  }
+}
+
 function utilFrame(kind: UtilKind): Rectangle {
   const i = UTIL[kind];
   return new Rectangle(
@@ -424,6 +1041,7 @@ export function paintAtlasCanvas(): HTMLCanvasElement {
   ctx.globalAlpha = 1;
 
   paintTrees(ctx);
+  paintBuildings(ctx);
   return canvas;
 }
 
@@ -438,6 +1056,8 @@ export interface TileAtlas {
   util: Record<UtilKind, Texture>;
   /** Árvores blocadas detalhadas (mesma fonte: lote preservado). */
   trees: Record<TreeKind, Texture>;
+  /** Construções por tipo do catálogo (mesma fonte: 1 sprite/obra). */
+  buildings: Record<string, Texture>;
   destroy(): void;
 }
 
@@ -470,16 +1090,22 @@ export function createTileAtlas(): TileAtlas {
   for (const kind of TREE_KINDS) {
     trees[kind] = new Texture({ source, frame: treeFrame(kind) });
   }
+  const buildings: Record<string, Texture> = {};
+  for (const type of BUILDING_TYPES) {
+    buildings[type] = new Texture({ source, frame: buildingFrame(type) });
+  }
   return {
     canvas,
     texture,
     tiles,
     util,
     trees,
+    buildings,
     destroy() {
       for (const t of Object.values(tiles)) t.destroy(false);
       for (const t of Object.values(util)) t.destroy(false);
       for (const t of Object.values(trees)) t.destroy(false);
+      for (const t of Object.values(buildings)) t.destroy(false);
       texture.destroy(true);
     },
   };
