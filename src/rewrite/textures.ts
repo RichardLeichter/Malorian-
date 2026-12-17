@@ -1,30 +1,27 @@
 // Atlas único da reescrita do Maloria (Rust + PixiJS).
 //
-// Recria em canvas os tiles blocados aprovados pelo Richard
-// (modelos-textura.png): 32x32, 4 tons + estrutura, cores exatas do
-// modelo. Tudo que o renderer desenha em lote (terreno assado por
-// chunk, construções, NPCs, animais, partículas, névoa, brilhos)
-// sai DESTE atlas — uma única textura-fonte, então o Pixi agrupa
-// sprites/particles em poucos draw calls por camada, sem trocar de
-// textura no caminho quente.
+// Direção visual do MUNDO (terreno, água, árvores e utilitários de
+// ambiente): sensação de aventura blocada e dramática — blocos com
+// volume, luz quente vindo do canto superior esquerdo, sombras
+// frias e profundas no canto oposto, cores saturadas e silhuetas
+// legíveis de longe. Arte 100% nossa, desenhada em código neste
+// arquivo; nenhum asset externo é copiado ou embutido.
 //
-// Layout do atlas (grade 8 colunas, célula 32px):
-//   linha 0-1: tiles de terreno/material (16 kinds)
-//   linha 2:   utilidades (branco p/ tint, sombra elíptica, brilho
-//              radial, degradê de névoa, círculo, gota/faísca)
-//   linha 3-4: árvores blocadas detalhadas (32x64 cada: copa em
-//              camadas/tons, tronco visível, pinheiro em tiers,
-//              frutífera com frutas, variações por bioma/estação)
-//   abaixo:    construções (85x96 cada, 3 por linha): os 46 tipos
-//              do catálogo com fundação de pedra, parede com
-//              textura, telhado com beiral/cumeeira, porta/janelas
-//              e detalhe da função (emblema + props) — 1 sprite
-//              por obra no renderer, mesmo atlas, lote intacto
-// Árvore entra assada no chunk (drawImage do atlas) ou como sprite
-// do mesmo atlas: variação por instância = flip/escala/tint leve,
-// sem textura nova e sem quebrar o lote.
-// As texturas utilitárias são desenhadas em branco/cinza e ganham
-// cor via tint no sprite/particle — zero textura extra por cor.
+// Escopo preservado por decisão do Richard: construções/reinos e
+// NPCs mantêm EXATAMENTE as texturas atuais. Por isso o layout do
+// atlas, os frames das 46 construções, o código que as pinta e a
+// célula branca (corpo tintado de NPC/animal no renderer) são os
+// mesmos de antes — só o mundo ao redor foi refeito.
+//
+// Layout (grade de 8 colunas, célula de 32px, atlas 256px):
+//   linhas 0-1: tiles de terreno/material (16 kinds, 32x32)
+//   linha 2:    utilidades (branco p/ tint, sombra, brilho, névoa,
+//               disco, faísca)
+//   linhas 3-4: árvores (32x64 cada, 8 kinds)
+//   abaixo:     construções (85x96 cada, 3 por linha, 46 tipos)
+// Tudo sai de UMA textura-fonte: o Pixi agrupa sprites/particles
+// em poucos draw calls por camada e o bake de chunk desenha os
+// tiles/árvores direto deste canvas, sem trocar de textura.
 
 import { CanvasSource, Rectangle, Texture } from "pixi.js";
 
@@ -39,24 +36,27 @@ export const TILE_KINDS: TileKind[] = [
   "pedregulho", "ouro", "esmeralda", "pantano", "deserto",
 ];
 
-/** 4 tons aprovados por tile (mesma tabela do jogo publicado). */
+/**
+ * 4 tons por tile: [base, sombra, luz, fundo/acento]. Paleta nova
+ * do mundo: saturada, com sombra puxando p/ o frio e luz quente.
+ */
 export const TILE_TONES: Record<TileKind, [string, string, string, string]> = {
-  grama: ["#7cbc58", "#5f9c42", "#8cc868", "#4e8a38"],
-  terra: ["#9a7044", "#7a5430", "#a87e52", "#5d4028"],
-  pedra: ["#9da2a8", "#7d8288", "#adb2b8", "#6a6f76"],
-  areia: ["#eedcae", "#d5be86", "#f6e8bc", "#c9ae74"],
-  neve: ["#ffffff", "#e2e8ee", "#f6f9fb", "#d2dae2"],
-  agua: ["#4fb0e0", "#2f8cbc", "#6ac2ec", "#bdeaf7"],
-  tabuas: ["#b98c5e", "#977046", "#c99a6a", "#6e5233"],
-  tijolo: ["#b86850", "#98503c", "#c4765c", "#7a4030"],
-  telhado: ["#c05a34", "#a84a2a", "#d06840", "#8a3a20"],
-  folhas: ["#5d9c44", "#3f7830", "#6fae4e", "#2f6428"],
-  tronco: ["#7d5f3c", "#5d4630", "#8a6a45", "#4a3826"],
-  pedregulho: ["#8d9299", "#6a6f76", "#9da2a8", "#565b62"],
-  ouro: ["#9da2a8", "#7d8288", "#adb2b8", "#f2c14e"],
-  esmeralda: ["#9da2a8", "#7d8288", "#adb2b8", "#2ecc71"],
-  pantano: ["#6a8a50", "#4e6a38", "#7a9a5c", "#3f5a30"],
-  deserto: ["#f2d69c", "#dcb878", "#f8e2ae", "#c9a86a"],
+  grama: ["#69b84a", "#4c9440", "#93d95e", "#2f6e35"],
+  terra: ["#a4713f", "#7d5228", "#c08d52", "#5b3a1e"],
+  pedra: ["#8d99a6", "#66727f", "#b3bfca", "#48525e"],
+  areia: ["#f0d795", "#d9b96e", "#fbeec0", "#bd9a52"],
+  neve: ["#f4f9fc", "#cfdfec", "#ffffff", "#a9c2d8"],
+  agua: ["#2f9fd8", "#1c6fae", "#63c7ee", "#e8fbff"],
+  tabuas: ["#b07a42", "#855a2c", "#cb9a5c", "#5f3f1f"],
+  tijolo: ["#b45a41", "#8c3f2d", "#cf7a58", "#6e2f22"],
+  telhado: ["#c4552f", "#96401f", "#e07c46", "#74301a"],
+  folhas: ["#4f9c3f", "#35702c", "#74c254", "#234d20"],
+  tronco: ["#7a5636", "#573d24", "#9a744a", "#3d2a17"],
+  pedregulho: ["#7e8a94", "#59646e", "#a7b3bc", "#3f4952"],
+  ouro: ["#7e8a94", "#59646e", "#a7b3bc", "#f6c945"],
+  esmeralda: ["#7e8a94", "#59646e", "#a7b3bc", "#2fe08a"],
+  pantano: ["#5f7f46", "#415c30", "#7fa35c", "#2c4224"],
+  deserto: ["#f2cd7e", "#dfae55", "#ffe6a8", "#c48f3e"],
 };
 
 export const TILE_PX = 32;
@@ -95,7 +95,7 @@ export function buildingFrame(type: string): Rectangle {
   );
 }
 
-/** Hash determinístico 0..1 (mesmo do atlas publicado: sem emenda). */
+/** Hash determinístico 0..1 (variação estável por posição/seed). */
 export function tileHash(x: number, y: number, salt = 0): number {
   let h = Math.imul(x + 1, 374761393) + Math.imul(y + 1, 668265263)
     + Math.imul(salt + 1, 2246822519);
@@ -109,41 +109,254 @@ const hexRgb = (h: string): [number, number, number] => [
   parseInt(h.slice(5, 7), 16),
 ];
 
-/**
- * Cor de um pixel do tile: ruído em 4 tons + estrutura (tábua/tronco
- * têm fileiras, tijolo/pedregulho têm junta desencontrada, telhado
- * tem telha, folhas têm buracos, minério tem veio, água tem espuma).
- */
+// ------------------------------------------------------------ tiles
+// Cada tile é um "bloco" com volume: massa em aglomerados de 4px
+// (não ruído pixel a pixel), luz diagonal do topo-esquerda, sombra
+// fria no fundo-direita, chanfro sutil nas bordas dos materiais
+// sólidos e um motivo próprio por material (ondulação na areia,
+// cáustica na água, pedra arredondada no pedregulho, gema lapidada
+// no minério...). tilePixel é a fonte da verdade: o atlas pinta
+// exatamente o que esta função devolve.
+
+type Rgb = [number, number, number];
+
+const clamp255 = (v: number): number =>
+  v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+
+function scaled(rgb: Rgb, f: number): Rgb {
+  return [clamp255(rgb[0] * f), clamp255(rgb[1] * f), clamp255(rgb[2] * f)];
+}
+
+function mixed(a: Rgb, b: Rgb, t: number): Rgb {
+  return [
+    clamp255(a[0] + (b[0] - a[0]) * t),
+    clamp255(a[1] + (b[1] - a[1]) * t),
+    clamp255(a[2] + (b[2] - a[2]) * t),
+  ];
+}
+
+/** Acentos próprios de alguns materiais (fora dos 4 tons). */
+const TILE_ACCENT: Partial<Record<TileKind, string>> = {
+  grama: "#8a5f36", // terra aparecendo entre os tufos
+  terra: "#cbb894", // pedrinhas claras
+  agua: "#14507e", // fundo profundo
+  pantano: "#2e5f5a", // água parada esverdeada
+  tronco: "#4c7a3a", // musgo na casca
+  neve: "#ffffff", // brilho de cristal
+  areia: "#fff6d8",
+  deserto: "#a8742f", // sombra quente da duna
+  folhas: "#a8e063", // ponta de folha na luz
+};
+
+const SOFT_TILES: ReadonlySet<TileKind> = new Set([
+  "agua", "areia", "deserto", "neve", "pantano",
+]);
+
 export function tilePixel(
   kind: TileKind, px: number, py: number, seed = 0,
 ): [number, number, number] {
-  const tones = TILE_TONES[kind];
-  const n = tileHash(px, py, seed + kind.length * 31);
-  let tone = n < 0.45
-    ? tones[0]
-    : tones[Math.min(3, Math.floor(tileHash(px, py, seed + 7) * 4))]!;
-  const dark = tones[3];
-  if ((kind === "tabuas" || kind === "tronco") && py % 8 === 0) tone = dark;
-  if (kind === "tabuas"
-    && [8, 24, 12, 28].some((x, i) => px === x && Math.floor(py / 8) === i)) {
-    tone = dark;
+  const tones = TILE_TONES[kind].map(hexRgb) as [Rgb, Rgb, Rgb, Rgb];
+  const salt = seed + TILE_KINDS.indexOf(kind) * 131;
+  // Três escalas de variação: aglomerado (4px), detalhe (2px), grão.
+  const cluster = tileHash(px >> 2, py >> 2, salt);
+  const detail = tileHash(px >> 1, py >> 1, salt + 17);
+  const grain = tileHash(px, py, salt + 41);
+  // Luz direcional: topo-esquerda quente, fundo-direita em sombra.
+  const diag = ((TILE_PX - 1 - px) + (TILE_PX - 1 - py)) / (2 * (TILE_PX - 1));
+  let f = 0.94 + diag * 0.1 + (cluster - 0.5) * 0.07 + (detail - 0.5) * 0.04;
+  // Materiais macios quase não têm gradiente por tile: sem colunas
+  // de luz repetidas na areia/água/neve emendada.
+  if (SOFT_TILES.has(kind)) f = 1 + (f - 1) * 0.4;
+
+  // Massa base por aglomerado: manchas grandes, não chuvisco.
+  let rgb: Rgb = cluster < 0.3 ? tones[1]
+    : cluster > 0.78 ? tones[2]
+    : tones[0];
+  const accent = TILE_ACCENT[kind] ? hexRgb(TILE_ACCENT[kind]!) : tones[3];
+
+  switch (kind) {
+    case "grama": {
+      // Tufos: lâminas verticais claras sobre massa funda; terra rara.
+      if (cluster > 0.9 && detail > 0.45) rgb = accent;
+      else if (tileHash(px, py >> 2, salt + 7) > 0.72 && py % 4 !== 3) {
+        rgb = tones[2]; // lâmina pegando luz
+      } else if (detail > 0.88) rgb = tones[3]; // sombra entre tufos
+      if (grain > 0.985) rgb = hexRgb("#f6e27a"); // florzinha esparsa
+      break;
+    }
+    case "terra": {
+      // Torrões irregulares: massa terrosa com topo seco e sombra
+      // só onde o aglomerado manda (nada de grade repetida).
+      rgb = mixed(
+        cluster < 0.42 ? tones[1] : cluster > 0.82 ? tones[2] : tones[0],
+        tones[0], 0.38,
+      );
+      if (py % 4 === 0 && cluster > 0.62) rgb = mixed(rgb, tones[2], 0.6);
+      if (py % 4 === 3 && cluster < 0.3) rgb = mixed(rgb, tones[3], 0.55);
+      if (detail > 0.92) rgb = tones[3]; // sombra entre torrões
+      if (grain > 0.962) rgb = accent; // pedrinha
+      break;
+    }
+    case "pedra": {
+      // Rocha facetada: planos grandes de tom próximo, aresta só
+      // onde dois planos se encontram, trinca rara e curta.
+      const facet = tileHash(px >> 3, py >> 3, salt + 3);
+      const facetTone = facet < 0.33 ? tones[1]
+        : facet > 0.72 ? tones[2] : tones[0];
+      rgb = mixed(facetTone, tones[0], 0.45);
+      if (cluster > 0.86) rgb = mixed(rgb, tones[2], 0.5);
+      if (cluster < 0.14) rgb = mixed(rgb, tones[3], 0.45);
+      if ((px % 8 === 0 || py % 8 === 0) && facet > 0.5) f *= 1.05;
+      if ((px % 8 === 7 || py % 8 === 7) && facet <= 0.5) f *= 0.92;
+      if (detail > 0.965) rgb = tones[3]; // lasca funda
+      break;
+    }
+    case "areia":
+    case "deserto": {
+      // Ondulações de vento em diagonal; crista clara, vale quente.
+      const wave = Math.sin((py + px * 0.38) * 0.85 + Math.sin(px * 0.21) * 0.9);
+      rgb = wave > 0.55 ? mixed(tones[0], tones[2], 0.65)
+        : wave < -0.62 ? mixed(tones[0], tones[1], 0.6) : tones[0];
+      if (wave < -0.93) rgb = mixed(rgb, accent, 0.55);
+      if (grain > 0.982) rgb = hexRgb("#ffffff"); // grão brilhando
+      break;
+    }
+    case "neve": {
+      // Montículos suaves com sombra azulada e cristais.
+      const drift = Math.sin((py * 0.7 + px * 0.22) * 0.6 + Math.sin(px * 0.18) * 1.1);
+      rgb = drift > 0.45 ? tones[2]
+        : drift < -0.55 ? mixed(tones[0], tones[1], 0.55) : tones[0];
+      if (cluster < 0.16) rgb = mixed(rgb, tones[3], 0.28);
+      if (grain > 0.975) rgb = accent;
+      break;
+    }
+    case "agua": {
+      // Profundidade em manchas + cáustica ondulante + espuma fina.
+      rgb = cluster < 0.34 ? mixed(tones[1], accent, 0.5)
+        : cluster > 0.8 ? tones[2] : tones[0];
+      const caustic = Math.sin(px * 0.55 + Math.sin(py * 0.7) * 2.4)
+        + Math.sin(py * 0.62 + Math.sin(px * 0.4) * 2.0);
+      if (caustic > 1.55) rgb = mixed(rgb, tones[3], 0.65);
+      else if (caustic > 1.15) rgb = mixed(rgb, tones[2], 0.6);
+      if (py % 8 === 3 && (px + (py >> 3) * 5) % 16 < 6 && detail > 0.3) {
+        rgb = tones[3]; // filete de espuma da correnteza
+      }
+      break;
+    }
+    case "pantano": {
+      // Lama com poças paradas, algas claras e bolhas.
+      rgb = cluster < 0.36 ? mixed(tones[1], accent, 0.55)
+        : cluster > 0.82 ? tones[2] : tones[0];
+      if (detail > 0.9) rgb = tones[3]; // sombra de junco
+      if (grain > 0.972) rgb = mixed(tones[2], hexRgb("#e8f2c8"), 0.6);
+      if (px % 9 === 4 && py % 7 < 3 && cluster > 0.55) rgb = tones[3];
+      break;
+    }
+    case "tabuas": {
+      // Tábuas horizontais: veio, nó, prego e junta funda.
+      const plank = py >> 3;
+      const tone = tileHash(plank, 3, salt + 5);
+      rgb = tone < 0.3 ? tones[1] : tone > 0.75 ? tones[2] : tones[0];
+      if (py % 8 === 7) rgb = tones[3]; // junta
+      else if (py % 8 === 0) f *= 1.12; // topo da tábua na luz
+      if (Math.sin(px * 0.52 + plank * 13.7) > 0.92) f *= 0.92; // veio
+      const knotX = 4 + Math.floor(tileHash(plank, 9, salt) * 22);
+      if (tone > 0.62 && px === knotX && py % 8 === 3) rgb = tones[3];
+      if (tone > 0.62 && px === knotX + 1 && py % 8 === 3) {
+        rgb = mixed(rgb, tones[3], 0.5); // nó oval, sem cruz
+      }
+      if ((px === 2 || px === 29) && py % 8 === 3) rgb = hexRgb("#4a4238");
+      break;
+    }
+    case "tronco": {
+      // Casca em sulcos verticais com musgo na base dos aglomerados.
+      const ridge = px % 5;
+      rgb = ridge === 0 ? tones[3] : ridge === 1 ? tones[2]
+        : cluster > 0.7 ? tones[0] : tones[1];
+      if (cluster > 0.92 && detail > 0.45) rgb = accent; // musgo raro
+      if (detail > 0.93) rgb = tones[3]; // fenda
+      break;
+    }
+    case "tijolo": {
+      // Fiadas desencontradas, argamassa clara e tijolo lascado.
+      const row = py >> 3;
+      const offset = row % 2 === 0 ? 0 : 8;
+      const brick = tileHash((px + offset) >> 4, row, salt + 11);
+      rgb = brick < 0.3 ? tones[1] : brick > 0.74 ? tones[2] : tones[0];
+      if (py % 8 === 7 || (px + offset) % 16 === 15) {
+        rgb = hexRgb("#d8c4a8"); // argamassa
+      } else if (py % 8 === 0) f *= 1.1;
+      if (grain > 0.965) rgb = tones[3]; // lasca
+      break;
+    }
+    case "telhado": {
+      // Telhas em escama: fileira com topo claro e sombra embaixo.
+      const row = Math.floor(py / 6);
+      const seam = (px + (row % 2) * 4) % 8;
+      const tone = tileHash(px >> 3, row, salt + 13);
+      rgb = tone < 0.3 ? tones[1] : tone > 0.74 ? tones[2] : tones[0];
+      if (py % 6 === 5) rgb = tones[3]; // sombra da escama
+      else if (py % 6 === 0) f *= 1.14; // crista na luz
+      if (seam === 7) f *= 0.84; // junta lateral
+      break;
+    }
+    case "folhas": {
+      // Copas em miniatura: aglomerados com ponta clara e buracos.
+      rgb = cluster < 0.3 ? tones[3] : cluster > 0.72 ? tones[2] : tones[0];
+      if (detail > 0.86) rgb = tones[1];
+      if (grain > 0.94) rgb = accent; // ponta de folha
+      if (cluster < 0.14 && detail > 0.5) rgb = hexRgb("#173d16");
+      break;
+    }
+    case "pedregulho":
+    case "ouro":
+    case "esmeralda": {
+      // Pedras arredondadas desencontradas sobre argamassa funda;
+      // minério vira gema lapidada com núcleo branco e contorno.
+      const row = py >> 3;
+      const offset = row % 2 === 0 ? 0 : 4;
+      const cx = (px + offset) % 8;
+      const cy = py % 8;
+      const stone = tileHash((px + offset) >> 3, row, salt + 19);
+      // Centro e raio variam por pedra: nada de bolinhas em grade.
+      const jx = (tileHash((px + offset) >> 3, row, salt + 23) - 0.5) * 1.6;
+      const jy = (tileHash((px + offset) >> 3, row, salt + 29) - 0.5) * 1.6;
+      const radius = 3.1 + stone * 0.9;
+      const dx = cx - 3.5 - jx;
+      const dy = cy - 3.5 - jy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > radius) {
+        rgb = hexRgb("#333c44"); // junta funda entre pedras
+      } else {
+        rgb = stone < 0.3 ? tones[1] : stone > 0.72 ? tones[2] : tones[0];
+        f *= 1.14 - dist * 0.06 - (dx + dy) * 0.03; // volume da pedra
+        // Veio garantido em duas pedras + chance nas demais: tile
+        // de minério nunca nasce sem gema visível.
+        const cellX = (px + offset) >> 3;
+        const vein = stone > 0.84
+          || (cellX === 1 && row === 2) || (cellX === 3 && row === 5);
+        if (kind !== "pedregulho" && vein) {
+          const gem = Math.abs(dx) + Math.abs(dy);
+          if (gem <= 1.4) rgb = tones[3];
+          else if (gem <= 2.3) rgb = mixed(tones[3], hexRgb("#ffffff"), 0.18);
+          if (Math.abs(dx + 0.5) < 0.6 && Math.abs(dy + 0.5) < 0.6) {
+            rgb = hexRgb("#ffffff"); // faceta da gema
+          }
+        }
+      }
+      break;
+    }
   }
-  if ((kind === "tijolo" || kind === "pedregulho") && py % 8 === 0) tone = dark;
-  if ((kind === "tijolo" || kind === "pedregulho")
-    && (px + (Math.floor(py / 8) % 2) * 8) % 16 === 0) tone = dark;
-  if (kind === "telhado"
-    && (py % 6 === 0 || (px + (Math.floor(py / 6) % 2) * 4) % 8 === 0)) {
-    tone = dark;
+
+  // Chanfro do bloco: só materiais sólidos ganham aresta; água,
+  // areia, neve e pântano emendam sem grade visível.
+  if (!SOFT_TILES.has(kind)) {
+    if (py === 0) f *= 1.09;
+    if (py === TILE_PX - 1) f *= 0.88;
+    if (px === 0) f *= 1.04;
+    if (px === TILE_PX - 1) f *= 0.94;
   }
-  if (kind === "folhas" && tileHash(px >> 2, py >> 2, seed + 3) > 0.72) {
-    tone = tones[Math.min(3, Math.floor(n * 4))]!;
-  }
-  if ((kind === "ouro" || kind === "esmeralda")
-    && tileHash(px >> 2, py >> 2, seed + 5) > 0.86) tone = dark;
-  if ((kind === "agua" || kind === "pantano")
-    && py % 8 === 4 && (px + (py % 16)) % 12 < 7) tone = tones[3];
-  if (kind === "grama" && py === 0) tone = tones[2];
-  return hexRgb(tone);
+  return scaled(rgb, f);
 }
 
 /** Retângulo (UV em px) de um tile dentro do atlas. */
@@ -159,20 +372,20 @@ export function tileFrame(kind: TileKind): Rectangle {
 // Utilidades na linha 2 do atlas (índices de célula).
 const UTIL = {
   white: 16, // quadrado branco: corpo de NPC/animal/partícula via tint
-  shadow: 17, // elipse macia preta (alpha no desenho)
-  glow: 18, // radial branco -> transparente (tocha, sol, seleção)
-  fog: 19, // mancha de névoa macia e irregular (alpha no desenho)
-  disc: 20, // círculo macio (partícula redonda, espuma, fumaça)
-  spark: 21, // losango/faísca (brilho de minério, vaga-lume)
+  shadow: 17, // sombra de contato macia (alpha no desenho)
+  glow: 18, // brilho radial (tocha, sol, seleção)
+  fog: 19, // névoa macia (alpha no desenho)
+  disc: 20, // disco macio (partícula, espuma, fumaça)
+  spark: 21, // estrela de 4 pontas (brilho, vaga-lume)
 } as const;
 export type UtilKind = keyof typeof UTIL;
 
 // ---------------------------------------------------------- árvores
-// Sprites blocados 32x64 detalhados, desenhados em código no mesmo
-// atlas: copa em 3 camadas de tom (sombra/base/luz), tronco visível
-// com casca e raízes, pinheiro em tiers, frutífera com frutas.
-// Variação por instância no bake: flip, escala e brilho leve —
-// mesma textura, lote intacto.
+// Árvores volumétricas novas (32x64): copa em aglomerados com face
+// de luz no topo-esquerda, massa média, sombra fria embaixo e à
+// direita, tronco afunilado com raízes e luz de borda. Cada espécie
+// tem silhueta própria legível de longe. Variação por instância no
+// renderer (flip/escala/brilho) sem textura nova.
 export type TreeKind =
   | "carvalho" | "pinheiro" | "frutifera" | "salgueiro"
   | "cacto" | "pinheiro-neve" | "outono" | "seca";
@@ -210,136 +423,318 @@ function blob(
     ctx.fillRect(cx - w, cy + y, w * 2, 2);
   }
 }
-function trunk(ctx: Ctx2D, ox: number, oy: number, tall = 26, pale = false) {
-  const dark = pale ? "#8a7a68" : "#4a3826";
-  const mid = pale ? "#b8a88e" : "#7d5f3c";
-  const light = pale ? "#d8cbb2" : "#8a6a45";
-  const top = oy + TREE_H - tall;
-  px(ctx, ox + 13, top, 6, tall, mid); // tronco visível
-  px(ctx, ox + 13, top, 2, tall, light); // luz à esquerda
-  px(ctx, ox + 17, top, 2, tall, dark); // sombra à direita
-  px(ctx, ox + 15, top + 6, 1, tall - 12, dark); // casca
-  px(ctx, ox + 14, top + 14, 1, 8, dark);
-  // raízes
-  px(ctx, ox + 10, oy + TREE_H - 4, 4, 4, dark);
-  px(ctx, ox + 18, oy + TREE_H - 4, 4, 4, dark);
-  px(ctx, ox + 12, oy + TREE_H - 2, 8, 2, dark);
-  // galhos
-  px(ctx, ox + 8, top + 2, 6, 3, mid);
-  px(ctx, ox + 6, top - 2, 4, 4, mid);
-  px(ctx, ox + 18, top + 4, 6, 3, mid);
-  px(ctx, ox + 22, top, 4, 4, dark);
+
+/** Paleta de copa: [fundo frio, massa, luz, brilho quente]. */
+type CanopyPalette = readonly [string, string, string, string];
+
+/**
+ * Aglomerado de copa com volume: sombra deslocada p/ baixo-direita,
+ * massa, face de luz no topo-esquerda e grão blocado determinístico.
+ */
+function leafCluster(
+  ctx: Ctx2D, cx: number, cy: number, rx: number, ry: number,
+  pal: CanopyPalette, salt: number,
+): void {
+  blob(ctx, cx + 2, cy + 3, rx, ry, pal[0]); // sombra fria
+  blob(ctx, cx, cy, rx, ry, pal[1]); // massa
+  blob(ctx, cx - rx * 0.28, cy - ry * 0.34, rx * 0.66, ry * 0.58, pal[2]);
+  blob(ctx, cx - rx * 0.42, cy - ry * 0.52, rx * 0.34, ry * 0.3, pal[3]);
+  // Grão de folhas: quadradinhos de luz/sombra dentro da silhueta.
+  for (let i = 0; i < 14; i++) {
+    const a = tileHash(i, salt, 7) * Math.PI * 2;
+    const r = Math.sqrt(tileHash(i, salt, 13)) * 0.82;
+    const gx = cx + Math.cos(a) * rx * r;
+    const gy = cy + Math.sin(a) * ry * r;
+    const lit = gx + gy < cx + cy;
+    px(ctx, gx - 1, gy - 1, 2, 2, lit ? pal[3] : pal[0]);
+  }
 }
-function canopy(
+
+/** Tronco afunilado com casca, luz de borda, raízes e galhos. */
+function treeTrunk(
   ctx: Ctx2D, ox: number, oy: number,
-  dark: string, mid: string, light: string, hi: string,
-) {
-  // 3 camadas: silhueta escura, massa média, luz no topo-esquerda
-  blob(ctx, ox + 16, oy + 22, 15, 17, dark);
-  blob(ctx, ox + 10, oy + 28, 9, 10, dark);
-  blob(ctx, ox + 22, oy + 28, 9, 10, dark);
-  blob(ctx, ox + 15, oy + 20, 13, 15, mid);
-  blob(ctx, ox + 9, oy + 26, 7, 8, mid);
-  blob(ctx, ox + 21, oy + 25, 7, 8, mid);
-  blob(ctx, ox + 12, oy + 14, 9, 9, light);
-  blob(ctx, ox + 8, oy + 20, 5, 6, light);
-  blob(ctx, ox + 11, oy + 11, 5, 5, hi);
-  // buracos de sombra e pontos de luz (detalhe blocado)
-  const holes: [number, number][] = [[20, 30], [13, 33], [24, 20], [7, 30], [17, 36]];
-  for (const [hx, hy] of holes) px(ctx, ox + hx, oy + hy, 3, 3, dark);
-  const sparks: [number, number][] = [[9, 13], [15, 8], [6, 22], [19, 15]];
-  for (const [hx, hy] of sparks) px(ctx, ox + hx, oy + hy, 2, 2, hi);
+  opts: { top: number; lean?: number; pale?: boolean } = { top: 34 },
+): void {
+  const dark = opts.pale ? "#6a5a48" : "#3d2a17";
+  const mid = opts.pale ? "#97836a" : "#6e4c2a";
+  const light = opts.pale ? "#c4b096" : "#9a744a";
+  const baseY = oy + TREE_H;
+  const lean = opts.lean ?? 0;
+  const topX = ox + 16 + lean;
+  const topY = oy + opts.top;
+  // Corpo afunilado em degraus (base larga, topo fino).
+  const steps = Math.max(4, Math.round((baseY - topY) / 4));
+  for (let i = 0; i < steps; i++) {
+    const t = i / steps;
+    const y = baseY - (i + 1) * 4;
+    const cx = ox + 16 + lean * t;
+    const half = 4.4 - t * 2.2;
+    px(ctx, cx - half, y, half * 2, 4, mid);
+    px(ctx, cx - half, y, 2, 4, light); // luz à esquerda
+    px(ctx, cx + half - 2, y, 2, 4, dark); // sombra à direita
+    if (i % 2 === 0) px(ctx, cx - 1 + (i % 3), y + 1, 1, 3, dark); // casca
+  }
+  // Raízes abraçando o chão.
+  px(ctx, ox + 8, baseY - 3, 6, 3, dark);
+  px(ctx, ox + 18, baseY - 3, 6, 3, dark);
+  px(ctx, ox + 11, baseY - 2, 10, 2, mid);
+  px(ctx, ox + 6, baseY - 1, 4, 1, dark);
+  px(ctx, ox + 22, baseY - 1, 4, 1, dark);
+  // Galhos principais saindo do topo.
+  limb(ctx, topX, topY + 6, -8, -7, 3, mid, dark);
+  limb(ctx, topX, topY + 4, 8, -8, 3, mid, dark);
+  limb(ctx, topX, topY + 2, lean >= 0 ? 3 : -3, -9, 2, mid, dark);
 }
-function pine(ctx: Ctx2D, ox: number, oy: number, snowy: boolean) {
-  trunk(ctx, ox, oy, 18);
-  const dark = snowy ? "#2c4a3a" : "#2f6428";
-  const mid = snowy ? "#3f6a50" : "#3f7830";
-  const light = snowy ? "#5d8a6a" : "#5d9c44";
-  // tiers: 4 saias triangulares em degraus, escurecendo p/ baixo
-  const tiers: [number, number, number][] = [
-    [2, 7, 7], [12, 11, 8], [23, 14, 9], [35, 16, 9],
+
+/** Galho em degraus diagonais com sombra embaixo. */
+function limb(
+  ctx: Ctx2D, x: number, y: number, dx: number, dy: number,
+  w: number, mid: string, dark: string,
+): void {
+  const steps = Math.max(Math.abs(dx), Math.abs(dy));
+  for (let i = 0; i <= steps; i++) {
+    const t = steps === 0 ? 0 : i / steps;
+    const ww = Math.max(1, Math.round(w * (1 - t * 0.55)));
+    px(ctx, x + dx * t - ww / 2, y + dy * t, ww, ww, i % 3 === 2 ? dark : mid);
+  }
+}
+
+/** Montículo de chão sob a árvore (raiz/terra/folhas caídas). */
+function treeBase(
+  ctx: Ctx2D, ox: number, oy: number, dark: string, light: string,
+): void {
+  ctx.fillStyle = dark;
+  ctx.globalAlpha = 0.22;
+  ctx.beginPath();
+  ctx.ellipse(ox + 16, oy + TREE_H - 2, 13, 3.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 7; i++) {
+    const gx = ox + 4 + tileHash(i, 31, 3) * 24;
+    px(ctx, gx, oy + TREE_H - 3 + tileHash(i, 37, 3) * 2, 2, 1, light);
+  }
+}
+
+/** Pinheiro em saias com face de luz/sombra e borda serrilhada. */
+function pineTree(ctx: Ctx2D, ox: number, oy: number, snowy: boolean): void {
+  const pal: CanopyPalette = snowy
+    ? ["#1e4034", "#2c5c46", "#47805e", "#74a884"]
+    : ["#1c4a2a", "#2c6e3a", "#43934a", "#6fbc5a"];
+  treeTrunk(ctx, ox, oy, { top: 44 });
+  // Saias de baixo p/ cima: cada uma é um trapézio com duas faces.
+  const tiers: readonly [number, number, number][] = [
+    [38, 15, 13], [28, 13, 12], [18, 10.5, 11], [8, 7.5, 10],
   ];
   tiers.forEach(([ty, half, th], i) => {
-    const c = i === 0 ? light : i === 1 ? mid : dark;
-    for (let r = 0; r < th; r += 2) {
-      const w = Math.round((half * (r + 2)) / th / 2) * 2;
-      px(ctx, ox + 16 - w, oy + ty + r, w * 2, 2, c);
+    const topY = oy + ty;
+    const cx = ox + 16;
+    ctx.fillStyle = pal[1];
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.5, topY);
+    ctx.lineTo(cx + 2.5, topY);
+    ctx.lineTo(cx + half, topY + th);
+    ctx.lineTo(cx - half, topY + th);
+    ctx.closePath();
+    ctx.fill();
+    // Face direita em sombra fria, esquerda pegando luz.
+    ctx.fillStyle = pal[0];
+    ctx.beginPath();
+    ctx.moveTo(cx + 1, topY);
+    ctx.lineTo(cx + 2.5, topY);
+    ctx.lineTo(cx + half, topY + th);
+    ctx.lineTo(cx + 1, topY + th);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = pal[2];
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.5, topY);
+    ctx.lineTo(cx - 0.5, topY);
+    ctx.lineTo(cx - half * 0.45, topY + th);
+    ctx.lineTo(cx - half, topY + th);
+    ctx.closePath();
+    ctx.fill();
+    // Borda inferior serrilhada (agulhas pendendo).
+    for (let x = -half; x < half; x += 3) {
+      const len = 2 + tileHash(Math.round(x + half), i, 5) * 2.4;
+      px(ctx, cx + x, topY + th - 1, 2, len, x < 0 ? pal[1] : pal[0]);
     }
-    // luz na borda esquerda + neve por cima da saia
-    px(ctx, ox + 16 - half, oy + ty + th - 2, 4, 2, light);
-    if (snowy) px(ctx, ox + 16 - half + 2, oy + ty + th - 4, half * 2 - 6, 2, "#eef4f8");
+    // Brilhos de agulha e pinhas.
+    for (let k = 0; k < 5; k++) {
+      const gx = cx - half + 2 + tileHash(k, i, 11) * (half * 2 - 4);
+      const gy = topY + 2 + tileHash(k, i, 17) * (th - 4);
+      px(ctx, gx, gy, 2, 1, gx < cx ? pal[3] : pal[2]);
+    }
+    if (!snowy && i < 3) {
+      px(ctx, cx - half * 0.55, topY + th - 3, 2, 3, "#7a4a26"); // pinha
+      px(ctx, cx + half * 0.5, topY + th - 4, 2, 3, "#5f3a1e");
+    }
+    if (snowy) {
+      // Neve pousada sobre a saia, mais grossa no lado da luz.
+      blob(ctx, cx - half * 0.34, topY + th * 0.42, half * 0.5, 1.6, "#eef6fb");
+      blob(ctx, cx + half * 0.38, topY + th * 0.52, half * 0.38, 1.4, "#d7e7f2");
+      px(ctx, cx - half + 1, topY + th, 2, 3, "#ffffff"); // pingente
+    }
   });
-  px(ctx, ox + 15, oy, 2, 5, light); // ponta
-  if (snowy) px(ctx, ox + 14, oy + 1, 4, 2, "#ffffff");
+  px(ctx, ox + 15, oy + 2, 2, 7, pal[2]); // ponta
+  px(ctx, ox + 15, oy + 2, 1, 7, pal[3]);
+  if (snowy) blob(ctx, ox + 16, oy + 5, 4, 2.4, "#ffffff");
 }
+
 function paintTrees(ctx: Ctx2D): void {
   for (const kind of TREE_KINDS) {
     const f = treeFrame(kind);
-    const ox = f.x, oy = f.y;
-    if (kind === "pinheiro") { pine(ctx, ox, oy, false); continue; }
-    if (kind === "pinheiro-neve") { pine(ctx, ox, oy, true); continue; }
-    if (kind === "cacto") {
-      const dark = "#3f7a3a", mid = "#54984c", light = "#74b866";
-      px(ctx, ox + 13, oy + 14, 7, 48, mid); // coluna
-      px(ctx, ox + 13, oy + 14, 2, 48, light);
-      px(ctx, ox + 18, oy + 14, 2, 48, dark);
-      px(ctx, ox + 14, oy + 11, 5, 4, mid);
-      px(ctx, ox + 5, oy + 26, 5, 6, mid); // braço esquerdo
-      px(ctx, ox + 5, oy + 18, 5, 10, mid);
-      px(ctx, ox + 5, oy + 18, 2, 14, light);
-      px(ctx, ox + 9, oy + 30, 5, 4, dark);
-      px(ctx, ox + 22, oy + 32, 5, 6, mid); // braço direito
-      px(ctx, ox + 22, oy + 24, 5, 10, mid);
-      px(ctx, ox + 25, oy + 24, 2, 14, dark);
-      px(ctx, ox + 19, oy + 36, 4, 4, dark);
-      for (const sx of [15, 17]) px(ctx, ox + sx, oy + 20, 1, 36, dark); // sulcos
-      px(ctx, ox + 15, oy + 8, 3, 3, "#e86a8a"); // flor
-      px(ctx, ox + 16, oy + 7, 1, 2, "#f6c453");
-      continue;
-    }
-    if (kind === "seca") {
-      // árvore seca/inverno: tronco e galhos nus, sem copa
-      trunk(ctx, ox, oy, 34, true);
-      const c = "#6a5a48", d = "#4e4234";
-      px(ctx, ox + 12, oy + 22, 3, 12, c);
-      px(ctx, ox + 6, oy + 14, 3, 10, c);
-      px(ctx, ox + 2, oy + 8, 3, 8, d);
-      px(ctx, ox + 18, oy + 20, 3, 12, c);
-      px(ctx, ox + 23, oy + 12, 3, 10, c);
-      px(ctx, ox + 27, oy + 6, 3, 8, d);
-      px(ctx, ox + 15, oy + 12, 2, 16, c);
-      px(ctx, ox + 14, oy + 4, 2, 9, d);
-      px(ctx, ox + 8, oy + 10, 6, 2, d);
-      px(ctx, ox + 19, oy + 8, 6, 2, d);
-      continue;
-    }
-    trunk(ctx, ox, oy, kind === "salgueiro" ? 30 : 26);
-    if (kind === "carvalho") {
-      canopy(ctx, ox, oy, "#2f6428", "#4e8a38", "#6fae4e", "#8cc868");
-    } else if (kind === "frutifera") {
-      canopy(ctx, ox, oy, "#35682c", "#54923e", "#7ab856", "#a4d47a");
-      const fruits: [number, number][] = [
-        [8, 18], [13, 12], [19, 16], [23, 24], [10, 27],
-        [16, 24], [6, 24], [21, 31], [14, 32], [25, 17],
-      ];
-      fruits.forEach(([fx, fy], i) => {
-        px(ctx, ox + fx, oy + fy, 3, 3, i % 3 === 0 ? "#f29a3c" : "#d63c2e");
-        px(ctx, ox + fx, oy + fy, 1, 1, "#ffd9a0");
-      });
-    } else if (kind === "outono") {
-      canopy(ctx, ox, oy, "#8a4a1e", "#c46a28", "#e08a34", "#f2b04e");
-      const leaves: [number, number][] = [[7, 34], [22, 36], [14, 40], [26, 30]];
-      for (const [lx, ly] of leaves) px(ctx, ox + lx, oy + ly, 3, 2, "#d97c2e");
-    } else if (kind === "salgueiro") {
-      // copa alta + cortina de ramos pendentes (pântano/margem)
-      canopy(ctx, ox, oy, "#3f5a30", "#5d7f42", "#7a9a5c", "#9ab878");
-      for (let i = 0; i < 9; i++) {
-        const sx = ox + 3 + i * 3;
-        const len = 16 + ((i * 7) % 12);
-        px(ctx, sx, oy + 26, 2, len, i % 2 ? "#4e6a38" : "#6a8a50");
-        px(ctx, sx, oy + 26 + len, 2, 3, "#7a9a5c");
+    const ox = f.x;
+    const oy = f.y;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox, oy, TREE_W, TREE_H);
+    ctx.clip(); // nada vaza p/ célula vizinha (construção/NPC intactos)
+    switch (kind) {
+      case "pinheiro":
+        treeBase(ctx, ox, oy, "#1c3a24", "#2c6e3a");
+        pineTree(ctx, ox, oy, false);
+        break;
+      case "pinheiro-neve":
+        treeBase(ctx, ox, oy, "#33506a", "#eef6fb");
+        pineTree(ctx, ox, oy, true);
+        break;
+      case "cacto": {
+        treeBase(ctx, ox, oy, "#8a6a34", "#e8c87a");
+        const pal: CanopyPalette = ["#256b3a", "#35934c", "#55b45e", "#8ad47a"];
+        const column = (x: number, y: number, w: number, h: number) => {
+          px(ctx, x, y, w, h, pal[1]);
+          px(ctx, x, y, 2, h, pal[2]); // luz
+          px(ctx, x + w - 2, y, 2, h, pal[0]); // sombra
+          blob(ctx, x + w / 2, y + 1, w / 2, 3, pal[1]); // topo redondo
+          blob(ctx, x + w / 2 - 1, y, w / 3, 2, pal[3]);
+          for (let ry = y + 4; ry < y + h - 2; ry += 5) {
+            px(ctx, x + 3, ry, 1, 1, "#e8f2c8"); // espinho
+            px(ctx, x + w - 4, ry + 2, 1, 1, "#e8f2c8");
+          }
+          px(ctx, x + Math.floor(w / 2), y + 3, 1, h - 5, pal[0]); // sulco
+        };
+        // Braços com cotovelo antes da coluna principal.
+        px(ctx, ox + 6, oy + 30, 8, 5, pal[1]);
+        column(ox + 6, oy + 16, 6, 18);
+        px(ctx, ox + 18, oy + 36, 8, 5, pal[1]);
+        column(ox + 20, oy + 22, 6, 18);
+        column(ox + 12, oy + 10, 9, 52);
+        // Flor no topo + botão no braço.
+        px(ctx, ox + 14, oy + 6, 5, 4, "#e86a8a");
+        px(ctx, ox + 15, oy + 5, 3, 2, "#f29ab4");
+        px(ctx, ox + 16, oy + 7, 1, 2, "#f6c453");
+        px(ctx, ox + 7, oy + 13, 3, 3, "#e86a8a");
+        // Pedrinhas na base.
+        px(ctx, ox + 7, oy + 60, 4, 3, "#9a8a72");
+        px(ctx, ox + 22, oy + 61, 5, 2, "#7d6c56");
+        break;
+      }
+      case "seca": {
+        treeBase(ctx, ox, oy, "#4a3a28", "#8a6a42");
+        treeTrunk(ctx, ox, oy, { top: 30, pale: true });
+        const mid = "#7d6a52";
+        const dark = "#4e4234";
+        // Galharia nua e retorcida, pontas finas.
+        limb(ctx, ox + 15, oy + 32, -10, -14, 4, mid, dark);
+        limb(ctx, ox + 5, oy + 18, -3, -9, 2, mid, dark);
+        limb(ctx, ox + 8, oy + 24, -6, -4, 2, mid, dark);
+        limb(ctx, ox + 17, oy + 30, 10, -16, 4, mid, dark);
+        limb(ctx, ox + 27, oy + 14, 3, -8, 2, mid, dark);
+        limb(ctx, ox + 24, oy + 20, 6, -3, 2, mid, dark);
+        limb(ctx, ox + 16, oy + 30, 1, -20, 3, mid, dark);
+        limb(ctx, ox + 17, oy + 12, -5, -7, 2, mid, dark);
+        limb(ctx, ox + 17, oy + 12, 5, -6, 2, mid, dark);
+        // Oco no tronco + últimas folhas mortas.
+        blob(ctx, ox + 16, oy + 46, 1.8, 2.8, "#2c2118");
+        px(ctx, ox + 15, oy + 43, 2, 1, "#c4b096");
+        for (const [lx, ly] of [[6, 16], [25, 18], [14, 8], [20, 26]] as const) {
+          px(ctx, ox + lx, oy + ly, 3, 2, "#b07a3a");
+        }
+        break;
+      }
+      case "salgueiro": {
+        treeBase(ctx, ox, oy, "#24382a", "#5d7f42");
+        treeTrunk(ctx, ox, oy, { top: 36, lean: -2 });
+        const pal: CanopyPalette = ["#2c4a2c", "#4a7a42", "#74a85c", "#a8cc82"];
+        leafCluster(ctx, ox + 16, oy + 14, 13, 11, pal, 21);
+        leafCluster(ctx, ox + 9, oy + 20, 7.5, 8, pal, 22);
+        leafCluster(ctx, ox + 23, oy + 20, 7.5, 8, pal, 23);
+        // Cortina de ramos pendentes com pontas claras balançando.
+        for (let i = 0; i < 11; i++) {
+          const sx = ox + 2 + i * 2.8;
+          const len = 18 + tileHash(i, 7, 29) * 16;
+          const sway = (tileHash(i, 11, 29) - 0.5) * 4;
+          for (let s = 0; s < len; s += 3) {
+            const t = s / len;
+            px(ctx, sx + sway * t * t, oy + 18 + s, 2, 3,
+              i % 2 === 0 ? pal[1] : pal[0]);
+          }
+          px(ctx, sx + sway, oy + 18 + len, 2, 3, pal[3]); // ponta na luz
+        }
+        break;
+      }
+      case "frutifera": {
+        treeBase(ctx, ox, oy, "#2c4a24", "#7ab856");
+        treeTrunk(ctx, ox, oy, { top: 38 });
+        const pal: CanopyPalette = ["#25602c", "#43923e", "#6fbc52", "#a4d97a"];
+        leafCluster(ctx, ox + 16, oy + 20, 13, 14, pal, 31);
+        leafCluster(ctx, ox + 8.5, oy + 27, 7.5, 9, pal, 32);
+        leafCluster(ctx, ox + 23.5, oy + 27, 7.5, 9, pal, 33);
+        leafCluster(ctx, ox + 13, oy + 12, 9, 8, pal, 34);
+        // Frutas em cachos com brilho + flores rosadas esparsas.
+        const fruits: readonly [number, number][] = [
+          [8, 20], [13, 14], [20, 17], [25, 25], [10, 30],
+          [17, 26], [6, 27], [22, 33], [14, 34], [26, 18], [18, 9],
+        ];
+        fruits.forEach(([fx, fy], i) => {
+          px(ctx, ox + fx, oy + fy, 3, 3, i % 3 === 0 ? "#f29a3c" : "#d63c2e");
+          px(ctx, ox + fx, oy + fy, 1, 1, "#ffe0b0");
+          px(ctx, ox + fx + 1, oy + fy - 1, 1, 1, pal[2]); // cabinho
+        });
+        for (const [fx, fy] of [[11, 17], [23, 13], [7, 33]] as const) {
+          px(ctx, ox + fx, oy + fy, 2, 2, "#f2b8c8");
+        }
+        break;
+      }
+      case "outono": {
+        treeBase(ctx, ox, oy, "#5a3418", "#e08a34");
+        treeTrunk(ctx, ox, oy, { top: 36 });
+        const pal: CanopyPalette = ["#7a3418", "#c45a24", "#e88a34", "#f6bc4e"];
+        leafCluster(ctx, ox + 16, oy + 19, 13, 14, pal, 41);
+        leafCluster(ctx, ox + 8.5, oy + 26, 7.5, 9, pal, 42);
+        leafCluster(ctx, ox + 23.5, oy + 25, 7.5, 9, pal, 43);
+        leafCluster(ctx, ox + 12, oy + 10, 8, 7, pal, 44);
+        // Folhas caindo + monte de folhas na base.
+        for (const [lx, ly] of [[5, 38], [24, 42], [13, 46], [27, 34], [8, 50]] as const) {
+          px(ctx, ox + lx, oy + ly, 3, 2, "#e07c2e");
+          px(ctx, ox + lx + 1, oy + ly - 1, 1, 1, "#f6bc4e");
+        }
+        blob(ctx, ox + 16, oy + 61, 11, 2.6, "#b05a24");
+        blob(ctx, ox + 13, oy + 60, 7, 2, "#e08a34");
+        break;
+      }
+      case "carvalho":
+      default: {
+        treeBase(ctx, ox, oy, "#22401f", "#69b84a");
+        treeTrunk(ctx, ox, oy, { top: 38 });
+        const pal: CanopyPalette = ["#1f5226", "#357a34", "#55a844", "#8ad45e"];
+        // Copa grande em camadas: fundo escuro, massa, coroa na luz.
+        leafCluster(ctx, ox + 16, oy + 21, 13.5, 15, pal, 51);
+        leafCluster(ctx, ox + 8.5, oy + 28, 7.5, 9, pal, 52);
+        leafCluster(ctx, ox + 23.5, oy + 28, 7.5, 9, pal, 53);
+        leafCluster(ctx, ox + 12, oy + 11, 10, 8, pal, 54);
+        leafCluster(ctx, ox + 21, oy + 14, 8, 7, pal, 55);
+        // Bolotas e musgo no tronco.
+        for (const [ax, ay] of [[10, 24], [21, 20], [15, 30], [25, 32]] as const) {
+          px(ctx, ox + ax, oy + ay, 2, 3, "#a4713f");
+          px(ctx, ox + ax, oy + ay, 2, 1, "#6e4c2a");
+        }
+        px(ctx, ox + 13, oy + 50, 2, 6, "#4c7a3a");
+        px(ctx, ox + 18, oy + 54, 2, 4, "#3a6330");
+        break;
       }
     }
+    ctx.restore();
   }
 }
 
@@ -925,6 +1320,7 @@ function paintBuildings(ctx: Ctx2D): void {
   }
 }
 
+
 function utilFrame(kind: UtilKind): Rectangle {
   const i = UTIL[kind];
   return new Rectangle(
@@ -934,10 +1330,106 @@ function utilFrame(kind: UtilKind): Rectangle {
   );
 }
 
+// ------------------------------------------ utilidades de ambiente
+// Sombra/brilho/névoa/disco/faísca novos, desenhados em branco ou
+// preto com alpha e coloridos via tint no renderer. A célula
+// branca NÃO muda: é o corpo tintado de NPC/animal (e barras e
+// bandeiras), preservada exatamente como estava.
+function paintUtils(ctx: Ctx2D): void {
+  const cell = (kind: UtilKind): { x: number; y: number } => {
+    const f = utilFrame(kind);
+    return { x: f.x, y: f.y };
+  };
+  const radial = (
+    cx: number, cy: number, r: number,
+    stops: readonly [number, string][],
+  ): CanvasGradient => {
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    for (const [at, color] of stops) g.addColorStop(at, color);
+    return g;
+  };
+
+  // Branco chapado (tint faz o resto) — célula do NPC/animal.
+  let c = cell("white");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
+
+  // Sombra de contato: núcleo denso + halo macio, elipse achatada
+  // com leve deslocamento p/ a direita (luz vem da esquerda).
+  c = cell("shadow");
+  ctx.save();
+  ctx.translate(c.x + 17, c.y + 16);
+  ctx.scale(1, 0.42);
+  ctx.fillStyle = radial(0, 0, 16, [
+    [0, "rgba(16,20,28,0.62)"],
+    [0.45, "rgba(16,20,28,0.42)"],
+    [0.78, "rgba(16,20,28,0.16)"],
+    [1, "rgba(16,20,28,0)"],
+  ]);
+  ctx.fillRect(-16, -16, TILE_PX, TILE_PX);
+  ctx.restore();
+
+  // Brilho de tocha/sol: núcleo quente quase sólido, queda suave
+  // em duas etapas (halo interno + auréola) sem borda dura.
+  c = cell("glow");
+  ctx.fillStyle = radial(c.x + 16, c.y + 16, 16, [
+    [0, "rgba(255,255,255,1)"],
+    [0.18, "rgba(255,255,255,0.82)"],
+    [0.42, "rgba(255,255,255,0.42)"],
+    [0.72, "rgba(255,255,255,0.14)"],
+    [1, "rgba(255,255,255,0)"],
+  ]);
+  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
+
+  // Névoa: véu uniforme e macio, sem nuvens nem lóbulos — o
+  // renderer assa o degradê de distância por chunk e esta célula
+  // é o placeholder de mesma leitura (alpha alto até a borda).
+  c = cell("fog");
+  ctx.fillStyle = radial(c.x + 16, c.y + 16, 23, [
+    [0, "rgba(255,255,255,1)"],
+    [0.55, "rgba(255,255,255,0.96)"],
+    [0.85, "rgba(255,255,255,0.88)"],
+    [1, "rgba(255,255,255,0.8)"],
+  ]);
+  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
+
+  // Disco de partícula: centro sólido com borda dissolvendo
+  // (neve, espuma, fumaça, chama de tocha via tint).
+  c = cell("disc");
+  ctx.fillStyle = radial(c.x + 16, c.y + 16, 15, [
+    [0, "rgba(255,255,255,1)"],
+    [0.55, "rgba(255,255,255,0.95)"],
+    [0.82, "rgba(255,255,255,0.55)"],
+    [1, "rgba(255,255,255,0)"],
+  ]);
+  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
+
+  // Faísca: estrela de 4 pontas com núcleo brilhante e halo curto
+  // (vaga-lume, brilho de minério, magia).
+  c = cell("spark");
+  ctx.fillStyle = radial(c.x + 16, c.y + 16, 10, [
+    [0, "rgba(255,255,255,0.75)"],
+    [1, "rgba(255,255,255,0)"],
+  ]);
+  ctx.fillRect(c.x + 6, c.y + 6, 20, 20);
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.moveTo(c.x + 16, c.y + 1);
+  ctx.quadraticCurveTo(c.x + 18, c.y + 14, c.x + 31, c.y + 16);
+  ctx.quadraticCurveTo(c.x + 18, c.y + 18, c.x + 16, c.y + 31);
+  ctx.quadraticCurveTo(c.x + 14, c.y + 18, c.x + 1, c.y + 16);
+  ctx.quadraticCurveTo(c.x + 14, c.y + 14, c.x + 16, c.y + 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c.x + 16, c.y + 16, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 /**
  * Pinta o atlas inteiro num canvas 2D. Exportado para o bake de
- * chunk desenhar tiles com drawImage a partir do mesmo canvas
- * (sem reler pixel a pixel) e para testes/preview fora do Pixi.
+ * chunk desenhar tiles/árvores com drawImage a partir do mesmo
+ * canvas e para testes/preview fora do Pixi.
  */
 export function paintAtlasCanvas(): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
@@ -964,83 +1456,9 @@ export function paintAtlasCanvas(): HTMLCanvasElement {
   });
   ctx.putImageData(img, 0, 0);
 
-  const cell = (kind: UtilKind) => {
-    const f = utilFrame(kind);
-    return { x: f.x, y: f.y };
-  };
-
-  // Branco chapado (tint faz o resto).
-  let c = cell("white");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
-
-  // Sombra elíptica macia.
-  c = cell("shadow");
-  let grad = ctx.createRadialGradient(
-    c.x + 16, c.y + 16, 2, c.x + 16, c.y + 16, 15,
-  );
-  grad.addColorStop(0, "rgba(20,14,8,0.55)");
-  grad.addColorStop(0.7, "rgba(20,14,8,0.28)");
-  grad.addColorStop(1, "rgba(20,14,8,0)");
-  ctx.save();
-  ctx.translate(c.x + 16, c.y + 16);
-  ctx.scale(1, 0.45);
-  ctx.translate(-(c.x + 16), -(c.y + 16));
-  ctx.fillStyle = grad;
-  ctx.fillRect(c.x, c.y - 16, TILE_PX, TILE_PX * 2);
-  ctx.restore();
-
-  // Brilho radial (tocha/sol): centro quente, borda some.
-  c = cell("glow");
-  grad = ctx.createRadialGradient(c.x + 16, c.y + 16, 1, c.x + 16, c.y + 16, 16);
-  grad.addColorStop(0, "rgba(255,255,255,0.95)");
-  grad.addColorStop(0.35, "rgba(255,255,255,0.45)");
-  grad.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
-
-  // Névoa SEM nuvens: degradê radial suave e uniforme (nada de
-  // manchas/lóbulos). O renderer assa o degradê por chunk a partir
-  // do campo de distância das áreas desbloqueadas; esta célula é o
-  // placeholder/gradiente base de mesma cor.
-  c = cell("fog");
-  grad = ctx.createRadialGradient(c.x + 16, c.y + 16, 2, c.x + 16, c.y + 16, 23);
-  grad.addColorStop(0, "rgba(255,255,255,1)");
-  grad.addColorStop(0.7, "rgba(255,255,255,0.92)");
-  grad.addColorStop(1, "rgba(255,255,255,0.78)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
-
-  // Disco macio (partícula).
-  c = cell("disc");
-  grad = ctx.createRadialGradient(c.x + 16, c.y + 16, 4, c.x + 16, c.y + 16, 15);
-  grad.addColorStop(0, "rgba(255,255,255,1)");
-  grad.addColorStop(0.75, "rgba(255,255,255,0.85)");
-  grad.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(c.x, c.y, TILE_PX, TILE_PX);
-
-  // Faísca em losango.
-  c = cell("spark");
-  ctx.fillStyle = "#ffffff";
-  ctx.beginPath();
-  ctx.moveTo(c.x + 16, c.y + 3);
-  ctx.lineTo(c.x + 20, c.y + 16);
-  ctx.lineTo(c.x + 16, c.y + 29);
-  ctx.lineTo(c.x + 12, c.y + 16);
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = 0.55;
-  ctx.beginPath();
-  ctx.moveTo(c.x + 3, c.y + 16);
-  ctx.lineTo(c.x + 16, c.y + 12);
-  ctx.lineTo(c.x + 29, c.y + 16);
-  ctx.lineTo(c.x + 16, c.y + 20);
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
+  paintUtils(ctx);
   paintTrees(ctx);
+  ctx.globalAlpha = 1;
   paintBuildings(ctx);
   return canvas;
 }
@@ -1054,7 +1472,7 @@ export interface TileAtlas {
   tiles: Record<TileKind, Texture>;
   /** Sub-texturas utilitárias (branco/sombra/brilho/névoa/...). */
   util: Record<UtilKind, Texture>;
-  /** Árvores blocadas detalhadas (mesma fonte: lote preservado). */
+  /** Árvores volumétricas (mesma fonte: lote preservado). */
   trees: Record<TreeKind, Texture>;
   /** Construções por tipo do catálogo (mesma fonte: 1 sprite/obra). */
   buildings: Record<string, Texture>;
@@ -1062,10 +1480,9 @@ export interface TileAtlas {
 }
 
 /**
- * Cria o atlas Pixi: nearest (pixel blocado nítido, identidade
- * Minecraft/Terraria aprovada), mipmap p/ minificar no zoom out
- * sem cintilar, clamp-to-edge (sem sangria entre células vizinhas
- * além do mipmap — o bake de chunk usa o canvas, não UV repetido).
+ * Cria o atlas Pixi: nearest (bloco nítido), mipmap p/ minificar
+ * no zoom out sem cintilar, clamp-to-edge. Configuração mantida
+ * p/ construções e NPCs renderizarem exatamente como antes.
  */
 export function createTileAtlas(): TileAtlas {
   const canvas = paintAtlasCanvas();

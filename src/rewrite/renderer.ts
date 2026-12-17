@@ -1,44 +1,24 @@
-// Renderer PixiJS da reescrita do Maloria (Rust + PixiJS).
+// Renderer PixiJS do Maloria (Rust + PixiJS) — apresentação refeita
+// do zero (2026-12-17): mundo com profundidade (hillshade por
+// elevação, sombras longas que giram com o sol, volume em NPCs e
+// construções sem tocar nas texturas deles), luz quente/fria por
+// hora com grade de cor + vinheta cinematográfica, névoa em degradê
+// orgânico, partículas ambiente (pólen/folhas/vagalumes/chuva/neve),
+// água com brilho de sol e correnteza, câmera suave com inércia,
+// leve inclinação e dolly cinematográfico (grade/construção
+// intactas: screenToWorld inverte a inclinação), tela inicial e
+// criação cinematográficas em parallax sobre a UI existente,
+// transições suaves, feedback de clique/construção/contratação,
+// sons sintetizados (UI + ambiente, espírito Dungeons) respeitando
+// o setting, e recompensa de loot ao concluir objetivo/subir de era
+// (detectado pelo state.nextStep/era e por toast).
 //
-// O Rust é dono da simulação e dos menus (ops 1-6 via bridge); este
-// arquivo é dono da apresentação e da entrada:
-//   - app Pixi fullscreen responsivo (celular/tablet/PC), DPR com
-//     teto de pixels p/ tela grande, resize sem piscar;
-//   - câmera pan/pinça/roda com limites, zoom out liso;
-//   - mundo por chunk (320 un.) assado em textura a partir do atlas
-//     único (textures.ts); bioma/rio vêm do worldgen fino
-//     (climateAt/biomeAt/riverAt de src/rewrite/worldgen.ts — a mesma
-//     fonte que o Rust porta — com o seedHash do state), nunca de
-//     fórmula local divergente; névoa Silent Hill em camada única
-//     que recua perto de capital/estradas/claims;
-//   - rio animado, construções blocadas com telhado, NPC quadrado
-//     andando, animais menores que humanos, estradas/cercas/muros
-//     com portão, território/fronteira, noite/tochas, partículas —
-//     tudo em lote (ParticleContainer/sprites do mesmo atlas) com
-//     tetos por zoom e pools reutilizados (sem alocação por quadro
-//     no caminho quente);
-//   - ferramentas selecionar/construir/campo/estrada/cerca/demolir;
-//   - loop de tempo por velocidade (tick em lote, sem travar),
-//     toast discreto, autosave periódico;
-//   - UI dos nós Rust (ui.ts) com X fixo, alvos >= 48px, safe-area
-//     e state.nextStep no HUD; se op4 falhar, UI local de emergência
-//     (nunca tela preta);
-//   - tela inicial "Amanhecer no reino" e criação de reino próprias
-//     em Pixi (céu/castelo/árvores/tochas desenhados, sem imagem;
-//     card do salvo + próximo objetivo; campos com input HTML
-//     sobreposto p/ o teclado virtual, sem window.prompt).
-//
-// Contrato com o integrador/bridge:
-//   startRewrite(root, host) — host.call(op, input) chama o Rust:
-//     1 new{seed,kingdom,king}->{state}
-//     2 tick{state,days}->{state,messages}
-//     3 action{state,action:{kind,args}}->{state,message,ok}
-//     4 ui{state,screen,viewport,selected}->{nodes}
-//     5 save{state}->{save}   6 load{save}->{state}
-//   Ações de UI especiais tratadas aqui: screen:<nome>,
-//   speed:<0|1|2|4|12|30>, save, load, new_game,
-//   tool:<build:tipo|road|field|fence|demolish|select>, close_menu.
-//   Qualquer outra action vai para op3 com os args do nó.
+// O Rust é dono da simulação e dos menus (ops 1-7 via bridge); este
+// arquivo é dono da apresentação e da entrada. Mecânicas e save
+// intactos. Contrato: startRewrite(root, host), host.call(op, input):
+//   1 new 2 tick 3 action 4 ui 5 save 6 load 7 validate.
+// Ações especiais aqui: screen:<nome>, speed:<n>, save, load,
+// new_game, tool:<...>, close_menu; o resto vai para op3.
 
 import "pixi.js/unsafe-eval";
 import {
@@ -101,6 +81,55 @@ const BAKE_PER_FRAME = 3;
 const PIXEL_BUDGET = 3_400_000; // teto de backing p/ tela grande
 const SPEEDS = [0, 1, 2, 4, 12, 30];
 const DAYS_PER_SEC_AT_X1 = 1 / DAY_LENGTH_SECONDS; // 1 dia = 10 min reais no ×1
+const CAM_TILT = 0.945; // inclinação leve da câmera (profundidade)
+const smooth = (t: number) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); };
+const mixColor = (a: number, b: number, t: number): number => {
+  const r = Math.round(lerp((a >> 16) & 255, (b >> 16) & 255, t));
+  const g = Math.round(lerp((a >> 8) & 255, (b >> 8) & 255, t));
+  const bl = Math.round(lerp(a & 255, b & 255, t));
+  return (r << 16) | (g << 8) | bl;
+};
+
+/** Luz do reino por hora: sol, sombra longa, quente/frio, noite. */
+interface LightRig {
+  hour: number; bucket: number; // 0 madrugada 1 manhã 2 meio-dia 3 tarde 4 entardecer 5 noite
+  sunX: number; sunY: number; // direção da sombra (unitária aprox.)
+  shadowLen: number; shadowAlpha: number;
+  warm: number; cool: number; night: number; dusk: number;
+  wash: number; washAlpha: number; fogTint: number;
+}
+function lightForHour(hour: number): LightRig {
+  const h = ((hour % 24) + 24) % 24;
+  // arco do sol 5h30–19h30: azimute leste->oeste, altura em sino
+  const dayT = clamp((h - 5.5) / 14, 0, 1);
+  const elev = Math.sin(dayT * Math.PI); // 0 nascer/pôr, 1 meio-dia
+  const night = h >= 19.5 || h < 5 ? 1
+    : h > 17 ? smooth((h - 17) / 2.5)
+    : h < 7.5 ? 1 - smooth((h - 5) / 2.5) : 0;
+  const dusk = Math.max(
+    h > 16 && h < 20 ? Math.sin(((h - 16) / 4) * Math.PI) : 0,
+    h > 4.5 && h < 8.5 ? Math.sin(((h - 4.5) / 4) * Math.PI) : 0,
+  );
+  const warm = clamp(dusk * 0.9 + (h > 8 && h < 17 ? 0.18 : 0), 0, 1);
+  const cool = clamp(night * 0.9 + (h >= 5 && h < 8 ? 0.35 : 0), 0, 1);
+  const bucket = night > 0.75 ? 5 : h < 8 ? 0 : h < 11 ? 1
+    : h < 15 ? 2 : h < 17.5 ? 3 : 4;
+  // sombra aponta p/ longe do sol e alonga com sol baixo
+  const az = lerp(-0.92, 0.92, dayT);
+  const len = night > 0.75 ? 0.25 : lerp(1.55, 0.42, elev);
+  return {
+    hour: h, bucket,
+    sunX: az, sunY: 0.34 + (1 - elev) * 0.3,
+    shadowLen: len,
+    shadowAlpha: night > 0.75 ? 0.16 : lerp(0.42, 0.3, elev),
+    warm, cool, night, dusk,
+    wash: mixColor(0x1a2a5e, 0xff9a4a, warm),
+    washAlpha: Math.max(night * 0.46, dusk * 0.16, cool * 0.1),
+    fogTint: mixColor(
+      mixColor(0xffffff, 0xffd9b0, warm * 0.55),
+      0x8fa3c8, night * 0.75),
+  };
+}
 
 interface BuildingView {
   type: string; x: number; y: number; built: number; level: number;
@@ -412,9 +441,6 @@ class StateView {
   chunkOrigin(cx: number, cy: number): [number, number] {
     return [cx * CHUNK - this.chunkOffsetX, cy * CHUNK - this.chunkOffsetY];
   }
-  isExploredAt(x: number, y: number): boolean {
-    return this.explored.has(this.chunkKeyAt(x, y));
-  }
 }
 
 // --------------------------------------------------------- mundo
@@ -516,8 +542,9 @@ function flushPool(pool: ParticlePool): void {
 }
 
 interface BuildingSprite {
-  root: Container; shadow: Sprite; body: Sprite; banner: Sprite;
-  barBg: Sprite; bar: Sprite; sig: string;
+  root: Container; shadow: Sprite; rim: Sprite; body: Sprite;
+  banner: Sprite; barBg: Sprite; bar: Sprite; sig: string;
+  w: number; h: number;
 }
 
 class WorldRenderer {
@@ -547,8 +574,36 @@ class WorldRenderer {
   private unlockRects: [number, number][] = []; // origem do chunk
   private frame = 0;
   private waterAt = 0;
-  private anchors: [number, number][] = [[700, 530]];
   private jobBag: number[] = [0x9a8a72];
+  light: LightRig = lightForHour(9);
+  /** Troca a luz; bucket novo reassenta sombras do chão/obras. */
+  setLight(hour: number): void {
+    const next = lightForHour(hour);
+    const bucketChanged = next.bucket !== this.light.bucket;
+    this.light = next;
+    if (bucketChanged) {
+      this.redrawGround();
+      this.applyBuildingLight();
+    }
+  }
+  /** Sombra longa + rim quente/frio nas obras (textura intacta). */
+  applyBuildingLight(): void {
+    const L = this.light;
+    for (const b of this.buildingPool) {
+      if (!b.root.visible) continue;
+      const stretch = 1 + L.shadowLen * 0.85;
+      b.shadow.position.set(
+        L.sunX * b.h * 0.34 * L.shadowLen, 5 + L.sunY * b.h * 0.1);
+      b.shadow.width = b.w * 1.28 * stretch;
+      b.shadow.height = 17 + L.shadowLen * 7;
+      b.shadow.skew.x = -L.sunX * 0.38 * L.shadowLen;
+      b.shadow.alpha = 0.35 + L.shadowAlpha;
+      b.rim.alpha = Math.max(L.dusk * 0.34, L.warm * 0.1)
+        * (b.body.alpha >= 1 ? 1 : 0.4);
+      b.rim.tint = L.night > 0.5 ? 0x9db8ff : 0xffb45e;
+      b.rim.position.set(-L.sunX * 3.2, -2.4);
+    }
+  }
 
   constructor(private atlas: TileAtlas) {
     this.world.addChild(
@@ -557,13 +612,13 @@ class WorldRenderer {
       this.fogLayer, this.ghostGfx,
     );
     this.buildingLayer.addChild(this.buildingSprites);
-    this.shadowPool = makePool(this.buildingLayer, 260, atlas.util.shadow);
+    this.shadowPool = makePool(this.buildingLayer, 430, atlas.util.shadow);
     // ordem: sombras -> obras -> animais -> NPCs (sem sortable:
     // pool de partículas nunca disputa z com sprite de obra)
     this.buildingLayer.setChildIndex(this.shadowPool.container, 0);
     this.buildingLayer.setChildIndex(this.buildingSprites, 1);
     this.animalPool = makePool(this.buildingLayer, 110 * 4, atlas.util.white);
-    this.npcPool = makePool(this.buildingLayer, 170 * 6, atlas.util.white);
+    this.npcPool = makePool(this.buildingLayer, 170 * 9, atlas.util.white);
     this.glowPool = makePool(this.glowWorld, 140, atlas.util.glow);
     this.fogLayer.eventMode = "none";
     this.world.eventMode = "none";
@@ -674,7 +729,6 @@ class WorldRenderer {
         if (this.unlockSegments.length > 420) break;
       }
     }
-    void roadR;
     this.unlockRects = [];
     for (const key of s.explored.keys()) {
       const m = /^(-?\d+),(-?\d+)$/.exec(key);
@@ -768,13 +822,20 @@ class WorldRenderer {
       for (let i = 0; i < N; i++) {
         const x = ox + (i / (N - 1)) * CHUNK;
         const y = oy + (j / (N - 1)) * CHUNK;
-        const a = this.fogAlphaAt(x, y, feat);
+        // borda orgânica: ruído de valor suave morde o degradê,
+        // névoa respira em fiapos em vez de círculo perfeito
+        const n1 = tileHash(Math.floor(x / 150), Math.floor(y / 150), 913);
+        const n2 = tileHash(Math.floor(x / 64), Math.floor(y / 64), 517);
+        const wisp = (n1 - 0.5) * 0.34 + (n2 - 0.5) * 0.14;
+        const base = this.fogAlphaAt(x, y, feat);
+        const a = clamp(base + wisp * clamp(base * 2.2, 0, 1)
+          * (1 - base), 0, 0.99);
         const o = (j * N + i) * 4;
-        // perto: véu claro; longe: cinza-azulado denso (Silent Hill)
-        img.data[o] = Math.round(lerp(222, 172, a));
-        img.data[o + 1] = Math.round(lerp(228, 186, a));
-        img.data[o + 2] = Math.round(lerp(226, 196, a));
-        img.data[o + 3] = Math.round(a * 255);
+        // perto: véu perolado; longe: azul-ardósia denso e frio
+        img.data[o] = Math.round(lerp(232, 148, a));
+        img.data[o + 1] = Math.round(lerp(234, 166, a));
+        img.data[o + 2] = Math.round(lerp(228, 188, a));
+        img.data[o + 3] = Math.round(Math.pow(a, 0.92) * 255);
       }
     }
     sctx.putImageData(img, 0, 0);
@@ -826,14 +887,85 @@ class WorldRenderer {
           tx * TILE, ty * TILE, TILE + 1, TILE + 1,
         );
         const h = tileHash(tx + entry.cx * 31, ty + entry.cy * 57, s.seedNum + 9);
-        // variação tonal por tile (quebra a repetição, custo zero)
-        if (h > 0.72) {
-          ctx.fillStyle = h > 0.86 ? "rgba(255,246,200,0.10)" : "rgba(30,40,20,0.10)";
+        // Profundidade: hillshade pela elevação do worldgen —
+        // encosta virada p/ o sol clareia, a oposta escurece e a
+        // face sul de um degrau vira sombra de barranco.
+        const cl = worldgenClimateAt(s.seedHashNum,
+          wx + s.chunkOffsetX, wy + s.chunkOffsetY);
+        const clS = worldgenClimateAt(s.seedHashNum,
+          wx + s.chunkOffsetX, wy + 110 + s.chunkOffsetY);
+        const clE = worldgenClimateAt(s.seedHashNum,
+          wx + 110 + s.chunkOffsetX, wy + s.chunkOffsetY);
+        const shadeAmt = clamp(
+          (cl.elev - clS.elev) * 3.4
+          + (clE.elev - cl.elev) * 2.6 * this.light.sunX,
+          -0.34, 0.3);
+        if (info.kind !== "agua") {
+          if (shadeAmt > 0.03) {
+            ctx.fillStyle = `rgba(255,240,200,${(shadeAmt * 0.5).toFixed(3)})`;
+            ctx.fillRect(tx * TILE, ty * TILE, TILE + 1, TILE + 1);
+          } else if (shadeAmt < -0.03) {
+            ctx.fillStyle = `rgba(16,26,34,${(-shadeAmt * 0.62).toFixed(3)})`;
+            ctx.fillRect(tx * TILE, ty * TILE, TILE + 1, TILE + 1);
+          }
+          if (cl.elev - clS.elev > 0.055) { // face do barranco
+            ctx.fillStyle = "rgba(28,32,30,0.42)";
+            ctx.fillRect(tx * TILE, ty * TILE + TILE - 7, TILE + 1, 7);
+            ctx.fillStyle = "rgba(255,244,210,0.20)";
+            ctx.fillRect(tx * TILE, ty * TILE + TILE - 9, TILE + 1, 2);
+          }
+          // manchas largas de tom (ruído de valor): chão vivo
+          const blotch = tileHash(Math.floor(wx / 170), Math.floor(wy / 170), 331);
+          if (blotch > 0.62) {
+            ctx.fillStyle = blotch > 0.82
+              ? "rgba(255,248,205,0.07)" : "rgba(24,44,26,0.08)";
+            ctx.beginPath();
+            ctx.ellipse(tx * TILE + 16, ty * TILE + 16, 30, 19,
+              blotch * 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          // relevo miúdo: luz no topo do tile, sombra no pé
+          ctx.fillStyle = "rgba(255,250,225,0.06)";
+          ctx.fillRect(tx * TILE, ty * TILE, TILE + 1, 3);
+          ctx.fillStyle = "rgba(10,20,16,0.09)";
+          ctx.fillRect(tx * TILE, ty * TILE + TILE - 3, TILE + 1, 3);
+        } else {
+          // água com profundidade: véu azul-escuro + brilho de sol
+          const deep = clamp(0.16 + (0.42 - cl.elev) * 0.5, 0.1, 0.4);
+          ctx.fillStyle = `rgba(10,52,96,${deep.toFixed(3)})`;
+          ctx.fillRect(tx * TILE, ty * TILE, TILE + 1, TILE + 1);
+          if (h > 0.42) {
+            ctx.fillStyle = `rgba(255,246,214,${(0.24 + h * 0.3).toFixed(3)})`;
+            ctx.fillRect(tx * TILE + 3 + h * 15, ty * TILE + 6 + h * 13,
+              6 + h * 8, 2);
+          }
+          if (h > 0.78) {
+            ctx.fillStyle = "rgba(190,232,255,0.4)";
+            ctx.fillRect(tx * TILE + 6 + h * 10, ty * TILE + 20, 7, 2);
+          }
+        }
+        if (h > 0.72 && info.kind !== "agua") {
+          ctx.fillStyle = h > 0.86 ? "rgba(255,246,200,0.08)" : "rgba(30,40,20,0.08)";
           ctx.fillRect(tx * TILE, ty * TILE, TILE, TILE);
         }
-        if (info.kind === "agua" && h > 0.55) {
-          ctx.fillStyle = "rgba(255,255,255,0.35)";
-          ctx.fillRect(tx * TILE + 4 + h * 14, ty * TILE + 8 + h * 12, 9, 2);
+        // dispersão: pedrinhas e tufos com sombra própria
+        if (info.kind === "grama" && h > 0.8) {
+          const gx = tx * TILE + 6 + h * 18, gy = ty * TILE + 10 + h * 14;
+          ctx.fillStyle = "rgba(20,34,20,0.35)";
+          ctx.fillRect(gx + 1, gy + 3, 7, 2);
+          ctx.fillStyle = "rgba(70,130,58,0.9)";
+          ctx.fillRect(gx, gy - 4, 2, 7);
+          ctx.fillRect(gx + 3, gy - 6, 2, 9);
+          ctx.fillRect(gx + 6, gy - 3, 2, 6);
+        }
+        if ((info.kind === "pedra" || info.kind === "pedregulho") && h > 0.66) {
+          const gx = tx * TILE + 5 + h * 16, gy = ty * TILE + 12 + h * 12;
+          ctx.fillStyle = "rgba(18,22,28,0.4)";
+          ctx.beginPath(); ctx.ellipse(gx + 4, gy + 5, 8, 3, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "rgba(168,174,182,0.95)";
+          ctx.beginPath(); ctx.ellipse(gx, gy, 7, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "rgba(235,240,246,0.8)";
+          ctx.beginPath(); ctx.ellipse(gx - 2, gy - 2.4, 3.6, 2.2, 0, 0, Math.PI * 2); ctx.fill();
         }
         // Margem natural: areia clara onde a água encosta na terra,
         // junco verde onde a terra encosta na água.
@@ -886,15 +1018,26 @@ class WorldRenderer {
     // flip/escala/brilho variam por instância sem textura nova.
     trees.sort((a, b) => a.y - b.y);
     const shadowFrame = this.atlas.util.shadow.frame;
+    const L = this.light;
     for (const t of trees) {
       const scale = 0.92 + t.h * 0.34;
       const w = 34 * scale;
       const hgt = 62 * scale;
-      ctx.globalAlpha = 0.8;
-      ctx.drawImage(
-        atlasCanvas, shadowFrame.x, shadowFrame.y, 32, 32,
-        t.x - w * 0.55, t.y - 7, w * 1.1, 13,
-      );
+      // sombra longa: elipse esticada na direção oposta ao sol,
+      // em duas passadas (penumbra larga + núcleo), gira por bucket
+      const shLen = hgt * (0.55 + L.shadowLen * 0.95);
+      const shX = t.x + L.sunX * shLen * 0.52;
+      const shY = t.y + 2 + L.sunY * shLen * 0.3;
+      ctx.save();
+      ctx.translate(shX, shY);
+      ctx.rotate(Math.atan2(L.sunY * 0.55, L.sunX || 0.001));
+      ctx.globalAlpha = 0.34 + L.shadowAlpha * 0.5;
+      ctx.drawImage(atlasCanvas, shadowFrame.x, shadowFrame.y, 32, 32,
+        -shLen / 2, -8 * scale, shLen, 16 * scale);
+      ctx.globalAlpha = 0.3 + L.shadowAlpha * 0.45;
+      ctx.drawImage(atlasCanvas, shadowFrame.x, shadowFrame.y, 32, 32,
+        -shLen * 0.36, -5 * scale, shLen * 0.72, 10 * scale);
+      ctx.restore();
       ctx.globalAlpha = 1;
       const f = this.atlas.trees[t.kind].frame;
       ctx.save();
@@ -908,6 +1051,14 @@ class WorldRenderer {
         -w / 2, -hgt, w, hgt,
       );
       ctx.restore();
+      // contorno de luz na copa (lado do sol), só amanhecer/entardecer
+      if (L.dusk > 0.25) {
+        ctx.fillStyle = `rgba(255,${L.bucket === 0 ? 196 : 164},96,${(L.dusk * 0.4).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(t.x - L.sunX * w * 0.3, t.y - hgt * 0.78,
+          w * 0.2, hgt * 0.2, L.sunX * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     entry.texture?.destroy(true);
     entry.texture = new Texture({
@@ -932,7 +1083,7 @@ class WorldRenderer {
       ...s.fields.map((f) => `f@${Math.round(f.x)},${Math.round(f.y)},${Math.round(f.w)}x${Math.round(f.h)}`),
       ...s.drawings.map((d) => `${d.kind}:${d.points.length}`),
     ].join(";");
-    return `${s.seedHashNum}|${s.season}|${Math.round(s.homeX)},${Math.round(s.homeY)}|${s.chunkOffsetX},${s.chunkOffsetY}|${layout}`;
+    return `${s.seedHashNum}|${s.season}|${this.light.bucket}|${Math.round(s.homeX)},${Math.round(s.homeY)}|${s.chunkOffsetX},${s.chunkOffsetY}|${layout}`;
   }
 
   /**
@@ -989,12 +1140,13 @@ class WorldRenderer {
         }
         if (!entry.fogTexture) {
           entry.fogSprite.texture = this.atlas.util.fog;
-          entry.fogSprite.tint = 0xd4dbd8;
+          entry.fogSprite.tint = this.light.fogTint;
           entry.fogSprite.alpha = clamp(
             this.fogAlphaAt(ox + CHUNK / 2, oy + CHUNK / 2), 0, 0.99,
           );
         } else {
           entry.fogSprite.alpha = 1; // alpha já assado no degradê
+          entry.fogSprite.tint = this.light.fogTint;
         }
       }
     }
@@ -1093,9 +1245,21 @@ class WorldRenderer {
     // Terreno de construção polido: fundação de terra batida com
     // borda de pedras, sombra suave e caminho até a porta — encaixa
     // na grama em vez de ser um quadrado solto no mundo.
+    const L = this.light;
+    const longShadow = (cx: number, baseY: number, w: number, hgt: number) => {
+      const dx = L.sunX * hgt * L.shadowLen * 0.9;
+      const dy = 6 + L.sunY * hgt * 0.22;
+      g.poly([
+        cx - w / 2, baseY - 4, cx + w / 2, baseY - 4,
+        cx + w / 2 + dx, baseY + dy, cx - w / 2 + dx, baseY + dy,
+      ]).fill({ color: 0x14241c, alpha: 0.1 + L.shadowAlpha * 0.34 });
+      g.ellipse(cx + dx * 0.55, baseY + dy * 0.6, w * 0.62, 11)
+        .fill({ color: 0x14241c, alpha: 0.12 + L.shadowAlpha * 0.3 });
+    };
     const foundation = (cx: number, baseY: number, w: number, d: number) => {
       const x = cx - w / 2 - 14, y = baseY - d - 8;
       const fw = w + 28, fh = d + 30;
+      longShadow(cx, baseY + 8, fw * 0.92, d + 34);
       g.roundRect(x + 3, y + 5, fw, fh, 16)
         .fill({ color: 0x2e4020, alpha: 0.28 });
       g.roundRect(x, y, fw, fh, 16)
@@ -1141,6 +1305,7 @@ class WorldRenderer {
 
     // Campos: terra arada com borda natural, fileiras e cultura.
     for (const f of s.fields) {
+      longShadow(f.x + f.w / 2, f.y + f.h + 2, f.w, 26);
       g.roundRect(f.x - 5, f.y - 5, f.w + 10, f.h + 10, 12)
         .fill({ color: 0x5d7d3c, alpha: 0.55 });
       g.roundRect(f.x, f.y, f.w, f.h, 9)
@@ -1153,6 +1318,8 @@ class WorldRenderer {
       const rows = Math.max(3, Math.floor(f.h / 13));
       for (let i = 0; i < rows; i++) {
         const y = f.y + 8 + (i * (f.h - 16)) / Math.max(1, rows - 1);
+        g.moveTo(f.x + 6, y + 3).lineTo(f.x + f.w - 6, y + 3)
+          .stroke({ width: 3 + f.growth * 4, color: 0x3a2812, alpha: 0.4 });
         g.moveTo(f.x + 6, y).lineTo(f.x + f.w - 6, y)
           .stroke({
             width: 3 + f.growth * 4, color: cropColor,
@@ -1217,6 +1384,9 @@ class WorldRenderer {
     for (const d of expanded) {
       const pts = d.points;
       if (d.kind === "estrada" || d.kind === "road") {
+        g.moveTo(pts[0]![0] + L.sunX * 9, pts[0]![1] + 7);
+        for (const [x, y] of pts.slice(1)) g.lineTo(x + L.sunX * 9, y + 7);
+        g.stroke({ width: 27, color: 0x1c2c1c, alpha: 0.16 + L.shadowAlpha * 0.3 });
         g.moveTo(pts[0]![0], pts[0]![1]);
         for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
         g.stroke({ width: 26, color: 0x8a6a45, alpha: 0.95 });
@@ -1268,6 +1438,8 @@ class WorldRenderer {
             if (b - a < 4) return;
             const ax = x0 + ux * a, ay = y0 + uy * a;
             const bx = x0 + ux * b, by = y0 + uy * b;
+            g.moveTo(ax + L.sunX * 12, ay + 8).lineTo(bx + L.sunX * 12, by + 8)
+              .stroke({ width: wall ? 15 : 7, color: 0x16241a, alpha: 0.14 + L.shadowAlpha * 0.34 });
             if (wall) {
               g.moveTo(ax, ay).lineTo(bx, by)
                 .stroke({ width: 15, color: 0x7d8288, alpha: 1 });
@@ -1378,14 +1550,18 @@ class WorldRenderer {
         };
         const root = new Container();
         const shadow = mk(this.atlas.util.shadow);
-        // Corpo: sprite único do atlas (85x96, base em y=90/96).
+        // Corpo: sprite único do atlas (85x96, base em y=90/96),
+        // textura atual intacta; rim é a MESMA textura tingida e
+        // deslocada p/ o lado do sol (volume, não sprite novo).
+        const rim = mk(this.atlas.buildings.casa!, 0.5, 90 / 96);
+        rim.alpha = 0;
         const body = mk(this.atlas.buildings.casa!, 0.5, 90 / 96);
         const banner = mk(this.atlas.util.white, 0, 0);
         const barBg = mk(this.atlas.util.white);
         const bar = mk(this.atlas.util.white);
-        root.addChild(shadow, body, banner, barBg, bar);
+        root.addChild(shadow, rim, body, banner, barBg, bar);
         this.buildingSprites.addChild(root);
-        b = { root, shadow, body, banner, barBg, bar, sig: "" };
+        b = { root, shadow, rim, body, banner, barBg, bar, sig: "", w: 56, h: 46 };
         this.buildingPool.push(b);
       }
     }
@@ -1404,21 +1580,20 @@ class WorldRenderer {
     const sig = `${type}|${Math.round(x)},${Math.round(y)}|${built.toFixed(2)}|${level}|${roofTint}|${scaleMul}`;
     b.root.position.set(x, y);
     b.root.zIndex = y;
+    b.w = w; b.h = h;
     if (sig === b.sig) return;
     b.sig = sig;
-    // Sombra de contato no chão (o sprite já traz a sua; esta
-    // ancora a obra no terreno e cresce com a largura).
-    b.shadow.position.set(2, 5);
-    b.shadow.width = w * 1.3; b.shadow.height = 18 * scaleMul;
-    b.shadow.alpha = 0.7;
     // Sprite do atlas: a arte ocupa ~76% da largura e ~79% da
     // altura da célula; escalar p/ a pegada (w,h) encaixa a obra
     // na fundação sem esticar textura de tile.
     b.body.texture = this.atlas.buildings[type] ?? this.atlas.buildings.casa!;
+    b.rim.texture = b.body.texture;
     const grow = built >= 1 ? 1 : 0.38 + 0.62 * built;
     b.body.position.set(0, 0);
     b.body.width = w * 1.3;
     b.body.height = h * 1.26 * grow;
+    b.rim.width = b.body.width;
+    b.rim.height = b.body.height;
     // Em obra: silhueta sobe com o progresso, cor de canteiro
     // (andaime + barra completam a leitura "construindo").
     b.body.tint = built >= 1 ? 0xffffff : 0xcbb59a;
@@ -1477,6 +1652,7 @@ class WorldRenderer {
       this.placeBuilding("casa", st.x + 54, st.y + 32, 1, 1, st.color, 0.85);
     }
     this.buildingSprites.sortableChildren = true;
+    this.applyBuildingLight();
   }
 
   private redrawLabels(scale: number): void {
@@ -1529,11 +1705,6 @@ class WorldRenderer {
     this.redrawGround();
     this.redrawBuildings();
     const s = this.state;
-    this.anchors = [[s.homeX, s.homeY + 60]];
-    for (const b of s.buildings.slice(0, 60)) this.anchors.push([b.x, b.y + 26]);
-    for (const f of s.fields.slice(0, 24)) {
-      this.anchors.push([f.x + f.w / 2, f.y + f.h + 14]);
-    }
     this.jobBag = [];
     for (const [job, n] of s.jobs) {
       const share = Math.round((n / Math.max(1, s.pop)) * 40);
@@ -1632,12 +1803,15 @@ class WorldRenderer {
         const elder=cohort.role==="famílias"&&j%11===0;
         const hs=child?0.68:elder?0.9:1;
         const body=JOB_COLORS[cohort.role]??this.jobBag[i%this.jobBag.length]!;
-        put(this.shadowPool,this.atlas.util.shadow,x,y+2,17*hs,7,0xffffff,0.7);
+        const L=this.light;
+        put(this.shadowPool,this.atlas.util.shadow,x+L.sunX*11*L.shadowLen,y+2+L.sunY*4,(17+15*L.shadowLen)*hs,7,0xffffff,0.4+L.shadowAlpha);
+        put(this.npcPool,white,x+2.9*hs,y-11*hs-bob,3.4*hs,9*hs,0x141c26,0.28);
         put(this.npcPool,white,x-2.6*hs+swing*0.5,y-3.5*hs,3.6*hs,7*hs,0x4e4234,1);
         put(this.npcPool,white,x+2.6*hs-swing*0.5,y-3.5*hs,3.6*hs,7*hs,0x3e3428,1);
         put(this.npcPool,white,x,y-11*hs-bob,9.5*hs,9*hs,body,1);
         put(this.npcPool,white,x,y-19*hs-bob,7.6*hs,7.6*hs,0xe8b88a,1);
         put(this.npcPool,white,x,y-23.4*hs-bob,9*hs,3.2*hs,i%4===0?0xd9ba6a:0x5d4630,1);
+        if(L.dusk>0.2) put(this.npcPool,white,x-L.sunX*3.6*hs,y-15*hs-bob,2.2*hs,13*hs,0xffb45e,L.dusk*0.5);
         if(night||danger) put(this.glowPool,this.atlas.util.glow,x,y-14,34,34,0xffb45e,0.28);
       }
     }
@@ -1674,7 +1848,10 @@ class WorldRenderer {
         if (!inView(x, y) || this.fogAlphaAt(x, y) > 0.85) continue;
         const graze = Math.sin(time * 0.6 + i * 2.1) > 0.45;
         const flip = Math.cos(t) < 0 ? -1 : 1;
-        put(this.shadowPool, this.atlas.util.shadow, x, y + 2, style.w * 1.15, 6, 0xffffff, 0.65);
+        put(this.shadowPool, this.atlas.util.shadow,
+          x + this.light.sunX * 9 * this.light.shadowLen, y + 2,
+          style.w * (1.15 + this.light.shadowLen * 0.8), 6,
+          0xffffff, 0.38 + this.light.shadowAlpha);
         put(this.animalPool, white, x - style.w * 0.32, y - 2.5, 3, 5, 0x5d4a34, 1);
         put(this.animalPool, white, x + style.w * 0.32, y - 2.5, 3, 5, 0x5d4a34, 1);
         put(this.animalPool, white, x, y - style.h * 0.72, style.w, style.h * 0.82, style.color, 1);
@@ -1743,333 +1920,560 @@ class WorldRenderer {
           + ((time * 22 + h * step) % (step * 0.5));
         if (!this.isWaterAt(px, py)) continue;
         if (this.fogAlphaAt(px, py) > 0.8) continue;
-        const alpha = 0.22 + 0.2 * Math.abs(Math.sin(time * 1.6 + h * 12));
-        g.moveTo(px - 8, py).lineTo(px + 5, py + 4)
-          .stroke({ width: 2.6, color: 0xffffff, alpha });
-        g.moveTo(px + 1, py + 9).lineTo(px + 11, py + 12)
-          .stroke({ width: 2.2, color: 0xbdeaf7, alpha: alpha * 0.8 });
+        const L = this.light;
+        const glint = Math.pow(Math.abs(Math.sin(time * 2.1 + h * 21)), 3);
+        const alpha = 0.16 + 0.5 * glint * (0.35 + L.dusk + L.warm * 0.4);
+        const sunTint = L.night > 0.5 ? 0xbdd4ff
+          : L.dusk > 0.3 ? 0xffc98a : 0xffffff;
+        // caminho de brilho do sol: traços longos e finos
+        g.moveTo(px - 11 - glint * 7, py).lineTo(px + 7 + glint * 6, py + 3)
+          .stroke({ width: 2.4, color: sunTint, alpha });
+        g.moveTo(px - 4, py + 8).lineTo(px + 9, py + 11)
+          .stroke({ width: 1.8, color: 0xbdeaf7, alpha: alpha * 0.75 });
+        // correnteza: arco curto descendo
+        const drift = ((time * 14 + h * 40) % 18) - 9;
+        g.moveTo(px - 6, py + 14 + drift * 0.4)
+          .lineTo(px + 2, py + 17 + drift * 0.4)
+          .stroke({ width: 1.6, color: 0xd8f2ff, alpha: 0.2 + glint * 0.2 });
+        // espuma onde a água encosta na terra
+        if (!this.isWaterAt(px, py - 26) || !this.isWaterAt(px - 26, py)) {
+          const foam = 0.3 + 0.3 * Math.sin(time * 1.8 + h * 17);
+          g.moveTo(px - 13, py - 6).lineTo(px + 12, py - 3)
+            .stroke({ width: 2.6, color: 0xffffff, alpha: Math.max(0.08, foam) });
+        }
       }
     }
   }
 }
 
-// ------------------------------------- tela inicial: Amanhecer no reino
-// Opção 3 do Richard, desenhada em Pixi (sem imagem colocada por
-// cima): céu em degradê de amanhecer, sol nascendo atrás do castelo
-// blocado em silhueta, árvores blocadas do atlas, caminho com
-// tochas acesas (halo tremulante) e chão escuro p/ o menu
-// respirar. Estático redesenha só no resize; por quadro só a
-// chama/halo das tochas e passarinhos (Graphics único, barato).
+// --------------------------------- tela inicial/criação cinematográfica
+// Cena nova do zero, desenhada em Pixi sobre a UI existente: céu em
+// degradê índigo->brasa, sol baixo com raios, três cordilheiras em
+// parallax com névoa entre elas, rio espelhando o sol, castelo em
+// silhueta com janelas acesas, colina de pinheiros no primeiro
+// plano, brasas/vagalumes subindo e pássaros ao longe. Câmera com
+// deriva lenta; na criação a cena aproxima (dolly) e escurece p/ o
+// formulário respirar. Estático redesenha no resize; por quadro só
+// parallax + Graphics dinâmico (chamas, brasas, brilho do rio).
 
-const DAWN_SKY: [number, number, number][] = [
-  [0x2e, 0x3a, 0x5c], [0x5c, 0x4a, 0x6e], [0xa8, 0x62, 0x6a],
-  [0xe8, 0x8a, 0x5a], [0xf7, 0xc8, 0x73],
-];
-function skyColor(t: number): number {
-  const seg = clamp(t, 0, 1) * (DAWN_SKY.length - 1);
-  const i = Math.min(DAWN_SKY.length - 2, Math.floor(seg));
-  const f = seg - i;
-  const a = DAWN_SKY[i]!, b = DAWN_SKY[i + 1]!;
-  const r = Math.round(lerp(a[0], b[0], f));
-  const g = Math.round(lerp(a[1], b[1], f));
-  const bl = Math.round(lerp(a[2], b[2], f));
-  return (r << 16) | (g << 8) | bl;
-}
-
-class DawnScene {
+class CinematicScene {
   readonly container = new Container();
-  private gfx = new Graphics();
-  private flameGfx = new Graphics();
-  private trees: Sprite[] = [];
+  private far = new Graphics();
+  private mid = new Graphics();
+  private near = new Graphics();
+  private dyn = new Graphics();
   private torches: [number, number][] = [];
   private sig = "";
   private w = 0;
   private h = 0;
+  private mode: "home" | "create" = "home";
+  private zoom = 1;
 
-  constructor(private atlas: TileAtlas) {
-    this.container.addChild(this.gfx, this.flameGfx);
+  constructor() {
+    this.container.addChild(this.far, this.mid, this.near, this.dyn);
     this.container.eventMode = "none";
     this.container.visible = false;
   }
+
+  setMode(mode: "home" | "create"): void { this.mode = mode; }
 
   draw(w: number, h: number): void {
     const sig = `${Math.round(w)}x${Math.round(h)}`;
     if (sig === this.sig) return;
     this.sig = sig;
-    this.w = w;
-    this.h = h;
-    const g = this.gfx;
-    g.clear();
-    const horizon = h * 0.7;
+    this.w = w; this.h = h;
+    const horizon = h * 0.66;
     const cx = w / 2;
-    const u = clamp(Math.min(w, h) / 420, 0.72, 1.6); // unidade da cena
+    const u = clamp(Math.min(w, h) / 400, 0.7, 1.7);
+    const ridge = (g: Graphics, base: number, amp: number,
+      color: number, alpha: number, salt: number) => {
+      const pts: number[] = [-80, horizon + 6];
+      for (let x = -80; x <= w + 80; x += 26) {
+        const n = tileHash(Math.floor(x / 130), salt, 811)
+          + tileHash(Math.floor(x / 47), salt + 3, 811) * 0.45;
+        pts.push(x, base - n * amp);
+      }
+      pts.push(w + 80, horizon + 6);
+      g.poly(pts).fill({ color, alpha });
+    };
+    const pine = (g: Graphics, x: number, y: number, s: number,
+      color: number, alpha = 1) => {
+      g.rect(x - 1.6 * s, y - 9 * s, 3.2 * s, 9 * s).fill({ color, alpha });
+      for (let i = 0; i < 3; i++) {
+        const tw = (17 - i * 4.4) * s, ty = y - (8 + i * 10) * s;
+        g.poly([x - tw / 2, ty, x, ty - 15 * s, x + tw / 2, ty])
+          .fill({ color, alpha });
+      }
+    };
 
-    // céu em degradê (faixas finas) + estrelas sumindo no topo
-    const bands = 48;
+    // --- fundo: céu, estrelas, sol com raios, cordilheira distante
+    const f = this.far;
+    f.clear();
+    const sky: [number, number, number][] = [
+      [0x0d, 0x14, 0x33], [0x27, 0x2a, 0x52], [0x5c, 0x3a, 0x5e],
+      [0xb0, 0x55, 0x4e], [0xf2, 0x8f, 0x4e], [0xff, 0xc9, 0x7a],
+    ];
+    const bands = 56;
     for (let i = 0; i < bands; i++) {
-      g.rect(0, (horizon * i) / bands, w, horizon / bands + 1)
-        .fill({ color: skyColor(i / (bands - 1)) });
+      const t = i / (bands - 1);
+      const seg = Math.min(sky.length - 2, Math.floor(t * (sky.length - 1)));
+      const fr = t * (sky.length - 1) - seg;
+      const a = sky[seg]!, b = sky[seg + 1]!;
+      const c = (Math.round(lerp(a[0], b[0], fr)) << 16)
+        | (Math.round(lerp(a[1], b[1], fr)) << 8)
+        | Math.round(lerp(a[2], b[2], fr));
+      f.rect(-90, (horizon * i) / bands, w + 180, horizon / bands + 1)
+        .fill({ color: c });
     }
-    for (let i = 0; i < 42; i++) {
-      const sx = tileHash(i, 7, 31) * w;
-      const sy = tileHash(i, 13, 31) * horizon * 0.34;
-      g.circle(sx, sy, 1.4).fill({
-        color: 0xfff6e0, alpha: 0.5 * (1 - sy / (horizon * 0.34)),
+    for (let i = 0; i < 90; i++) {
+      const sx = tileHash(i, 7, 31) * (w + 120) - 60;
+      const sy = tileHash(i, 13, 31) * horizon * 0.42;
+      f.circle(sx, sy, 0.7 + tileHash(i, 17, 31) * 1.1).fill({
+        color: 0xfff3d8,
+        alpha: 0.75 * (1 - sy / (horizon * 0.42)),
       });
     }
-    // nuvens sutis em degradê: elipses translúcidas em camadas,
-    // tingidas pelo amanhecer (sem textura, sem custo por quadro).
-    for (let i = 0; i < 9; i++) {
-      const nx = tileHash(i, 31, 67) * w;
-      const ny = horizon * (0.1 + tileHash(i, 37, 67) * 0.42);
-      const nw = (90 + tileHash(i, 41, 67) * 170) * u;
-      const warm = i % 3 === 0;
-      for (const [dy, alpha, grow] of [[10, 0.1, 1.12], [4, 0.14, 1], [0, 0.18, 0.82]] as const) {
-        g.ellipse(nx, ny + dy * u, (nw / 2) * grow, 11 * u * grow)
-          .fill({ color: warm ? 0xf7b98a : 0xd8c8d8, alpha });
-      }
-      g.ellipse(nx - nw * 0.22, ny - 7 * u, nw * 0.24, 13 * u)
-        .fill({ color: 0xffe0b8, alpha: 0.16 });
-      g.ellipse(nx + nw * 0.2, ny - 5 * u, nw * 0.2, 11 * u)
-        .fill({ color: 0xffe0b8, alpha: 0.13 });
+    // lua fina no canto
+    f.circle(w * 0.85, h * 0.13, 15 * u).fill({ color: 0xf4ecd8, alpha: 0.9 });
+    f.circle(w * 0.85 + 8 * u, h * 0.13 - 4 * u, 13 * u)
+      .fill({ color: 0x1c2447, alpha: 0.92 });
+    const sunX = cx - w * 0.16, sunY = horizon - 30 * u;
+    for (let i = 0; i < 9; i++) { // raios de deus
+      const ang = -Math.PI * 0.86 + i * 0.21;
+      const len = (300 + tileHash(i, 3, 97) * 260) * u;
+      f.poly([
+        sunX, sunY,
+        sunX + Math.cos(ang - 0.028) * len, sunY + Math.sin(ang - 0.028) * len,
+        sunX + Math.cos(ang + 0.028) * len, sunY + Math.sin(ang + 0.028) * len,
+      ]).fill({ color: 0xffc98a, alpha: 0.05 });
     }
-    // montanhas distantes com neve, atrás das colinas
-    for (let i = 0; i < 6; i++) {
-      const mx = (i / 5) * w + (tileHash(i, 43, 71) - 0.5) * 90 * u;
-      const mh = (86 + tileHash(i, 47, 71) * 74) * u;
-      const mw = (150 + tileHash(i, 53, 71) * 110) * u;
-      g.poly([mx - mw / 2, horizon + 2, mx, horizon - mh, mx + mw / 2, horizon + 2])
-        .fill({ color: 0x5a5570, alpha: 0.82 });
-      g.poly([mx, horizon - mh, mx + mw / 2, horizon + 2, mx + mw * 0.12, horizon + 2])
-        .fill({ color: 0x4a4662, alpha: 0.82 });
-      const snow = mh * 0.24;
-      g.poly([
-        mx - snow * 0.62, horizon - mh + snow, mx, horizon - mh,
-        mx + snow * 0.62, horizon - mh + snow,
-        mx + snow * 0.24, horizon - mh + snow * 0.78,
-        mx, horizon - mh + snow * 1.08,
-        mx - snow * 0.28, horizon - mh + snow * 0.8,
-      ]).fill({ color: 0xf6e8dc, alpha: 0.92 });
+    for (const [r, a] of [[230, 0.07], [165, 0.1], [112, 0.15], [72, 0.2]] as const) {
+      f.circle(sunX, sunY, r * u).fill({ color: 0xffb45e, alpha: a });
     }
-    // sol nascendo: halo + disco atrás do castelo
-    const sunY = horizon - 26 * u;
-    for (const [r, a] of [[260, 0.06], [200, 0.09], [150, 0.13], [104, 0.18]] as const) {
-      g.circle(cx, sunY, r * u).fill({ color: 0xffd97a, alpha: a });
+    f.circle(sunX, sunY, 40 * u).fill({ color: 0xffe3a1 });
+    f.circle(sunX, sunY, 33 * u).fill({ color: 0xfff6d8 });
+    ridge(f, horizon - 96 * u, 120 * u, 0x3c3a5e, 0.88, 5);
+    // névoa entre cordilheiras
+    for (let i = 0; i < 7; i++) {
+      f.ellipse(tileHash(i, 41, 67) * w, horizon - (58 + i * 7) * u,
+        (150 + tileHash(i, 43, 67) * 190) * u, 13 * u)
+        .fill({ color: 0xf2c9a8, alpha: 0.13 });
     }
-    g.circle(cx, sunY, 52 * u).fill({ color: 0xffe9a8, alpha: 0.95 });
-    g.circle(cx, sunY, 44 * u).fill({ color: 0xfff6d8 });
+    ridge(f, horizon - 52 * u, 84 * u, 0x2e3350, 0.96, 9);
 
-    // colinas em silhueta (duas camadas)
-    const hill = (base: number, amp: number, color: number, salt: number) => {
-      const pts: number[] = [0, horizon + 4];
-      for (let x = 0; x <= w; x += Math.max(24, w / 18)) {
-        const t = x / w;
-        const y = base - Math.sin(t * Math.PI * 2 + salt) * amp
-          - tileHash(Math.floor(x / 60), salt, 47) * amp * 0.7;
-        pts.push(x, y);
-      }
-      pts.push(w, horizon + 4);
-      g.poly(pts).fill({ color });
-    };
-    hill(horizon - 52 * u, 36 * u, 0x554e66, 5);
-    hill(horizon - 30 * u, 28 * u, 0x42503c, 3);
-    hill(horizon - 6 * u, 18 * u, 0x2c3d2a, 9);
-
-    // chão + caminho de terra até o portão
-    g.rect(0, horizon, w, h - horizon).fill({ color: 0x22301f });
-    g.rect(0, horizon, w, 5).fill({ color: 0x3d5230 });
-    g.poly([
-      cx - 26 * u, horizon + 2, cx + 26 * u, horizon + 2,
-      cx + 92 * u, h, cx - 92 * u, h,
-    ]).fill({ color: 0x6e5233, alpha: 0.9 });
-    g.poly([
-      cx - 16 * u, horizon + 2, cx + 16 * u, horizon + 2,
-      cx + 58 * u, h, cx - 58 * u, h,
-    ]).fill({ color: 0x8a6a45, alpha: 0.85 });
-
-    // pedras do caminho + tufos/flores no primeiro plano
-    for (let i = 0; i < 26; i++) {
-      const t = tileHash(i, 59, 73);
-      const py = horizon + 8 + t * (h - horizon - 16);
-      const spread = (18 + t * 62) * u;
-      const px = cx + (tileHash(i, 61, 73) - 0.5) * 2 * spread;
-      g.ellipse(px, py, (5 + t * 9) * u, (2.5 + t * 4) * u)
-        .fill({ color: 0x9a8468, alpha: 0.55 });
-    }
-    for (let i = 0; i < 70; i++) {
-      const gx = tileHash(i, 67, 79) * w;
-      const gy = horizon + 6 + tileHash(i, 71, 79) * (h - horizon - 10);
-      if (Math.abs(gx - cx) < 34 * u) continue;
-      const gh = (6 + tileHash(i, 73, 79) * 10) * u;
-      g.moveTo(gx, gy).lineTo(gx - 2 * u, gy - gh)
-        .stroke({ width: 1.6, color: 0x4a6a3c, alpha: 0.8 });
-      g.moveTo(gx + 3 * u, gy).lineTo(gx + 5 * u, gy - gh * 0.8)
-        .stroke({ width: 1.6, color: 0x5d7d46, alpha: 0.8 });
-      if (i % 6 === 0) {
-        g.circle(gx, gy - gh, 2.2 * u)
-          .fill({ color: i % 12 === 0 ? 0xf2c14e : 0xe8a8bf, alpha: 0.9 });
-      }
-    }
-    // castelo blocado em silhueta (torres, ameias, janelas acesas)
-    const sil = 0x2c2a3e;
-    const silLight = 0x3a3650;
-    const base = horizon + 6;
-    const keepW = 150 * u, keepH = 150 * u;
+    // --- meio: vale, rio espelhado, castelo, vila, pinheiros
+    const m = this.mid;
+    m.clear();
+    m.rect(-90, horizon, w + 180, h - horizon).fill({ color: 0x1a2b22 });
+    ridge(m, horizon + 26 * u, 44 * u, 0x22382a, 1, 14);
+    // rio vindo do sol até o primeiro plano
+    m.poly([
+      sunX - 15 * u, horizon + 2, sunX + 15 * u, horizon + 2,
+      cx - 30 * u, h, cx - 150 * u, h,
+    ]).fill({ color: 0x2c4a66, alpha: 0.95 });
+    m.poly([
+      sunX - 6 * u, horizon + 2, sunX + 6 * u, horizon + 2,
+      cx - 74 * u, h, cx - 112 * u, h,
+    ]).fill({ color: 0xf2a65e, alpha: 0.5 });
+    // castelo em silhueta (direita do sol), janelas acesas
+    const sil = 0x14182b, silL = 0x20263f;
+    const base = horizon + 8 * u;
+    const kx = cx + w * 0.13;
     const tower = (tx: number, tw: number, th: number, roof: number) => {
-      g.rect(tx - tw / 2, base - th, tw, th).fill({ color: sil });
-      g.rect(tx - tw / 2, base - th, tw * 0.32, th).fill({ color: silLight });
+      m.rect(tx - tw / 2, base - th, tw, th).fill({ color: sil });
+      m.rect(tx - tw / 2, base - th, tw * 0.3, th).fill({ color: silL });
       for (let i = 0; i < 4; i++) {
-        g.rect(tx - tw / 2 + i * (tw / 4) + 2, base - th - 9 * u,
-          tw / 4 - 4, 10 * u).fill({ color: sil });
+        m.rect(tx - tw / 2 + i * (tw / 4) + 2, base - th - 8 * u,
+          tw / 4 - 4, 9 * u).fill({ color: sil });
       }
-      g.poly([
-        tx - tw * 0.62, base - th - 8 * u,
-        tx, base - th - 8 * u - roof,
-        tx + tw * 0.62, base - th - 8 * u,
-      ]).fill({ color: 0x54383e });
-      // fiadas de pedra na torre (textura barata, só linhas)
-      for (let ry = base - th + 16 * u; ry < base - 10 * u; ry += 15 * u) {
-        g.rect(tx - tw / 2 + 3, ry, tw - 6, 1.6)
-          .fill({ color: 0xffffff, alpha: 0.05 });
-      }
-      // janelas acesas com arco e peitoril
-      for (const wy of [26, 58]) {
-        if (wy * u > th - 24 * u) continue;
-        g.roundRect(tx - 4.5 * u, base - th + wy * u, 9 * u, 13 * u, 4 * u)
+      m.poly([tx - tw * 0.64, base - th - 7 * u, tx,
+        base - th - 7 * u - roof, tx + tw * 0.64, base - th - 7 * u])
+        .fill({ color: 0x3d2430 });
+      for (const wy of [24, 54, 84]) {
+        if (wy * u > th - 22 * u) continue;
+        m.roundRect(tx - 4 * u, base - th + wy * u, 8 * u, 12 * u, 4 * u)
           .fill({ color: 0xffd97a, alpha: 0.95 });
-        g.rect(tx - 6 * u, base - th + (wy + 13) * u, 12 * u, 2.4 * u)
-          .fill({ color: silLight });
       }
     };
-    // muralha lateral + torres dos cantos
-    g.rect(cx - 215 * u, base - 62 * u, 430 * u, 62 * u).fill({ color: sil });
-    for (let i = 0; i < 16; i++) {
-      g.rect(cx - 215 * u + i * 27 * u + 3, base - 72 * u, 14 * u, 11 * u)
+    m.rect(kx - 190 * u, base - 54 * u, 380 * u, 54 * u).fill({ color: sil });
+    for (let i = 0; i < 14; i++) {
+      m.rect(kx - 190 * u + i * 28 * u + 3, base - 64 * u, 14 * u, 11 * u)
         .fill({ color: sil });
     }
-    tower(cx - 205 * u, 52 * u, 118 * u, 44 * u);
-    tower(cx + 205 * u, 52 * u, 118 * u, 44 * u);
-    tower(cx - 96 * u, 62 * u, 168 * u, 56 * u);
-    tower(cx + 96 * u, 62 * u, 168 * u, 56 * u);
-    // torre central (keep) + bandeira dourada
-    g.rect(cx - keepW / 2, base - keepH, keepW, keepH).fill({ color: sil });
-    g.rect(cx - keepW / 2, base - keepH, keepW * 0.3, keepH)
-      .fill({ color: silLight });
+    tower(kx - 178 * u, 46 * u, 104 * u, 40 * u);
+    tower(kx + 178 * u, 46 * u, 104 * u, 40 * u);
+    tower(kx - 84 * u, 56 * u, 152 * u, 52 * u);
+    tower(kx + 84 * u, 56 * u, 152 * u, 52 * u);
+    m.rect(kx - 66 * u, base - 138 * u, 132 * u, 138 * u).fill({ color: sil });
+    m.rect(kx - 66 * u, base - 138 * u, 40 * u, 138 * u).fill({ color: silL });
     for (let i = 0; i < 6; i++) {
-      g.rect(cx - keepW / 2 + i * (keepW / 6) + 3, base - keepH - 11 * u,
-        keepW / 6 - 6, 12 * u).fill({ color: sil });
+      m.rect(kx - 66 * u + i * 22 * u + 3, base - 149 * u, 15 * u, 12 * u)
+        .fill({ color: sil });
     }
-    g.rect(cx - 2 * u, base - keepH - 58 * u, 4 * u, 50 * u)
-      .fill({ color: 0x1d1b2c });
-    g.poly([
-      cx + 2 * u, base - keepH - 58 * u,
-      cx + 38 * u, base - keepH - 48 * u,
-      cx + 2 * u, base - keepH - 38 * u,
-    ]).fill({ color: 0xe8b84a });
-    // fiadas de pedra do keep + janelas em arco variadas
-    for (let ry = base - keepH + 18 * u; ry < base - 12 * u; ry += 16 * u) {
-      g.rect(cx - keepW / 2 + 4, ry, keepW - 8, 1.8)
-        .fill({ color: 0xffffff, alpha: 0.05 });
-      for (let bx = cx - keepW / 2 + ((ry / u) % 32 < 16 ? 18 : 38) * u;
-        bx < cx + keepW / 2 - 8 * u; bx += 40 * u) {
-        g.rect(bx, ry, 1.8, 16 * u).fill({ color: 0x000000, alpha: 0.14 });
-      }
-    }
-    for (const [wx, wy] of [[-52, -118], [-18, -124], [24, -118], [52, -104],
-      [-38, -82], [8, -88], [44, -66], [-56, -52]] as const) {
-      g.roundRect(cx + wx * u, base + wy * u, 9 * u, 14 * u, 4.5 * u)
+    m.rect(kx - 2 * u, base - 196 * u, 4 * u, 50 * u).fill({ color: 0x0d1020 });
+    m.poly([kx + 2 * u, base - 196 * u, kx + 40 * u, base - 186 * u,
+      kx + 2 * u, base - 175 * u]).fill({ color: 0xf07d1a });
+    for (const [wx, wy] of [[-46, -112], [-14, -120], [20, -112], [46, -98],
+      [-32, -78], [8, -84], [38, -62], [-50, -48], [0, -40]] as const) {
+      m.roundRect(kx + wx * u, base + wy * u, 8.5 * u, 13 * u, 4 * u)
         .fill({ color: 0xffd97a, alpha: 0.95 });
-      g.rect(cx + (wx - 1.5) * u, base + (wy + 14) * u, 12 * u, 2.4 * u)
-        .fill({ color: silLight });
     }
-    // bandeirinhas nas torres laterais
-    for (const fx of [-96, 96] as const) {
-      const tx = cx + fx * u;
-      const topY = base - 168 * u - 64 * u;
-      g.rect(tx - 1.5 * u, topY, 3 * u, 26 * u).fill({ color: 0x1d1b2c });
-      g.poly([tx + 1.5 * u, topY, tx + 24 * u, topY + 6 * u, tx + 1.5 * u, topY + 12 * u])
-        .fill({ color: fx < 0 ? 0xb5502e : 0x5d7d42, alpha: 0.95 });
+    m.roundRect(kx - 21 * u, base - 52 * u, 42 * u, 52 * u, 18 * u)
+      .fill({ color: 0x0a0c18 });
+    m.roundRect(kx - 13 * u, base - 43 * u, 26 * u, 43 * u, 11 * u)
+      .fill({ color: 0xa86a2e, alpha: 0.9 });
+    // casinhas da vila com telhado e janela acesa
+    for (let i = 0; i < 9; i++) {
+      const hx = kx - 250 * u + i * 62 * u + (tileHash(i, 51, 83) - 0.5) * 22 * u;
+      const hy = base + (16 + tileHash(i, 53, 83) * 26) * u;
+      const hs = (0.75 + tileHash(i, 57, 83) * 0.5) * u;
+      if (Math.abs(hx - kx) < 120 * u) continue;
+      m.rect(hx - 17 * hs, hy - 20 * hs, 34 * hs, 20 * hs).fill({ color: 0x1c2036 });
+      m.poly([hx - 21 * hs, hy - 20 * hs, hx, hy - 36 * hs, hx + 21 * hs, hy - 20 * hs])
+        .fill({ color: 0x452a30 });
+      m.rect(hx - 4 * hs, hy - 14 * hs, 7 * hs, 8 * hs)
+        .fill({ color: 0xffd97a, alpha: 0.92 });
     }
-    // portão em arco (escuro, com luz dentro)
-    g.roundRect(cx - 24 * u, base - 58 * u, 48 * u, 58 * u, 20 * u)
-      .fill({ color: 0x17141f });
-    g.roundRect(cx - 15 * u, base - 48 * u, 30 * u, 48 * u, 13 * u)
-      .fill({ color: 0x8a5a2a, alpha: 0.85 });
-
-    // árvores blocadas do atlas em silhueta (fileiras + cantos)
-    for (const t of this.trees) t.visible = false;
-    const kinds = ["pinheiro", "carvalho", "frutifera", "salgueiro", "outono", "pinheiro", "carvalho"] as const;
-    let ti = 0;
-    const tree = (x: number, y: number, scale: number, tint: number) => {
-      let sp = this.trees[ti];
-      if (!sp) {
-        sp = new Sprite(this.atlas.trees.pinheiro);
-        sp.anchor.set(0.5, 1);
-        this.container.addChildAt(sp, 1);
-        this.trees.push(sp);
-      }
-      ti++;
-      sp.texture = this.atlas.trees[kinds[ti % kinds.length]!];
-      sp.position.set(x, y);
-      sp.width = 44 * u * scale;
-      sp.height = 88 * u * scale;
-      sp.tint = tint;
-      sp.alpha = 0.98;
-      sp.visible = true;
-    };
-    for (let i = 0; i < 14; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const dist = 250 + tileHash(i, 21, 53) * Math.max(120, w * 0.34);
-      tree(cx + side * dist * u * 0.9, horizon + 10 + tileHash(i, 23, 53) * 16,
-        0.75 + tileHash(i, 29, 53) * 0.5, 0x2a3a30);
+    for (let i = 0; i < 26; i++) {
+      const px = -60 + tileHash(i, 61, 89) * (w + 120);
+      const py = horizon + (8 + tileHash(i, 67, 89) * 60) * u;
+      if (Math.abs(px - kx) < 210 * u && py < base + 30 * u) continue;
+      pine(m, px, py, (0.8 + tileHash(i, 71, 89) * 0.9) * u, 0x16281e);
     }
-    tree(36 * u, h - 6, 1.7, 0x1d2c22);
-    tree(w - 36 * u, h - 6, 1.7, 0x1d2c22);
-    tree(96 * u, h - 2, 1.25, 0x24382a);
-    tree(w - 96 * u, h - 2, 1.25, 0x24382a);
-
-    // Tochas acesas na muralha e no portão — acima do menu
-    // (o caminho embaixo fica atrás do card/botões). Chama dinâmica.
+    // tochas do portão (chama dinâmica)
     this.torches = [];
-    for (const [fx, fy] of [[-150, -118], [150, -118], [-42, -88], [42, -88]] as const) {
-      const tx = cx + fx * u;
-      const flameY = base + fy * u;
-      g.rect(tx - 3 * u, flameY + 6 * u, 6 * u, 34 * u).fill({ color: 0x3a2c1e });
-      g.rect(tx - 6 * u, flameY + 2 * u, 12 * u, 8 * u).fill({ color: 0x54383e });
-      this.torches.push([tx, flameY]);
+    for (const fx of [-34, 34] as const) {
+      const tx = kx + fx * u, ty = base - 34 * u;
+      m.rect(tx - 2.5 * u, ty + 5 * u, 5 * u, 30 * u).fill({ color: 0x2c1e14 });
+      m.rect(tx - 5.5 * u, ty + 1 * u, 11 * u, 7 * u).fill({ color: 0x452a30 });
+      this.torches.push([tx, ty]);
     }
-    this.flameGfx.clear();
+
+    // --- perto: colina escura, pinheiros grandes, caminho
+    const n = this.near;
+    n.clear();
+    const fgY = h * 0.86;
+    const pts: number[] = [-90, h + 4];
+    for (let x = -90; x <= w + 90; x += 30) {
+      pts.push(x, fgY - tileHash(Math.floor(x / 150), 23, 907) * 34 * u
+        - Math.sin((x / w) * Math.PI) * 10 * u);
+    }
+    pts.push(w + 90, h + 4);
+    n.poly(pts).fill({ color: 0x0d1a12 });
+    n.poly([kx - 16 * u, base + 4, kx + 16 * u, base + 4,
+      cx + 70 * u, h, cx - 10 * u, h])
+      .fill({ color: 0x4a3826, alpha: 0.55 });
+    for (let i = 0; i < 15; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const px = cx + side * (w * 0.3 + tileHash(i, 73, 911) * w * 0.26);
+      const py = h - tileHash(i, 79, 911) * h * 0.1;
+      pine(n, px, py, (1.7 + tileHash(i, 83, 911) * 1.5) * u, 0x08130c);
+    }
+    pine(n, 26 * u, h + 2, 3.1 * u, 0x060f09);
+    pine(n, w - 26 * u, h + 2, 3.1 * u, 0x060f09);
+    this.dyn.clear();
   }
 
-  /** Chama/halo das tochas + passarinhos — barato, 1 Graphics. */
+  /** Parallax + chamas, brasas, brilho do rio e pássaros. */
   update(time: number): void {
     if (!this.container.visible) return;
-    const g = this.flameGfx;
+    const target = this.mode === "create" ? 1.09 : 1;
+    this.zoom = lerp(this.zoom, target, 0.045);
+    const drift = Math.sin(time * 0.07) * 9;
+    const cx = this.w / 2, cy = this.h * 0.62;
+    const place = (g: Graphics, depth: number) => {
+      g.scale.set(this.zoom);
+      g.position.set(
+        cx - cx * this.zoom + drift * depth,
+        cy - cy * this.zoom + Math.cos(time * 0.05) * 3 * depth,
+      );
+    };
+    place(this.far, 0.25);
+    place(this.mid, 0.6);
+    place(this.near, 1.15);
+    place(this.dyn, 0.6);
+    const g = this.dyn;
     g.clear();
+    const u = clamp(Math.min(this.w, this.h) / 400, 0.7, 1.7);
+    const horizon = this.h * 0.66;
+    // brilho tremulante no rio
+    for (let i = 0; i < 16; i++) {
+      const t = (tileHash(i, 97, 919) + time * 0.03) % 1;
+      const ry = horizon + 6 + t * (this.h - horizon - 12);
+      const rx = lerp(cx - this.w * 0.16, cx - 92 * u, t)
+        + (tileHash(i, 101, 919) - 0.5) * (10 + t * 46) * u;
+      const a = 0.14 + 0.3 * Math.abs(Math.sin(time * 2.4 + i * 2.7));
+      g.moveTo(rx - (5 + t * 13) * u, ry).lineTo(rx + (5 + t * 13) * u, ry)
+        .stroke({ width: 2, color: 0xffc98a, alpha: a });
+    }
+    // chamas das tochas do portão
     this.torches.forEach(([x, y], i) => {
-      const flicker = 0.88 + Math.sin(time * 9 + i * 2.4) * 0.1
+      const fl = 0.88 + Math.sin(time * 9 + i * 2.4) * 0.1
         + Math.sin(time * 23 + i * 5) * 0.05;
-      g.circle(x, y, 34 * flicker).fill({ color: 0xffb45e, alpha: 0.16 });
-      g.circle(x, y, 19 * flicker).fill({ color: 0xffc873, alpha: 0.22 });
-      const sway = Math.sin(time * 6 + i * 1.9) * 2;
-      g.poly([x - 6, y + 4, x + sway, y - 15 * flicker, x + 6, y + 4])
+      g.circle(x, y, 30 * u * fl).fill({ color: 0xffb45e, alpha: 0.15 });
+      g.circle(x, y, 16 * u * fl).fill({ color: 0xffc873, alpha: 0.22 });
+      const sway = Math.sin(time * 6 + i * 1.9) * 2 * u;
+      g.poly([x - 5.5 * u, y + 4 * u, x + sway, y - 14 * u * fl, x + 5.5 * u, y + 4 * u])
         .fill({ color: 0xf28a3c, alpha: 0.95 });
-      g.poly([x - 3, y + 3, x + sway * 0.6, y - 9 * flicker, x + 3, y + 3])
+      g.poly([x - 2.8 * u, y + 3 * u, x + sway * 0.6, y - 8.5 * u * fl, x + 2.8 * u, y + 3 * u])
         .fill({ color: 0xffd97a });
     });
-    // passarinhos ao longe (dois arcos por ave, deriva lenta)
+    // brasas/vagalumes subindo na colina
+    for (let i = 0; i < 42; i++) {
+      const seed = tileHash(i, 103, 929);
+      const rise = (seed + time * (0.012 + seed * 0.02)) % 1;
+      const ex = tileHash(i, 107, 929) * this.w
+        + Math.sin(time * 0.8 + i * 1.7) * 14;
+      const ey = this.h - rise * this.h * 0.42;
+      const blink = 0.3 + 0.7 * Math.abs(Math.sin(time * 1.9 + i * 2.3));
+      g.circle(ex, ey, (1.1 + seed * 1.6) * u).fill({
+        color: i % 3 === 0 ? 0xd8f29a : 0xffb45e,
+        alpha: 0.55 * blink * (1 - rise * 0.6),
+      });
+    }
+    // pássaros ao longe
     for (let i = 0; i < 7; i++) {
-      const bx = ((tileHash(i, 3, 61) * this.w + time * (9 + i * 2))
-        % (this.w + 80)) - 40;
-      const by = this.h * (0.16 + i * 0.045) + Math.sin(time * 1.4 + i * 2) * 5;
+      const bx = ((tileHash(i, 3, 61) * this.w + time * (10 + i * 2))
+        % (this.w + 90)) - 45;
+      const by = this.h * (0.15 + i * 0.04) + Math.sin(time * 1.4 + i * 2) * 5;
       const flap = Math.sin(time * 7 + i * 1.7) * 3;
       g.moveTo(bx - 8, by + flap).lineTo(bx, by).lineTo(bx + 8, by + flap)
-        .stroke({ width: 2, color: 0x2c2a3e, alpha: 0.65 });
+        .stroke({ width: 2, color: 0x14182b, alpha: 0.7 });
+    }
+    // criação: véu escuro p/ o formulário respirar
+    if (this.mode === "create") {
+      g.rect(-90, -40, this.w + 180, this.h + 80)
+        .fill({ color: 0x06080f, alpha: 0.34 });
     }
   }
 
   destroy(): void {
     this.container.destroy({ children: true });
+  }
+}
+
+// ------------------------------------------- som sintetizado (Dungeons)
+// Sem arquivos: madeira, pedra, moedas, trompa e ambiente gerados
+// por osciladores/ruído filtrado. Respeita o setting de som; só
+// nasce depois de gesto do jogador (política de autoplay).
+type SoundKind = "click" | "confirm" | "cancel" | "build" | "hire"
+  | "loot" | "era" | "error" | "coin" | "bell";
+
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private ambientGain: GainNode | null = null;
+  private ambientNodes: AudioNode[] = [];
+  private noiseBuf: AudioBuffer | null = null;
+  private chirpTimer = 0;
+  enabled = false;
+  private scene: "home" | "game" = "home";
+  private night = false;
+  private raining = false;
+
+  setEnabled(on: boolean): void {
+    this.enabled = on;
+    if (!on) { this.stopAmbient(); return; }
+    this.ensure();
+    this.startAmbient();
+  }
+  /** Chamado em gesto: destrava o contexto se o som estiver ligado. */
+  unlock(): void {
+    if (!this.enabled) return;
+    this.ensure();
+    if (this.ctx?.state === "suspended") void this.ctx.resume();
+    this.startAmbient();
+  }
+  setScene(scene: "home" | "game", night: boolean, raining: boolean): void {
+    const changed = scene !== this.scene || raining !== this.raining;
+    this.scene = scene; this.night = night; this.raining = raining;
+    if (changed && this.enabled && this.ctx) {
+      this.stopAmbient();
+      this.startAmbient();
+    }
+  }
+  private ensure(): void {
+    if (this.ctx || typeof AudioContext === "undefined") return;
+    try {
+      this.ctx = new AudioContext();
+      const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -18;
+      comp.connect(this.ctx.destination);
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.9;
+      this.master.connect(comp);
+      const len = this.ctx.sampleRate * 2;
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) { // ruído marrom suave
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.02 * white) / 1.02;
+        data[i] = last * 3.2;
+      }
+    } catch { this.ctx = null; }
+  }
+  private tone(freq: number, at: number, dur: number, type: OscillatorType,
+    vol: number, slideTo?: number): void {
+    if (!this.ctx || !this.master) return;
+    const t = this.ctx.currentTime + at;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(this.master);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  private noise(at: number, dur: number, freq: number, vol: number,
+    q = 0.8, type: BiquadFilterType = "bandpass"): void {
+    if (!this.ctx || !this.master || !this.noiseBuf) return;
+    const t = this.ctx.currentTime + at;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    src.loop = true;
+    src.playbackRate.value = 0.7 + Math.random() * 0.6;
+    const f = this.ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(this.master);
+    src.start(t); src.stop(t + dur + 0.05);
+  }
+  play(kind: SoundKind): void {
+    if (!this.enabled) return;
+    this.ensure();
+    if (!this.ctx) return;
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+    switch (kind) {
+      case "click": // batida de madeira
+        this.noise(0, 0.07, 1900, 0.16, 2.2);
+        this.tone(340, 0, 0.08, "triangle", 0.1, 210);
+        break;
+      case "confirm": // corda dedilhada quente
+        this.tone(392, 0, 0.32, "triangle", 0.14);
+        this.tone(587, 0.07, 0.4, "triangle", 0.13);
+        this.noise(0, 0.05, 2600, 0.05, 1.5);
+        break;
+      case "cancel":
+        this.tone(300, 0, 0.18, "triangle", 0.1, 190);
+        break;
+      case "error":
+        this.tone(165, 0, 0.22, "sawtooth", 0.045, 140);
+        this.noise(0, 0.12, 500, 0.05, 1);
+        break;
+      case "build": // pedra + marteladas
+        this.noise(0, 0.16, 420, 0.24, 0.7, "lowpass");
+        this.tone(96, 0, 0.22, "sine", 0.22, 58);
+        for (const at of [0.14, 0.3, 0.47]) {
+          this.noise(at, 0.06, 1500, 0.15, 2.4);
+          this.tone(520, at, 0.07, "triangle", 0.07, 330);
+        }
+        break;
+      case "hire": // moedas + boas-vindas
+        for (const [i, f] of [1319, 1568, 2093].entries()) {
+          this.tone(f, i * 0.07, 0.24, "sine", 0.1);
+          this.tone(f * 2, i * 0.07, 0.12, "sine", 0.035);
+        }
+        this.tone(523, 0.2, 0.34, "triangle", 0.12);
+        this.tone(659, 0.29, 0.42, "triangle", 0.12);
+        break;
+      case "coin":
+        this.tone(1568, 0, 0.16, "sine", 0.09);
+        this.tone(2093, 0.06, 0.22, "sine", 0.09);
+        break;
+      case "bell":
+        this.tone(659, 0, 1.4, "sine", 0.1);
+        this.tone(1319, 0, 0.9, "sine", 0.045);
+        this.tone(1976, 0, 0.5, "sine", 0.02);
+        break;
+      case "loot": case "era": { // fanfarra de trompa + baú
+        this.noise(0, 0.2, 700, 0.14, 0.8, "lowpass");
+        const notes = kind === "era"
+          ? [392, 523, 659, 784, 1047] : [523, 659, 784, 1047];
+        notes.forEach((f, i) => {
+          this.tone(f, 0.08 + i * 0.13, 0.62, "sawtooth", 0.05);
+          this.tone(f / 2, 0.08 + i * 0.13, 0.62, "triangle", 0.11);
+        });
+        for (let i = 0; i < 7; i++) {
+          this.tone(1568 + Math.random() * 900, 0.3 + i * 0.09, 0.18,
+            "sine", 0.06);
+        }
+        if (kind === "era") this.play("bell");
+        break;
+      }
+    }
+  }
+  private startAmbient(): void {
+    if (!this.ctx || !this.master || !this.noiseBuf || this.ambientGain) return;
+    const ctx = this.ctx;
+    this.ambientGain = ctx.createGain();
+    this.ambientGain.gain.value = 0;
+    this.ambientGain.gain.linearRampToValueAtTime(
+      this.scene === "home" ? 0.5 : 0.75, ctx.currentTime + 1.6);
+    this.ambientGain.connect(this.master);
+    // vento: ruído marrom com respiração lenta
+    const wind = ctx.createBufferSource();
+    wind.buffer = this.noiseBuf; wind.loop = true;
+    const wf = ctx.createBiquadFilter();
+    wf.type = "lowpass"; wf.frequency.value = this.raining ? 900 : 420;
+    const wg = ctx.createGain();
+    wg.gain.value = this.raining ? 0.16 : 0.075;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.07;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.035;
+    lfo.connect(lfoGain).connect(wg.gain);
+    wind.connect(wf).connect(wg).connect(this.ambientGain);
+    wind.start(); lfo.start();
+    this.ambientNodes.push(wind, lfo);
+    if (this.raining) { // chuva: chiado alto contínuo
+      const rain = ctx.createBufferSource();
+      rain.buffer = this.noiseBuf; rain.loop = true;
+      rain.playbackRate.value = 1.7;
+      const rf = ctx.createBiquadFilter();
+      rf.type = "highpass"; rf.frequency.value = 1800;
+      const rg = ctx.createGain(); rg.gain.value = 0.028;
+      rain.connect(rf).connect(rg).connect(this.ambientGain);
+      rain.start();
+      this.ambientNodes.push(rain);
+    }
+    // pássaros de dia / grilos à noite, esparsos
+    const chirp = () => {
+      if (!this.enabled || !this.ambientGain) return;
+      if (this.night) {
+        for (let i = 0; i < 4; i++) {
+          this.tone(4200, i * 0.11, 0.06, "sine", 0.012);
+        }
+      } else if (!this.raining) {
+        const base = 2400 + Math.random() * 1400;
+        this.tone(base, 0, 0.14, "sine", 0.02, base * 1.35);
+        this.tone(base * 1.2, 0.17, 0.11, "sine", 0.016, base * 0.9);
+      }
+      this.chirpTimer = window.setTimeout(chirp,
+        2600 + Math.random() * 5200);
+    };
+    this.chirpTimer = window.setTimeout(chirp, 900);
+  }
+  private stopAmbient(): void {
+    window.clearTimeout(this.chirpTimer);
+    for (const n of this.ambientNodes) {
+      try { (n as AudioBufferSourceNode).stop(); } catch { /* já parou */ }
+      try { n.disconnect(); } catch { /* idem */ }
+    }
+    this.ambientNodes = [];
+    try { this.ambientGain?.disconnect(); } catch { /* idem */ }
+    this.ambientGain = null;
+  }
+  destroy(): void {
+    this.stopAmbient();
+    void this.ctx?.close().catch(() => undefined);
+    this.ctx = null;
   }
 }
 
@@ -2122,7 +2526,7 @@ export async function startRewrite(
   root.style.overflow = "hidden";
   root.style.touchAction = "none";
   root.style.userSelect = "none";
-  root.style.background = "linear-gradient(180deg,#cfd8d4,#aebbc0)";
+  root.style.background = "linear-gradient(180deg,#1c2447,#5c3a5e 45%,#0d1a12)";
   root.style.fontFamily = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
   const viewW = () => Math.max(2, root.clientWidth || window.innerWidth);
@@ -2132,7 +2536,7 @@ export async function startRewrite(
   await app.init({
     width: viewW(),
     height: viewH(),
-    background: 0xb9c6c2, // cor da névoa: nunca buraco preto
+    background: 0x27304e, // céu/névoa: nunca buraco preto
     backgroundAlpha: 1,
     autoStart: true,
     preference: "webgl",
@@ -2155,19 +2559,246 @@ export async function startRewrite(
 
   const atlas = createTileAtlas();
   const world = new WorldRenderer(atlas);
-  const nightGfx = new Graphics();
   const weatherLayer = new Container();
-  const weatherPool = makePool(weatherLayer, 240, atlas.util.disc);
+  const weatherPool = makePool(weatherLayer, 300, atlas.util.disc);
   const settings = loadSettings();
   activeQuality = settings.quality;
   const minimapGfx = new Graphics();
   minimapGfx.zIndex = 250;
   let bigMap = false;
-  let audioCtx: AudioContext | null = null;
+  const sound = new SoundEngine();
+  sound.enabled = settings.sound;
   function saveSettings(): void { try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch{} activeQuality=settings.quality; }
-  function chime(freq=660): void {
-    if(!settings.sound) return;
-    try{ audioCtx ??= new AudioContext(); const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type="triangle"; o.frequency.value=freq; g.gain.setValueAtTime(0.045,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+0.28); o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.3);}catch{}
+
+  // ---- grade cinematográfica: vinheta + véu quente/frio + barras
+  const gradeLayer = new Container();
+  gradeLayer.eventMode = "none";
+  const washGfx = new Graphics();
+  const vignette = (() => {
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 256;
+    const ctx = c.getContext("2d")!;
+    const grad = ctx.createRadialGradient(128, 118, 62, 128, 128, 178);
+    grad.addColorStop(0, "rgba(4,6,12,0)");
+    grad.addColorStop(0.62, "rgba(4,6,12,0.06)");
+    grad.addColorStop(0.85, "rgba(4,6,12,0.34)");
+    grad.addColorStop(1, "rgba(2,3,8,0.62)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+    const sp = new Sprite(new Texture({
+      source: new CanvasSource({ resource: c, scaleMode: "linear" }),
+    }));
+    sp.eventMode = "none";
+    return sp;
+  })();
+  const barsGfx = new Graphics();
+  const fadeGfx = new Graphics();
+  gradeLayer.addChild(washGfx, vignette, barsGfx, fadeGfx);
+  let fadeAlpha = 1; // abre do preto
+  let fadeSpeed = 0.85;
+  let barAmt = 1; // barras cinematográficas (home/transição)
+  function startFade(from: number, speed = 0.9): void {
+    fadeAlpha = Math.max(fadeAlpha, from);
+    fadeSpeed = speed;
+  }
+  let lastGradeKey = "";
+  function drawGrade(light: LightRig, dt: number): void {
+    const w = viewW(), h = viewH();
+    vignette.width = w; vignette.height = h;
+    const wantBars = isDawnScreen() ? 1 : fadeAlpha > 0.25 ? 0.7 : 0;
+    barAmt = lerp(barAmt, wantBars, 1 - Math.exp(-dt * 3.2));
+    fadeAlpha = Math.max(0, fadeAlpha - dt * fadeSpeed);
+    const key = `${Math.round(light.washAlpha * 60)}|${light.wash}|${w}x${h}`
+      + `|${Math.round(barAmt * 40)}|${Math.round(fadeAlpha * 60)}`
+      + `|${isDawnScreen() ? 1 : 0}`;
+    if (key === lastGradeKey) return;
+    lastGradeKey = key;
+    washGfx.clear();
+    if (!isDawnScreen() && light.washAlpha > 0.012) {
+      washGfx.rect(0, 0, w, h)
+        .fill({ color: light.wash, alpha: light.washAlpha });
+      // céu quente no topo / chão frio embaixo (degradê em faixas)
+      const bands = 10;
+      for (let i = 0; i < bands; i++) {
+        const t = i / (bands - 1);
+        washGfx.rect(0, (h * i) / bands, w, h / bands + 1).fill({
+          color: mixColor(0xffb45e, 0x16264e, t),
+          alpha: (light.dusk * 0.1 * (1 - t)
+            + light.night * 0.12 * t),
+        });
+      }
+    }
+    barsGfx.clear();
+    const barH = Math.round(h * 0.055 * barAmt);
+    if (barH > 0) {
+      barsGfx.rect(0, 0, w, barH).fill({ color: 0x030408, alpha: 0.96 });
+      barsGfx.rect(0, h - barH, w, barH).fill({ color: 0x030408, alpha: 0.96 });
+      barsGfx.rect(0, barH, w, 1.5).fill({ color: 0xf07d1a, alpha: 0.5 * barAmt });
+      barsGfx.rect(0, h - barH - 1.5, w, 1.5)
+        .fill({ color: 0xf07d1a, alpha: 0.5 * barAmt });
+    }
+    fadeGfx.clear();
+    if (fadeAlpha > 0.003) {
+      fadeGfx.rect(0, 0, w, h)
+        .fill({ color: 0x030408, alpha: Math.min(1, fadeAlpha) });
+    }
+  }
+
+  // ---- feedback: anéis de clique, poeira de obra, brilho de hire
+  const fxLayer = new Container();
+  fxLayer.eventMode = "none";
+  const fxGfx = new Graphics();
+  fxLayer.addChild(fxGfx);
+  interface Fx { x: number; y: number; t: number; kind: string; world: boolean }
+  const fxList: Fx[] = [];
+  function burst(x: number, y: number, kind: string, worldSpace = true): void {
+    fxList.push({ x, y, t: 0, kind, world: worldSpace });
+    if (fxList.length > 14) fxList.shift();
+  }
+  function drawFx(dt: number, time: number): void {
+    fxGfx.clear();
+    for (let i = fxList.length - 1; i >= 0; i--) {
+      const fx = fxList[i]!;
+      fx.t += dt;
+      const life = fx.kind === "click" ? 0.45 : 1.15;
+      if (fx.t >= life) { fxList.splice(i, 1); continue; }
+      const p = fx.t / life;
+      const sx = fx.world ? viewW() / 2 + (fx.x - cam.x) * cam.scale : fx.x;
+      const sy = fx.world
+        ? viewH() / 2 + (fx.y - cam.y) * cam.scale * CAM_TILT : fx.y;
+      const u = fx.world ? cam.scale : 1;
+      if (fx.kind === "click") {
+        fxGfx.circle(sx, sy, (6 + p * 30) * u)
+          .stroke({ width: 2.4, color: 0xffd97a, alpha: (1 - p) * 0.9 });
+        fxGfx.circle(sx, sy, 3 * u)
+          .fill({ color: 0xffffff, alpha: (1 - p) * 0.8 });
+      } else if (fx.kind === "build") {
+        fxGfx.ellipse(sx, sy, (18 + p * 64) * u, (7 + p * 24) * u)
+          .stroke({ width: 3, color: 0xe8c98a, alpha: (1 - p) * 0.85 });
+        for (let k = 0; k < 16; k++) {
+          const a = (k / 16) * Math.PI * 2 + k;
+          const r = (14 + p * (44 + (k % 5) * 9)) * u;
+          fxGfx.circle(sx + Math.cos(a) * r,
+            sy + Math.sin(a) * r * 0.42 - p * 26 * u,
+            (3.4 - p * 2) * u)
+            .fill({ color: k % 3 ? 0xc9a86a : 0x9a7a4e, alpha: (1 - p) * 0.8 });
+        }
+      } else { // hire/coin: faíscas douradas subindo
+        for (let k = 0; k < 14; k++) {
+          const a = tileHash(k, 7, 31) * Math.PI * 2;
+          const r = (8 + p * 30) * u;
+          const px = sx + Math.cos(a) * r;
+          const py = sy - p * (52 + (k % 4) * 14) * u
+            + Math.sin(time * 6 + k) * 3;
+          fxGfx.circle(px, py, (2.6 - p * 1.4) * u)
+            .fill({ color: k % 2 ? 0xffd97a : 0xf07d1a, alpha: (1 - p) });
+        }
+        fxGfx.circle(sx, sy - 18 * u, (10 + p * 26) * u)
+          .stroke({ width: 2.4, color: 0xffd97a, alpha: (1 - p) * 0.8 });
+      }
+    }
+  }
+
+  // ---- recompensa de loot (objetivo concluído / nova era)
+  const lootLayer = new Container();
+  lootLayer.eventMode = "none";
+  lootLayer.visible = false;
+  const lootGfx = new Graphics();
+  const lootTitle = new Text({
+    text: "", resolution: 2,
+    style: {
+      fontFamily: "system-ui, sans-serif", fontSize: 26,
+      fontWeight: "800", fill: 0xfff3d8, align: "center",
+      stroke: { color: 0x2a1608, width: 5, alpha: 0.9 },
+    },
+  });
+  lootTitle.anchor.set(0.5);
+  const lootSub = new Text({
+    text: "", resolution: 2,
+    style: {
+      fontFamily: "system-ui, sans-serif", fontSize: 15,
+      fontWeight: "700", fill: 0xffd97a, align: "center",
+      stroke: { color: 0x2a1608, width: 4, alpha: 0.9 },
+    },
+  });
+  lootSub.anchor.set(0.5);
+  lootLayer.addChild(lootGfx, lootTitle, lootSub);
+  let lootT = -1;
+  let lootBig = false;
+  function celebrateLoot(title: string, sub: string, big: boolean): void {
+    lootTitle.text = title;
+    lootSub.text = sub;
+    lootBig = big;
+    lootT = 0;
+    lootLayer.visible = true;
+    sound.play(big ? "era" : "loot");
+    if (big) startFade(0.35, 0.7);
+  }
+  function drawLoot(dt: number, time: number): void {
+    if (lootT < 0) return;
+    lootT += dt;
+    const life = lootBig ? 4.2 : 3.1;
+    if (lootT >= life) { lootT = -1; lootLayer.visible = false; return; }
+    const w = viewW(), h = viewH();
+    const cx = w / 2, cy = h * 0.34;
+    const pop = lootT < 0.45
+      ? 0.6 + 0.4 * (1 - Math.pow(1 - lootT / 0.45, 3))
+      + Math.sin(Math.min(1, lootT / 0.45) * Math.PI) * 0.08
+      : 1;
+    const fadeOut = lootT > life - 0.6 ? (life - lootT) / 0.6 : 1;
+    lootLayer.alpha = fadeOut;
+    const g = lootGfx;
+    g.clear();
+    // raios girando atrás do baú
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + time * 0.35;
+      g.poly([
+        cx, cy,
+        cx + Math.cos(a - 0.09) * 150 * pop, cy + Math.sin(a - 0.09) * 150 * pop,
+        cx + Math.cos(a + 0.09) * 150 * pop, cy + Math.sin(a + 0.09) * 150 * pop,
+      ]).fill({ color: 0xffc98a, alpha: 0.1 * fadeOut });
+    }
+    g.circle(cx, cy, 86 * pop).fill({ color: 0xffb45e, alpha: 0.16 });
+    // baú aberto com moedas
+    const bw = 104 * pop, bh = 58 * pop;
+    const lidOpen = clamp((lootT - 0.25) / 0.4, 0, 1);
+    g.roundRect(cx - bw / 2, cy - bh / 2 + 12 * pop, bw, bh, 8 * pop)
+      .fill({ color: 0x6e4526 });
+    g.roundRect(cx - bw / 2, cy - bh / 2 + 12 * pop, bw, bh * 0.34, 8 * pop)
+      .fill({ color: 0x8a5a30 });
+    for (const fx of [-0.32, 0.32]) {
+      g.rect(cx + fx * bw - 5 * pop, cy - bh / 2 + 12 * pop, 10 * pop, bh)
+        .fill({ color: 0x3d3d46 });
+    }
+    const lidY = cy - bh / 2 + 12 * pop - lidOpen * 30 * pop;
+    g.roundRect(cx - bw / 2 - 3 * pop, lidY - 24 * pop, bw + 6 * pop, 28 * pop, 12 * pop)
+      .fill({ color: 0x7d5230 });
+    g.roundRect(cx - bw / 2 - 3 * pop, lidY - 24 * pop, bw + 6 * pop, 10 * pop, 5 * pop)
+      .fill({ color: 0xa8743c });
+    // moedas saltando
+    for (let i = 0; i < 22; i++) {
+      const seed = tileHash(i, 13, 47);
+      const t = clamp((lootT - 0.3 - seed * 0.35) / 0.9, 0, 1);
+      if (t <= 0) continue;
+      const px = cx + (seed - 0.5) * bw * 1.5;
+      const py = cy - 8 * pop - Math.sin(t * Math.PI) * (54 + seed * 46) * pop
+        + t * 30 * pop;
+      g.circle(px, py, (4.6 - t * 1.4) * pop)
+        .fill({ color: i % 3 ? 0xf2c14e : 0xffd97a, alpha: 0.95 });
+      g.circle(px - 1.4 * pop, py - 1.4 * pop, 1.7 * pop)
+        .fill({ color: 0xfff3d8, alpha: 0.9 });
+    }
+    // fecho dourado
+    g.roundRect(cx - 10 * pop, cy - 6 * pop, 20 * pop, 24 * pop, 4 * pop)
+      .fill({ color: 0xf2c14e });
+    g.circle(cx, cy + 4 * pop, 4 * pop).fill({ color: 0x6e4526 });
+    lootTitle.position.set(cx, cy + 92 * pop);
+    lootSub.position.set(cx, cy + 126 * pop);
+    const fs = clamp(w / 15, 20, 30) * pop;
+    if (Math.abs(lootTitle.style.fontSize - fs) > 0.5) {
+      lootTitle.style.fontSize = fs;
+      lootSub.style.fontSize = fs * 0.58;
+    }
   }
 
   let state: unknown = null;
@@ -2255,11 +2886,12 @@ export async function startRewrite(
   const ui = new RewriteUi((action, args) => {
     void handleUiAction(action, args);
   });
-  const dawn = new DawnScene(atlas);
+  const dawn = new CinematicScene();
   dawn.draw(viewW(), viewH());
   app.stage.addChild(
-    world.world, nightGfx, world.glowWorld, dawn.container,
-    weatherLayer, minimapGfx, ui.container,
+    world.world, world.glowWorld, dawn.container,
+    weatherLayer, gradeLayer, fxLayer, minimapGfx, lootLayer,
+    ui.container,
   );
   // Home é a tela inicial: amanhecer visível desde o primeiro frame,
   // sem depender de refreshUi/save/ticker para aparecer.
@@ -2352,6 +2984,7 @@ export async function startRewrite(
   const isDawnScreen = () => screen === "home" || screen === "create";
   function syncDawn(): void {
     const show = isDawnScreen();
+    dawn.setMode(screen === "create" ? "create" : "home");
     dawn.container.visible = show;
     world.world.visible = !show;
     world.glowWorld.visible = !show;
@@ -2380,34 +3013,67 @@ export async function startRewrite(
   });
 
   // ------------------------------------------------------ câmera
+  // Suave com inércia e leve inclinação (scaleY): o alvo (camT)
+  // recebe a entrada, a câmera exibida (cam) persegue com
+  // amortecimento exponencial. screenToWorld inverte inclinação e
+  // escala da câmera EXIBIDA — grade/construção batem com o pixel.
   const cam = { x: 700, y: 520, scale: 0.9 };
+  const camT = { x: 700, y: 520, scale: 0.9 };
+  const camVel = { x: 0, y: 0 };
   const minScale = () => clamp(
     Math.max(viewW() / 2600, viewH() / 2350, 0.32), 0.32, 0.85,
   );
   const maxScale = () => (viewW() >= 900 ? 2.9 : 2.25);
   function clampCamera(): void {
-    cam.scale = clamp(cam.scale, minScale(), maxScale());
     const hx = world.state.homeX, hy = world.state.homeY;
-    cam.x = clamp(cam.x, hx - 2900, hx + 2900);
-    cam.y = clamp(cam.y, hy - 2100, hy + 2100);
+    camT.scale = clamp(camT.scale, minScale(), maxScale());
+    camT.x = clamp(camT.x, hx - 2900, hx + 2900);
+    camT.y = clamp(camT.y, hy - 2100, hy + 2100);
+    cam.scale = clamp(cam.scale, minScale() * 0.6, maxScale());
+    cam.x = clamp(cam.x, hx - 3100, hx + 3100);
+    cam.y = clamp(cam.y, hy - 2300, hy + 2300);
   }
-  function applyCamera(): void {
+  function applyCamera(dt = 0): void {
     clampCamera();
+    if (dt > 0) {
+      // inércia do arrasto decai e empurra o alvo
+      if (Math.abs(camVel.x) > 1 || Math.abs(camVel.y) > 1) {
+        camT.x += camVel.x * dt;
+        camT.y += camVel.y * dt;
+        const decay = Math.exp(-dt * 3.4);
+        camVel.x *= decay; camVel.y *= decay;
+        clampCamera();
+      }
+      const k = 1 - Math.exp(-dt * 7.5);
+      const kz = 1 - Math.exp(-dt * 5.2);
+      cam.x = lerp(cam.x, camT.x, k);
+      cam.y = lerp(cam.y, camT.y, k);
+      cam.scale = Math.exp(lerp(Math.log(cam.scale), Math.log(camT.scale), kz));
+    }
     const px = viewW() / 2 - cam.x * cam.scale;
-    const py = viewH() / 2 - cam.y * cam.scale;
+    const py = viewH() / 2 - cam.y * cam.scale * CAM_TILT;
     world.world.position.set(px, py);
-    world.world.scale.set(cam.scale);
+    world.world.scale.set(cam.scale, cam.scale * CAM_TILT);
     world.glowWorld.position.set(px, py);
-    world.glowWorld.scale.set(cam.scale);
+    world.glowWorld.scale.set(cam.scale, cam.scale * CAM_TILT);
   }
   const screenToWorld = (x: number, y: number): [number, number] => [
     cam.x + (x - viewW() / 2) / cam.scale,
-    cam.y + (y - viewH() / 2) / cam.scale,
+    cam.y + (y - viewH() / 2) / (cam.scale * CAM_TILT),
   ];
-  function centerHome(scale?: number): void {
-    cam.x = world.state.homeX;
-    cam.y = world.state.homeY + 18;
-    if (scale) cam.scale = scale;
+  function centerHome(scale?: number, cinematic = false): void {
+    camT.x = world.state.homeX;
+    camT.y = world.state.homeY + 18;
+    if (scale) camT.scale = scale;
+    camVel.x = 0; camVel.y = 0;
+    if (cinematic) {
+      // dolly-in: começa afastado e baixo, aproxima deslizando
+      cam.x = camT.x;
+      cam.y = camT.y + 190;
+      cam.scale = camT.scale * 0.52;
+    } else {
+      cam.x = camT.x; cam.y = camT.y; cam.scale = camT.scale;
+    }
     applyCamera();
   }
   centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
@@ -2437,6 +3103,11 @@ export async function startRewrite(
         setTimeout(() => reject(new Error("timeout")), ms)),
     ]);
 
+  // Recompensa: era subiu ou objetivo (nextStep) foi concluído e a
+  // escada avançou — detectado pelo state, sem tocar na mecânica.
+  let lastEra = -1;
+  let lastStepId = "";
+  const URGENCY_STEPS = new Set(["fome", "divida", "obra-parada", "estoque-inverno"]);
   function adoptState(next: unknown, syncClock = false): void {
     if (next && typeof next === "object") {
       state = next;
@@ -2445,12 +3116,38 @@ export async function startRewrite(
         const hour = num(rec(next).hour, NaN);
         if (Number.isFinite(hour)) dayPhase = dayPhaseForHour(hour);
       }
+      const era = Math.floor(num(rec(next).era ?? rec(next).tier, 0));
+      const stepId = str(rec(rec(next).nextStep).id);
+      const inGame = screen !== "home" && screen !== "create";
+      if (lastEra >= 0 && era > lastEra && inGame) {
+        const names = ["Acampamento", "Aldeia", "Vila", "Cidade", "Capital", "Reino"];
+        celebrateLoot(
+          `Nova era: ${names[clamp(era, 0, 5)]}!`,
+          "O reino cresceu — recompensa da coroa", true);
+      } else if (lastStepId && stepId && stepId !== lastStepId
+        && !URGENCY_STEPS.has(lastStepId) && !URGENCY_STEPS.has(stepId)
+        && inGame) {
+        celebrateLoot("Objetivo concluído!",
+          nextStepText(world.state.nextStep) || "Novo objetivo no reino",
+          false);
+      }
+      lastEra = era;
+      if (stepId) lastStepId = stepId;
     }
   }
   function toastMessages(messages: unknown): void {
     for (const m of arr(messages).slice(0, 2)) {
       const text = typeof m === "string" ? m : str(rec(m).text ?? rec(m).message);
-      if (text) { ui.toast(text); if(/Resumo|Obra pronta|virou|Objetivo/.test(text)) chime(740); }
+      if (!text) continue;
+      ui.toast(text);
+      if (/virou|nova era|Objetivo conclu/i.test(text)) {
+        if (lootT < 0) celebrateLoot("Recompensa do reino!", text, true);
+      } else if (/Obra pronta|constru/i.test(text)) {
+        sound.play("build");
+        burst(world.state.homeX, world.state.homeY + 30, "build");
+      } else if (/Resumo da esta/i.test(text)) {
+        sound.play("bell");
+      }
     }
   }
 
@@ -2591,7 +3288,10 @@ export async function startRewrite(
     clearBuildInteraction();
     selected = null;
     disarmOverlayHistory();
-    centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
+    centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92, true);
+    startFade(0.92, 0.62);
+    sound.play("bell");
+    burst(world.state.homeX, world.state.homeY + 20, "hire");
     ui.toast("Reino fundado. Boa sorte, majestade!");
     await refreshUi(true);
     void doSave(true);
@@ -2630,7 +3330,9 @@ export async function startRewrite(
     clearBuildInteraction();
     selected = null;
     disarmOverlayHistory();
-    centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
+    centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92, true);
+    startFade(0.85, 0.7);
+    sound.play("confirm");
     ui.toast("Reino carregado.");
     await refreshUi(true);
   }
@@ -2647,6 +3349,22 @@ export async function startRewrite(
         const message = str(r.message);
         if (message) ui.toast(message);
         else if (r.ok === false) ui.toast("Não foi possível fazer isso.");
+        if (r.ok !== false) {
+          if (kind === "hire") {
+            sound.play("hire");
+            burst(world.state.homeX, world.state.homeY + 44, "hire");
+          } else if (["build", "field", "road", "fence", "wall",
+            "found_daughter", "border_post"].includes(kind)) {
+            sound.play("build");
+            const ax = num(rec(args).x, world.state.homeX);
+            const ay = num(rec(args).y, world.state.homeY + 30);
+            burst(ax, ay, "build");
+          } else if (/trade|sell|buy|market|tax|loan/i.test(kind)) {
+            sound.play("coin");
+          }
+        } else {
+          sound.play("error");
+        }
         toastMessages(r.messages);
       });
     } catch {
@@ -2660,7 +3378,13 @@ export async function startRewrite(
       await doNewGame(draft).catch(() => ui.toast("Não consegui fundar o reino."));
       return;
     }
+    const prevScreen = screen;
     screen = next === "hud" || next === "map" ? "game" : next;
+    if (screen !== prevScreen) {
+      startFade(isDawnScreen() || prevScreen === "home" || prevScreen === "create"
+        ? 0.55 : 0.22, 1.5);
+      sound.play(screen === "game" ? "confirm" : "click");
+    }
     if (screen !== "game") {
       // Sair do mapa cancela a construção por inteiro (ferramenta
       // inclusa) e fecha o mapa grande: nada vaza p/ menu,
@@ -2723,7 +3447,7 @@ export async function startRewrite(
   async function confirmPending(): Promise<void> {
     if(!pending) return;
     if(!pending.ok){ui.toast(pending.reason);return;}
-    const p=pending; pending=null; disarmOverlayHistory(); chime(520);
+    const p=pending; pending=null; disarmOverlayHistory(); sound.play("confirm");
     await doAction(p.kind,p.args);
     if(p.kind==="found_daughter"||p.kind==="border_post") tool="select";
     await refreshUi(true);
@@ -2751,6 +3475,9 @@ export async function startRewrite(
 
   async function handleUiAction(action: string, args: unknown): Promise<void> {
     if (destroyed || !action) return;
+    sound.unlock();
+    if (!action.startsWith("screen") && action !== "setting:sound"
+      && action !== "build_confirm") sound.play("click");
     const a = rec(args);
     // Formas do contrato: screen:<nome>, speed:<n>, tool:<...>
     if (action.startsWith("screen:")) {
@@ -2801,7 +3528,7 @@ export async function startRewrite(
         settings.quality=order[(order.indexOf(settings.quality)+1)%order.length]!; saveSettings();
         app.renderer.resize(viewW(),viewH(),resolutionFor(viewW(),viewH())); ui.toast(`Qualidade: ${settings.quality}`); await refreshUi(true); return;
       }
-      case "setting:sound": settings.sound=!settings.sound; saveSettings(); if(settings.sound) chime(880); await refreshUi(true); return;
+      case "setting:sound": settings.sound=!settings.sound; saveSettings(); sound.setEnabled(settings.sound); if(settings.sound) sound.play("confirm"); await refreshUi(true); return;
       case "setting:minimap": settings.minimap=!settings.minimap; saveSettings(); await refreshUi(true); return;
       case "setting:particles": settings.particles=!settings.particles; saveSettings(); await refreshUi(true); return;
       case "setting:summary": settings.summaryAuto=!settings.summaryAuto; saveSettings(); await refreshUi(true); return;
@@ -2955,6 +3682,8 @@ export async function startRewrite(
 
   async function tapWorld(rawX: number, rawY: number): Promise<void> {
     if (!state || screen !== "game" || bigMap) return;
+    burst(rawX, rawY, "click");
+    sound.play("click");
     const [x,y]=isBuildTool()?snapPt(rawX,rawY):[rawX,rawY];
     if (tool.startsWith("build:")) {
       const type=tool.slice("build:".length);
@@ -3008,6 +3737,8 @@ export async function startRewrite(
 
   canvas.addEventListener("pointerdown", (e) => {
     const [x, y] = canvasPos(e);
+    sound.unlock();
+    camVel.x = 0; camVel.y = 0;
     // Mapa grande: X fecha, toque fora fecha, dentro só consome —
     // nunca vaza p/ câmera/construção atrás do overlay.
     if (bigMap) {
@@ -3093,11 +3824,16 @@ export async function startRewrite(
       const midX = (a!.x + b!.x) / 2;
       const midY = (a!.y + b!.y) / 2;
       if (pinchDist > 0) {
-        const before = screenToWorld(midX, midY);
-        cam.scale = clamp(cam.scale * (dist / pinchDist), minScale(), maxScale());
-        const after = screenToWorld(midX, midY);
-        cam.x += before[0] - after[0];
-        cam.y += before[1] - after[1];
+        camVel.x = 0; camVel.y = 0;
+        const anchor: [number, number] = [
+          camT.x + (midX - viewW() / 2) / camT.scale,
+          camT.y + (midY - viewH() / 2) / (camT.scale * CAM_TILT),
+        ];
+        camT.scale = clamp(camT.scale * (dist / pinchDist),
+          minScale(), maxScale());
+        camT.x = anchor[0] - (midX - viewW() / 2) / camT.scale;
+        camT.y = anchor[1]
+          - (midY - viewH() / 2) / (camT.scale * CAM_TILT);
         applyCamera();
       }
       pinchDist = dist;
@@ -3114,8 +3850,10 @@ export async function startRewrite(
       return;
     }
     if (dragMoved > 6) {
-      cam.x -= dx / cam.scale;
-      cam.y -= dy / cam.scale;
+      camT.x -= dx / camT.scale;
+      camT.y -= dy / (camT.scale * CAM_TILT);
+      camVel.x = -dx / camT.scale * 42;
+      camVel.y = -dy / (camT.scale * CAM_TILT) * 42;
       applyCamera();
     }
   });
@@ -3150,13 +3888,16 @@ export async function startRewrite(
     e.preventDefault();
     if (isDawnScreen() || bigMap || screen !== "game") return;
     const [x, y] = canvasPos(e as unknown as PointerEvent);
-    const before = screenToWorld(x, y);
-    cam.scale = clamp(
-      cam.scale * Math.exp(-e.deltaY * 0.0012), minScale(), maxScale(),
+    camVel.x = 0; camVel.y = 0;
+    const anchor: [number, number] = [
+      camT.x + (x - viewW() / 2) / camT.scale,
+      camT.y + (y - viewH() / 2) / (camT.scale * CAM_TILT),
+    ];
+    camT.scale = clamp(
+      camT.scale * Math.exp(-e.deltaY * 0.0012), minScale(), maxScale(),
     );
-    const after = screenToWorld(x, y);
-    cam.x += before[0] - after[0];
-    cam.y += before[1] - after[1];
+    camT.x = anchor[0] - (x - viewW() / 2) / camT.scale;
+    camT.y = anchor[1] - (y - viewH() / 2) / (camT.scale * CAM_TILT);
     applyCamera();
   }, { passive: false });
   canvas.addEventListener("contextmenu", (e) => {
@@ -3172,7 +3913,7 @@ export async function startRewrite(
     if (destroyed) return;
     // Digitando num campo da criação: teclas são do input.
     if (e.target instanceof HTMLInputElement) return;
-    const pan = 90 / cam.scale;
+    const pan = 110 / camT.scale;
     const worldKeys = screen === "game" && !bigMap;
     if (e.key === " ") {
       e.preventDefault();
@@ -3195,12 +3936,12 @@ export async function startRewrite(
       speed = [1, 2, 4, 12, 30][Number(e.key) - 1]!;
       prevSpeed = speed;
       void refreshUi(true);
-    } else if (worldKeys && (e.key === "ArrowLeft" || e.key === "a")) { cam.x -= pan; applyCamera(); }
-    else if (worldKeys && (e.key === "ArrowRight" || e.key === "d")) { cam.x += pan; applyCamera(); }
-    else if (worldKeys && (e.key === "ArrowUp" || e.key === "w")) { cam.y -= pan; applyCamera(); }
-    else if (worldKeys && (e.key === "ArrowDown" || e.key === "s")) { cam.y += pan; applyCamera(); }
-    else if (worldKeys && (e.key === "+" || e.key === "=")) { cam.scale *= 1.18; applyCamera(); }
-    else if (worldKeys && e.key === "-") { cam.scale /= 1.18; applyCamera(); }
+    } else if (worldKeys && (e.key === "ArrowLeft" || e.key === "a")) { camT.x -= pan; applyCamera(); }
+    else if (worldKeys && (e.key === "ArrowRight" || e.key === "d")) { camT.x += pan; applyCamera(); }
+    else if (worldKeys && (e.key === "ArrowUp" || e.key === "w")) { camT.y -= pan; applyCamera(); }
+    else if (worldKeys && (e.key === "ArrowDown" || e.key === "s")) { camT.y += pan; applyCamera(); }
+    else if (worldKeys && (e.key === "+" || e.key === "=")) { camT.scale *= 1.18; applyCamera(); }
+    else if (worldKeys && e.key === "-") { camT.scale /= 1.18; applyCamera(); }
   };
   window.addEventListener("keydown", onKey);
   window.addEventListener("popstate", onPopState);
@@ -3291,7 +4032,7 @@ export async function startRewrite(
         : pointerWorld;
     if(focus){
       const R=340;
-      const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
+      const vw=viewW()/cam.scale,vh=viewH()/(cam.scale*CAM_TILT);
       const x0=Math.max(Math.floor((cam.x-vw/2)/40)*40,Math.floor((focus[0]-R)/40)*40);
       const x1=Math.min(cam.x+vw/2,focus[0]+R);
       const y0=Math.max(Math.floor((cam.y-vh/2)/40)*40,Math.floor((focus[1]-R)/40)*40);
@@ -3377,7 +4118,7 @@ export async function startRewrite(
     }
     for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),2.6).fill({color:0xd97757}).stroke({width:1,color:0xffffff,alpha:0.9});
     g.circle(sx(world.state.homeX),sy(world.state.homeY),4).fill({color:0xf07d1a}).stroke({width:1.5,color:0xffffff});
-    const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
+    const vw=viewW()/cam.scale,vh=viewH()/(cam.scale*CAM_TILT);
     g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:1.8,color:0xffffff,alpha:0.95});
     g.rect(x,y,size,size).stroke({width:1.6,color:0xd8dde2,alpha:0.7});
     g.rect(x,y,size,3).fill({color:0xf07d1a,alpha:0.95});
@@ -3393,44 +4134,65 @@ export async function startRewrite(
     }
   }
 
-  // --------------------------------------------- clima/partículas
-  const MAX_WEATHER = 240;
+  // -------------------------------------- partículas ambiente/clima
+  // Pólen e poeira dourada de dia, folhas no outono, vagalumes à
+  // noite, chuva/neve com vento — profundidade por tamanho/alpha,
+  // teto por qualidade e pelo setting de partículas.
+  const MAX_WEATHER = 300;
   const wx = new Float32Array(MAX_WEATHER);
   const wy = new Float32Array(MAX_WEATHER);
   const wv = new Float32Array(MAX_WEATHER);
+  const wz = new Float32Array(MAX_WEATHER); // profundidade 0 longe 1 perto
   for (let i = 0; i < MAX_WEATHER; i++) {
     wx[i] = Math.random();
     wy[i] = Math.random();
     wv[i] = 0.5 + Math.random();
+    wz[i] = Math.random();
   }
-  function updateWeather(dt: number, time: number, nightAlpha: number): void {
+  function updateWeather(dt: number, time: number, light: LightRig): void {
     const w = viewW(), h = viewH();
     const weather = world.state.weather.toLowerCase();
     const raining = weather.includes("chuva") || weather.includes("tempestade");
     const snowing = weather.includes("neve") || weather.includes("nevasca")
       || (world.state.season === 3 && weather.includes("frio"));
-    const cap = !settings.particles ? 24 : Math.min(
-      MAX_WEATHER, Math.floor((w * h) / 8500),
-      (raining || snowing ? 220 : 90) * (settings.quality==="performance"?0.45:settings.quality==="high"?1:0.75),
+    const qualityMul = settings.quality === "performance" ? 0.45
+      : settings.quality === "high" ? 1 : 0.75;
+    const cap = !settings.particles ? 20 : Math.min(
+      MAX_WEATHER, Math.floor((w * h) / 7800),
+      Math.floor((raining || snowing ? 250 : 130) * qualityMul),
     );
+    const gust = Math.sin(time * 0.23) * 0.5 + Math.sin(time * 0.71) * 0.3;
     for (let i = 0; i < cap; i++) {
-      const fall = raining ? 1.5 : snowing ? 0.16 : 0.05;
-      wy[i] = (wy[i]! + dt * fall * wv[i]!) % 1;
-      wx[i] = (wx[i]! + dt * (raining ? 0.12 : 0.02) * wv[i]!
-        + Math.sin(time + i) * 0.0004 + 1) % 1;
+      const depth = 0.45 + wz[i]! * 0.9;
+      const fall = raining ? 1.6 : snowing ? 0.17
+        : light.night > 0.4 ? 0.012 : 0.03;
+      wy[i] = (wy[i]! + dt * fall * wv[i]! * depth + 1) % 1;
+      wx[i] = (wx[i]! + dt * ((raining ? 0.16 : 0.018)
+        + gust * 0.02) * wv[i]! * depth
+        + Math.sin(time * (0.6 + wz[i]!) + i * 1.3) * 0.0006 + 1) % 1;
       const x = wx[i]! * w;
       const y = wy[i]! * h;
       if (raining) {
-        put(weatherPool, atlas.util.white, x, y, 2, 15, 0x9fc8e8, 0.55);
+        put(weatherPool, atlas.util.white, x, y, 1.6 + depth, 13 * depth,
+          0xa8cfe8, 0.34 + depth * 0.3);
       } else if (snowing) {
-        put(weatherPool, atlas.util.disc, x, y, 6, 6, 0xffffff, 0.9);
-      } else if (nightAlpha > 0.35) {
-        const blink = 0.35 + 0.65 * Math.abs(Math.sin(time * 1.7 + i * 2.3));
-        put(weatherPool, atlas.util.glow, x, y, 13, 13, 0xd8f29a, 0.5 * blink);
-      } else {
-        const tint = world.state.season === 2 ? 0xcf6e30
-          : world.state.season === 0 ? 0xf0b8cc : 0xffe9a8;
-        put(weatherPool, atlas.util.disc, x, y, 5, 5, tint, 0.55);
+        put(weatherPool, atlas.util.disc, x, y, 4.5 * depth, 4.5 * depth,
+          0xffffff, 0.5 + depth * 0.4);
+      } else if (light.night > 0.35) {
+        const blink = Math.pow(
+          Math.abs(Math.sin(time * 1.6 + i * 2.3)), 2);
+        put(weatherPool, atlas.util.glow, x, y, 15 * depth, 15 * depth,
+          0xd8f29a, 0.55 * blink * depth);
+      } else if (world.state.season === 2) { // folhas de outono
+        const sway = Math.sin(time * 2.2 + i * 1.9) * 6;
+        put(weatherPool, atlas.util.disc, x + sway, y,
+          6.5 * depth, 4.2 * depth,
+          i % 3 ? 0xcf6e30 : 0xe8a83c, 0.4 + depth * 0.4);
+      } else { // pólen/poeira dourada na luz
+        const tint = light.dusk > 0.3 ? 0xffc98a
+          : world.state.season === 0 ? 0xf0c8d8 : 0xffe9a8;
+        put(weatherPool, atlas.util.glow, x, y, 8 * depth, 8 * depth,
+          tint, (0.16 + light.warm * 0.3) * depth);
       }
     }
     flushPool(weatherPool);
@@ -3441,30 +4203,6 @@ export async function startRewrite(
   let lastClockUiAt = 0;
   let autosaveAt = performance.now() + 25000;
   let dirtyDays = 0;
-
-  function nightAlphaFor(hour: number): number {
-    if (hour >= 7.5 && hour <= 17) return 0;
-    if (hour > 17 && hour < 19.5) return ((hour - 17) / 2.5) * 0.52;
-    if (hour >= 19.5 || hour < 5) return 0.52;
-    return (1 - (hour - 5) / 2.5) * 0.52;
-  }
-  let lastNightKey = "";
-  function drawNight(alpha: number, hour: number): void {
-    const key = `${Math.round(alpha * 50)}|${viewW()}x${viewH()}`;
-    if (key === lastNightKey) return;
-    lastNightKey = key;
-    nightGfx.clear();
-    if (alpha > 0.01) {
-      nightGfx.rect(0, 0, viewW(), viewH())
-        .fill({ color: 0x0e1636, alpha });
-    }
-    const dusk = (hour > 16.5 && hour < 19.5) || (hour > 5 && hour < 8)
-      ? 0.13 : 0;
-    if (dusk > 0) {
-      nightGfx.rect(0, 0, viewW(), viewH())
-        .fill({ color: 0xe88a4a, alpha: dusk });
-    }
-  }
 
   async function runTick(days: number): Promise<void> {
     if (!state || tickInFlight || days <= 0) return;
@@ -3517,8 +4255,14 @@ export async function startRewrite(
     }
 
     const hour = clockHour();
-    const nightAlpha = isDawnScreen() ? 0 : nightAlphaFor(hour);
-    drawNight(nightAlpha, hour);
+    const light = lightForHour(isDawnScreen() ? 6.4 : hour);
+    world.setLight(light.hour);
+    drawGrade(light, dt);
+    drawFx(dt, elapsed);
+    drawLoot(dt, elapsed);
+    sound.setScene(isDawnScreen() ? "home" : "game",
+      light.night > 0.5,
+      /chuva|tempestade/.test(world.state.weather.toLowerCase()));
 
     if (isDawnScreen()) {
       // Amanhecer: só chama das tochas + clima leve; mundo dorme
@@ -3527,23 +4271,24 @@ export async function startRewrite(
       world.ghostGfx.clear();
       minimapGfx.clear();
       dawn.update(elapsed);
-      updateWeather(dt, elapsed, 0.4);
+      updateWeather(dt, elapsed, light);
       ui.update(now);
       return;
     }
-    applyCamera();
+    applyCamera(dt);
     const viewWorldW = viewW() / cam.scale;
-    const viewWorldH = viewH() / cam.scale;
+    const viewWorldH = viewH() / (cam.scale * CAM_TILT);
     const viewX = cam.x - viewWorldW / 2;
     const viewY = cam.y - viewWorldH / 2;
     world.updateChunks(viewX, viewY, viewWorldW, viewWorldH);
     world.updateEntities(
-      elapsed, cam.scale, nightAlpha, hour, viewX, viewY, viewWorldW, viewWorldH,
+      elapsed, cam.scale, light.night * 0.52, hour,
+      viewX, viewY, viewWorldW, viewWorldH,
     );
     drawMinimap();
     world.updateWater(elapsed, cam.scale, viewX, viewY, viewWorldW, viewWorldH);
     drawGhost(elapsed);
-    updateWeather(dt, elapsed, nightAlpha);
+    updateWeather(dt, elapsed, light);
     ui.update(now);
   });
 
@@ -3559,7 +4304,7 @@ export async function startRewrite(
     app.renderer.resize(w, h, resolutionFor(w, h));
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
-    lastNightKey = "";
+    lastGradeKey = "";
     dawn.draw(w, h);
     applyCamera();
     window.clearTimeout(resizeTimer);
@@ -3596,6 +4341,7 @@ export async function startRewrite(
     disarmOverlayHistory();
     document.removeEventListener("visibilitychange", onVisibility);
     inputLayer.remove();
+    sound.destroy();
     dawn.destroy();
     ui.destroy();
     atlas.destroy();

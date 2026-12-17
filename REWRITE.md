@@ -73,3 +73,14 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
   configurações/boot/erro no mesmo sistema.
 - Mecânicas intactas: só layout do menu (abas) no Rust e desenho
   no Pixi/HTML; alvos ≥48px e texto sem corte/quebra de palavra.
+
+## Rodada 2026-12-17 (apresentação refeita do zero, sensação Dungeons)
+- NPCs e construções/reinos mantêm as texturas atuais (atlas das
+  46 construções transplantado verbatim; célula do NPC idêntica).
+- Todo o restante refeito: interface "placa forjada" (menus, abas,
+  slots, hotbar, HUD, missão, home/criação), terreno/água/árvores
+  novos no atlas, mundo com luz por hora, sombras longas, vinheta,
+  névoa orgânica, partículas de ambiente, água com brilho, câmera
+  suave com leve inclinação e dolly cinematográfico, transições,
+  feedback de clique/obra/contratação, sons sintetizados e baú de
+  loot ao concluir objetivo/subir de era. Mecânicas e save intactos.

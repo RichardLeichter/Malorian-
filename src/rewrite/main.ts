@@ -50,7 +50,7 @@ const SCREEN_STYLE = [
   "justify-content:center",
   "gap:16px",
   "padding:calc(24px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px))",
-  "background:linear-gradient(180deg,#232a33,#3a2c28 55%,#0b0d0f)",
+  "background:radial-gradient(ellipse 90% 46% at 50% 16%,rgba(242,143,78,.34),transparent 65%),linear-gradient(180deg,#0d1433,#5c3a5e 46%,#b0554e 62%,#0d1a12 100%)",
   "color:#ffffff",
   "font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
   "text-align:center",
@@ -80,10 +80,21 @@ const BUTTON_STYLE = [
 
 function showLoading(root: HTMLElement): void {
   const screen = el("div", SCREEN_STYLE);
-  screen.append(
-    el("div", "font-size:40px;font-weight:850;letter-spacing:0.14em;text-transform:uppercase", "Maloria"),
-    el("div", "font-size:16px;opacity:0.85", "Carregando o reino…"),
+  const card = el("div", [
+    "box-sizing:border-box", "width:min(440px,100%)",
+    "display:flex", "flex-direction:column", "align-items:center",
+    "gap:12px", "padding:clamp(22px,6vw,34px)",
+    "border:2px solid rgba(255,217,168,.55)", "border-radius:2px",
+    "clip-path:polygon(16px 0,calc(100% - 16px) 0,100% 16px,100% calc(100% - 16px),calc(100% - 16px) 100%,16px 100%,0 calc(100% - 16px),0 16px)",
+    "background:rgba(8,10,20,.88)",
+    "box-shadow:0 24px 60px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.14)",
+  ].join(";"));
+  card.append(
+    el("div", "font-size:clamp(38px,11vw,56px);font-weight:850;letter-spacing:0.14em;text-transform:uppercase;line-height:1;text-shadow:0 3px 0 rgba(0,0,0,.85),0 10px 28px rgba(0,0,0,.5)", "Maloria"),
+    el("div", "width:min(240px,72%);height:4px;background:linear-gradient(90deg,transparent,#f07d1a,#ffd97a,#f07d1a,transparent)", ""),
+    el("div", "font-size:16px;font-weight:600;opacity:0.94", "Carregando o reino…"),
   );
+  screen.append(card);
   root.replaceChildren(screen);
 }
 

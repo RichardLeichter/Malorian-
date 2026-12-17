@@ -1002,13 +1002,13 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(ghostVisible({ ...base, tool: "select", pointerActive: true })).toBe(false);
   });
 
-  it("contratos de fonte: sem prompt, amanhecer Pixi, bioma do worldgen", () => {
+  it("contratos de fonte: sem prompt, cena cinematográfica Pixi, bioma do worldgen", () => {
     const renderer = readFileSync(
       join(repoRoot, "src/rewrite/renderer.ts"), "utf8",
     );
     const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
     expect(renderer).not.toContain("window.prompt(");
-    expect(renderer).toContain("class DawnScene");
+    expect(renderer).toContain("class CinematicScene");
     expect(renderer).toContain('document.createElement("input")');
     expect(renderer).toContain("worldgenBiomeAt");
     expect(renderer).toContain("worldgenRiverAt");
