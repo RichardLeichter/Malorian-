@@ -61,6 +61,7 @@ import {
   riverAt as worldgenRiverAt, seedHash as worldgenSeedHash,
   type Biome as WorldgenBiome,
 } from "./worldgen";
+import { exportSaveText, importSaveText } from "./save";
 
 export interface RewriteHost {
   call(op: number, input: unknown): Promise<any>;
@@ -105,7 +106,7 @@ interface BuildingView {
   id: string;
 }
 interface FieldView {
-  x: number; y: number; w: number; h: number;
+  id: number; x: number; y: number; w: number; h: number;
   stage: string; growth: number; crop: string;
 }
 interface DrawingView {
@@ -136,7 +137,11 @@ class StateView {
   chunkOffsetX = 0; chunkOffsetY = 0; // origem dos índices de chunk
   nextStep: unknown = null;
   kingdomName = "";
-  navRoutes: { role: string; path: [number, number][]; length: number; count: number }[] = [];
+  navRoutes: { role: string; path: [number, number][]; length: number; count: number; home: [number,number]; work: [number,number] }[] = [];
+  cohorts: { role:string; count:number; home:[number,number]; mood:number; activity:string; schedule:{wake:number;work:number;lunch:number;end:number;sleep:number} }[] = [];
+  needs = { food:70, rest:80, home:70, safety:60, family:60, mood:65 };
+  danger = false;
+  bridgePoints: [number,number][] = [];
   penPoints: [number, number][] = [];
   penEnclosed = false;
 
@@ -192,6 +197,7 @@ class StateView {
       const w = Math.max(24, num(o.w, 128));
       const h = Math.max(24, num(o.h, 88));
       return {
+        id: num(o.id,-1),
         // Rust guarda o centro do campo; legado guarda o canto.
         x: hasSize ? num(o.x, 0) : num(o.x, 0) - w / 2,
         y: hasSize ? num(o.y, 0) : num(o.y, 0) - h / 2,
@@ -267,7 +273,8 @@ class StateView {
       for (const pt of arr(o.path)) {
         if (Array.isArray(pt) && pt.length >= 2) path.push([num(pt[0], 0), num(pt[1], 0)]);
       }
-      return { role: str(o.role), path, length: num(o.length, 0), count: Math.max(0, Math.floor(num(o.count, 0))) };
+      const pair=(v:unknown,f:[number,number]):[number,number]=>Array.isArray(v)&&v.length>=2?[num(v[0],f[0]),num(v[1],f[1])]:f;
+      return { role: str(o.role), path, length: num(o.length, 0), count: Math.max(0, Math.floor(num(o.count, 0))), home: pair(o.home,path[0]!), work: pair(o.work,path[path.length-1]!) };
     }).filter((r) => r.path.length >= 2);
     const pen = rec(herdObj.pen);
     this.penEnclosed = pen.enclosed === true;
@@ -276,6 +283,11 @@ class StateView {
       if (Array.isArray(pt) && pt.length >= 2) this.penPoints.push([num(pt[0], 0), num(pt[1], 0)]);
     }
 
+    const people=rec(s.people); const needs=rec(people.needs);
+    this.needs={food:num(needs.food,70),rest:num(needs.rest,80),home:num(needs.home,70),safety:num(needs.safety,60),family:num(needs.family,60),mood:num(needs.mood,65)};
+    this.danger=people.danger===true;
+    this.cohorts=arr(people.cohorts).map((c)=>{const o=rec(c);const sch=rec(o.schedule);const home=Array.isArray(o.home)&&o.home.length>=2?[num(o.home[0],this.homeX),num(o.home[1],this.homeY+78)] as [number,number]:[this.homeX,this.homeY+78] as [number,number];return{role:str(o.role),count:num(o.count,0),home,mood:num(o.mood,this.needs.mood),activity:str(o.activity,"rotina"),schedule:{wake:num(sch.wake,6),work:num(sch.work,7),lunch:num(sch.lunch,12),end:num(sch.end,18),sleep:num(sch.sleep,22)}};});
+    this.bridgePoints=arr(s.roads).map(rec).filter(o=>o.bridge===true).map(o=>[num(o.x,0),num(o.y,0)] as [number,number]);
     // Chunks explorados/reivindicados: aceita record ou array,
     // em state.exploredChunks, state.geo.claims ou state.claims.
     const geo = rec(s.geo);
@@ -354,8 +366,16 @@ class StateView {
         typeof o.cy === "number" ? o.cy * CHUNK + CHUNK / 2 : NaN);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       if (Math.hypot(x - this.homeX, y - this.homeY) < 60 && !capital) return;
+      // Save antigo/assentamento gerado: nunca desenha vila no mar/rio.
+      let sx=x, sy=y;
+      const wet=(px:number,py:number)=>worldgenBiomeAt(this.seedHashNum,px,py)==="oceano"||worldgenRiverAt(this.seedHashNum,px,py);
+      if (wet(sx,sy)) {
+        let found=false;
+        for(let ring=40;ring<=360&&!found;ring+=40) for(let k=0;k<16;k++){const a=k/16*Math.PI*2;const px=x+Math.cos(a)*ring,py=y+Math.sin(a)*ring;if(!wet(px,py)){sx=px;sy=py;found=true;break;}}
+        if(!found) return;
+      }
       this.settlements.push({
-        x, y,
+        x: sx, y: sy,
         name: str(o.name ?? o.kingdomName ?? o.id),
         color: typeof o.color === "string"
           ? parseInt(o.color.replace("#", ""), 16) || 0xb45f3c
@@ -1180,6 +1200,13 @@ class WorldRenderer {
         }
       }
     }
+    // Pontes sobre rio: tábuas + corrimão, acima da água.
+    for (const [x,y] of s.bridgePoints) {
+      g.roundRect(x-24,y-15,48,30,4).fill({color:0x8a6844});
+      for(let i=-2;i<=2;i++) g.rect(x+i*9-2,y-15,4,30).fill({color:0x6e5233});
+      g.moveTo(x-24,y-15).lineTo(x+24,y-15).stroke({width:4,color:0x5d4630});
+      g.moveTo(x-24,y+15).lineTo(x+24,y+15).stroke({width:4,color:0x5d4630});
+    }
     this.redrawDetails();
   }
 
@@ -1389,7 +1416,7 @@ class WorldRenderer {
    * pools fixos: nenhum objeto novo por quadro.
    */
   updateEntities(
-    time: number, scale: number, nightAlpha: number,
+    time: number, scale: number, nightAlpha: number, hour = 9,
     viewX: number, viewY: number, viewW: number, viewH: number,
   ): void {
     const s = this.state;
@@ -1398,63 +1425,87 @@ class WorldRenderer {
       x > viewX - m && x < viewX + viewW + m
       && y > viewY - m && y < viewY + viewH + m;
 
-    const anchors = this.anchors;
-    const jobBag = this.jobBag;
+    // NPCs com rotina: casa -> trabalho real -> almoço -> retorno ->
+    // descanso. Rota A* do Rust evita água/prédio/cerca (ponte passa).
+    // Sem rota: fica em casa/praça, nunca anda em círculo nem nada.
     const npcCap = scale < 0.5 ? 42 : scale < 0.85 ? 95 : 165;
-    const nightMul = nightAlpha > 0.4 ? 0.45 : 1;
-    const npcCount = Math.min(
-      Math.floor(npcCap * nightMul),
-      Math.max(s.pop, s.jobs.reduce((a, [, n]) => a + n, 0)),
-    );
-    for (let i = 0; i < npcCount; i++) {
-      const h1 = tileHash(i, 17, s.seedNum);
-      const h2 = tileHash(i, 29, s.seedNum);
-      const anchor = anchors[Math.floor(h1 * anchors.length) % anchors.length]!;
-      const speed = 0.14 + h2 * 0.12;
-      const t = time * speed + h1 * 40;
-      let x: number, y: number;
-      const routes = s.navRoutes;
-      if (routes.length > 0) {
-        // Anda ida/volta ao longo da rota A* real da função.
-        const route = routes[i % routes.length]!;
-        const path = route.path;
-        const total = Math.max(1, route.length);
-        const phase = ((time * 26 + h1 * total * 2) % (total * 2));
-        const dist = phase < total ? phase : total * 2 - phase;
-        let acc = 0; x = path[0]![0]; y = path[0]![1];
-        for (let k = 1; k < path.length; k++) {
-          const [ax, ay] = path[k - 1]!; const [bx, by] = path[k]!;
-          const seg = Math.hypot(bx - ax, by - ay);
-          if (acc + seg >= dist) {
-            const f = seg > 0 ? (dist - acc) / seg : 0;
-            x = ax + (bx - ax) * f + (h2 - 0.5) * 10;
-            y = ay + (by - ay) * f + (h1 - 0.5) * 8;
-            break;
+    const cohorts = s.cohorts.length ? s.cohorts : [{role:"famílias",count:s.pop,home:[s.homeX,s.homeY+78] as [number,number],mood:s.needs.mood,activity:"rotina",schedule:{wake:6,work:7,lunch:12,end:18,sleep:22}}];
+    const totalCohort = Math.max(1, cohorts.reduce((a,c)=>a+c.count,0));
+    const npcCount = Math.min(npcCap, Math.max(1, Math.floor(totalCohort)));
+    const routeFor = (role:string, idx:number) => {
+      const matches=s.navRoutes.filter(r=>r.role===role);
+      return matches.length ? matches[idx % matches.length] : null;
+    };
+    const pointOnPath=(path:[number,number][],dist:number):[number,number]=>{
+      let acc=0;
+      for(let k=1;k<path.length;k++){const [ax,ay]=path[k-1]!;const [bx,by]=path[k]!;const seg=Math.hypot(bx-ax,by-ay);if(acc+seg>=dist){const f=seg? (dist-acc)/seg:0;return[ax+(bx-ax)*f,ay+(by-ay)*f];}acc+=seg;}
+      return path[path.length-1]!;
+    };
+    let drawnNpc=0;
+    for (let ci=0; ci<cohorts.length && drawnNpc<npcCount; ci++) {
+      const cohort=cohorts[ci]!;
+      const share=Math.max(cohort.count>0?1:0, Math.round(npcCount*cohort.count/totalCohort));
+      const route=routeFor(cohort.role,ci);
+      for(let j=0;j<share && drawnNpc<npcCount;j++,drawnNpc++){
+        const i=drawnNpc;
+        const h1=tileHash(i,17,s.seedNum), h2=tileHash(i,29,s.seedNum);
+        const sch=cohort.schedule;
+        const jitter=(h1-0.5)*0.7;
+        const hh=hour+jitter;
+        const danger=s.danger || cohort.activity==="abrigo";
+        const night=hh>=sch.sleep || hh<sch.wake;
+        if(night && cohort.role!=="soldados" && j%5!==0) continue; // dormindo em casa
+        let x=cohort.home[0]+(h1-0.5)*22, y=cohort.home[1]+(h2-0.5)*14;
+        let moving=false;
+        if(route && !danger && !night){
+          const total=Math.max(1,route.length);
+          const travelH=clamp(total/2600,0.25,1.1);
+          let frac:number|null=null; // 0 casa, 1 trabalho
+          if(hh>=sch.work && hh<sch.work+travelH) frac=(hh-sch.work)/travelH;
+          else if(hh>=sch.work+travelH && hh<sch.lunch) frac=1;
+          else if(hh>=sch.lunch && hh<sch.lunch+travelH) frac=1-(hh-sch.lunch)/travelH;
+          else if(hh>=sch.lunch+travelH && hh<sch.lunch+1) frac=0;
+          else if(hh>=sch.lunch+1 && hh<sch.lunch+1+travelH) frac=(hh-sch.lunch-1)/travelH;
+          else if(hh>=sch.lunch+1+travelH && hh<sch.end) frac=1;
+          else if(hh>=sch.end && hh<sch.end+travelH) frac=1-(hh-sch.end)/travelH;
+          else if(hh>=sch.end+travelH) frac=0;
+          if(frac!==null){
+            const eased=frac*frac*(3-2*frac);
+            [x,y]=pointOnPath(route.path,total*eased);
+            moving=frac>0.02&&frac<0.98;
+            if(frac>=0.98){
+              // trabalhando no destino: passos curtos entre pontos da
+              // tarefa (campo/margem/veio/portão), sem órbita.
+              const task=Math.floor(time*0.35+h1*8)%4;
+              x+=(task-1.5)*7; y+=((task%2)-0.5)*8;
+              moving=task%2===0;
+            }
+            // deslocamento lateral mínimo; se cairia em água/prédio, volta à rota
+            const lx=x+(h2-0.5)*5, ly=y+(h1-0.5)*4;
+            const inBuilding=s.buildings.some(b=>Math.abs(b.x-lx)<30&&Math.abs(b.y-ly)<24);
+            if(!this.isWaterAt(lx,ly)&&!inBuilding){x=lx;y=ly;}
           }
-          acc += seg; x = bx; y = by;
+        } else if(danger){
+          // clima/perigo: abrigo em casa/capital, soldados patrulham rota
+          if(cohort.role==="soldados"&&route){const phase=(time*18+h1*route.length)%Math.max(1,route.length);[x,y]=pointOnPath(route.path,phase);moving=true;}
         }
-      } else {
-        const rx = 46 + h2 * 130;
-        const ry = 26 + h1 * 62;
-        x = anchor[0] + Math.sin(t) * rx + Math.sin(t * 2.7 + i) * 9;
-        y = anchor[1] + Math.cos(t * 0.83 + h2 * 6) * ry;
+        if(this.isWaterAt(x,y)) continue; // nunca NPC na água
+        if(!inView(x,y)||this.fogAlphaAt(x,y)>0.85) continue;
+        const moodSpeed=0.65+cohort.mood/160;
+        const swing=moving?Math.sin(time*7*moodSpeed+i*1.7)*3.2:0;
+        const bob=moving?Math.abs(Math.sin(time*7*moodSpeed+i*1.7))*1.6:0;
+        const child=cohort.role==="famílias"&&j%5===0;
+        const elder=cohort.role==="famílias"&&j%11===0;
+        const hs=child?0.68:elder?0.9:1;
+        const body=JOB_COLORS[cohort.role]??this.jobBag[i%this.jobBag.length]!;
+        put(this.shadowPool,this.atlas.util.shadow,x,y+2,17*hs,7,0xffffff,0.7);
+        put(this.npcPool,white,x-2.6*hs+swing*0.5,y-3.5*hs,3.6*hs,7*hs,0x4e4234,1);
+        put(this.npcPool,white,x+2.6*hs-swing*0.5,y-3.5*hs,3.6*hs,7*hs,0x3e3428,1);
+        put(this.npcPool,white,x,y-11*hs-bob,9.5*hs,9*hs,body,1);
+        put(this.npcPool,white,x,y-19*hs-bob,7.6*hs,7.6*hs,0xe8b88a,1);
+        put(this.npcPool,white,x,y-23.4*hs-bob,9*hs,3.2*hs,i%4===0?0xd9ba6a:0x5d4630,1);
+        if(night||danger) put(this.glowPool,this.atlas.util.glow,x,y-14,34,34,0xffb45e,0.28);
       }
-      if (!inView(x, y) || this.fogAlphaAt(x, y) > 0.85) continue;
-      const moving = Math.abs(Math.cos(t)) > 0.18;
-      const swing = moving ? Math.sin(time * 7 + i * 1.7) * 3.2 : 0;
-      const bob = moving ? Math.abs(Math.sin(time * 7 + i * 1.7)) * 1.6 : 0;
-      const child = i % 9 === 0;
-      const hs = child ? 0.68 : 1; // criança menor; animal menor ainda
-      const body = jobBag[i % jobBag.length]!;
-      put(this.shadowPool, this.atlas.util.shadow, x, y + 2, 17 * hs, 7, 0xffffff, 0.7);
-      // pernas quadradas alternando
-      put(this.npcPool, white, x - 2.6 * hs + swing * 0.5, y - 3.5 * hs, 3.6 * hs, 7 * hs, 0x4e4234, 1);
-      put(this.npcPool, white, x + 2.6 * hs - swing * 0.5, y - 3.5 * hs, 3.6 * hs, 7 * hs, 0x3e3428, 1);
-      // torso, cabeça quadrada, chapéu/cabelo
-      put(this.npcPool, white, x, y - 11 * hs - bob, 9.5 * hs, 9 * hs, body, 1);
-      put(this.npcPool, white, x, y - 19 * hs - bob, 7.6 * hs, 7.6 * hs, 0xe8b88a, 1);
-      put(this.npcPool, white, x, y - 23.4 * hs - bob, 9 * hs, 3.2 * hs,
-        i % 4 === 0 ? 0xd9ba6a : 0x5d4630, 1);
     }
     flushPool(this.npcPool);
 
@@ -1572,8 +1623,8 @@ class WorldRenderer {
 // Opção 3 do Richard, desenhada em Pixi (sem imagem colocada por
 // cima): céu em degradê de amanhecer, sol nascendo atrás do castelo
 // blocado em silhueta, árvores blocadas do atlas, caminho com
-// tochas acesas (halo tremulante) e chão escuro p/ o menu de vidro
-// fosco respirar. Estático redesenha só no resize; por quadro só a
+// tochas acesas (halo tremulante) e chão escuro p/ o menu medieval
+// respirar. Estático redesenha só no resize; por quadro só a
 // chama/halo das tochas e passarinhos (Graphics único, barato).
 
 const DAWN_SKY: [number, number, number][] = [
@@ -1843,7 +1894,7 @@ class DawnScene {
     tree(96 * u, h - 2, 1.25, 0x24382a);
     tree(w - 96 * u, h - 2, 1.25, 0x24382a);
 
-    // Tochas acesas na muralha e no portão — acima do menu de vidro
+    // Tochas acesas na muralha e no portão — acima do menu medieval
     // (o caminho embaixo fica atrás do card/botões). Chama dinâmica.
     this.torches = [];
     for (const [fx, fy] of [[-150, -118], [150, -118], [-42, -88], [42, -88]] as const) {
@@ -1889,10 +1940,19 @@ class DawnScene {
 }
 
 // ------------------------------------------------------------ app
+type Quality = "auto"|"high"|"balanced"|"performance";
+interface GameSettings { quality:Quality; sound:boolean; minimap:boolean; particles:boolean; summaryAuto:boolean }
+const SETTINGS_KEY="maloria-rewrite-settings";
+function loadSettings(): GameSettings {
+  try { const raw=JSON.parse(localStorage.getItem(SETTINGS_KEY)??"{}"); return {quality:["auto","high","balanced","performance"].includes(raw.quality)?raw.quality:"auto",sound:raw.sound===true,minimap:raw.minimap!==false,particles:raw.particles!==false,summaryAuto:raw.summaryAuto!==false}; } catch { return {quality:"auto",sound:false,minimap:true,particles:true,summaryAuto:true}; }
+}
+let activeQuality: Quality = loadSettings().quality;
 function resolutionFor(w: number, h: number): number {
   const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-  const budget = Math.sqrt(PIXEL_BUDGET / Math.max(1, w * h));
-  const res = clamp(Math.min(dpr, 2, budget), 0.7, 2);
+  const pixelBudget = activeQuality==="high"?5_200_000:activeQuality==="performance"?1_700_000:activeQuality==="balanced"?2_700_000:PIXEL_BUDGET;
+  const budget = Math.sqrt(pixelBudget / Math.max(1, w * h));
+  const cap = activeQuality==="performance"?1.15:activeQuality==="balanced"?1.5:2;
+  const res = clamp(Math.min(dpr, cap, budget), 0.65, 2);
   return Math.round(res * 20) / 20; // quantiza: resize não pisca
 }
 
@@ -1964,6 +2024,17 @@ export async function startRewrite(
   const nightGfx = new Graphics();
   const weatherLayer = new Container();
   const weatherPool = makePool(weatherLayer, 240, atlas.util.disc);
+  const settings = loadSettings();
+  activeQuality = settings.quality;
+  const minimapGfx = new Graphics();
+  minimapGfx.zIndex = 250;
+  let bigMap = false;
+  let audioCtx: AudioContext | null = null;
+  function saveSettings(): void { try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch{} activeQuality=settings.quality; }
+  function chime(freq=660): void {
+    if(!settings.sound) return;
+    try{ audioCtx ??= new AudioContext(); const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type="triangle"; o.frequency.value=freq; g.gain.setValueAtTime(0.045,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+0.28); o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.3);}catch{}
+  }
 
   let state: unknown = null;
   let screen = "home";
@@ -1972,6 +2043,12 @@ export async function startRewrite(
   let tool = "select";
   let selected: unknown = null;
   let page = 0;
+  interface PendingBuild { kind:string; label:string; args:Record<string,unknown>; points?:[number,number][]; rect?:{x:number;y:number;w:number;h:number}; ok:boolean; reason:string }
+  let pending: PendingBuild | null = null;
+  const BUILD_GRID=40;
+  const snap=(v:number)=>Math.round(v/BUILD_GRID)*BUILD_GRID;
+  const snapPt=(x:number,y:number):[number,number]=>[snap(x),snap(y)];
+  const isBuildTool=()=>tool.startsWith("build:")||["field","road","fence","fence-gate","wall","demolish","found_daughter","border_post"].includes(tool);
   const draft: CreateDraft = {
     kingdom: randomKingdomName(),
     king: randomKingName(),
@@ -1986,7 +2063,7 @@ export async function startRewrite(
   dawn.draw(viewW(), viewH());
   app.stage.addChild(
     world.world, nightGfx, world.glowWorld, dawn.container,
-    weatherLayer, ui.container,
+    weatherLayer, minimapGfx, ui.container,
   );
   // Home é a tela inicial: amanhecer visível desde o primeiro frame,
   // sem depender de refreshUi/save/ticker para aparecer.
@@ -1996,8 +2073,8 @@ export async function startRewrite(
   app.ticker.start();
   app.render();
 
-  // ---- inputs da criação: HTML sobreposto aos campos Pixi, vidro
-  // fosco no mesmo visual; é o teclado virtual do celular que digita
+  // ---- inputs da criação: HTML sobreposto aos campos Pixi, pergaminho/madeira
+  // no mesmo visual; é o teclado virtual do celular que digita
   // (nunca window.prompt). Fonte 16px evita o zoom automático do iOS.
   const inputLayer = document.createElement("div");
   inputLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5";
@@ -2022,22 +2099,19 @@ export async function startRewrite(
     input.style.cssText = [
       "position:absolute", "display:none", "pointer-events:auto",
       "box-sizing:border-box", "margin:0", "padding:0 14px",
-      "border:1px solid rgba(255,246,224,0.55)", "border-radius:14px",
-      "background:linear-gradient(180deg,rgba(255,255,255,0.20),"
-        + "rgba(255,255,255,0.06) 45%,rgba(20,14,8,0.30))",
-      "box-shadow:inset 0 1px 0 rgba(255,255,255,0.35),"
-        + "0 3px 10px rgba(20,14,8,0.35)",
-      "color:#fff6e0", "font:700 16px Nunito,system-ui,sans-serif",
+      "border:2px solid #8a6844", "border-radius:10px",
+      "background:linear-gradient(180deg,#f3dfae,#e4c98d)",
+      "box-shadow:inset 0 0 0 2px rgba(122,84,40,.35),0 3px 10px rgba(20,14,8,.35)",
+      "color:#3a2814", "font:700 16px Nunito,system-ui,sans-serif",
       "outline:none", "-webkit-tap-highlight-color:transparent",
     ].join(";");
     input.addEventListener("input", () => { draft[key] = input.value; });
     input.addEventListener("focus", () => {
       input.style.borderColor = "#e8b84a";
-      input.style.boxShadow = "inset 0 1px 0 rgba(255,255,255,0.4),"
-        + "0 0 0 2px rgba(232,184,74,0.45),0 3px 10px rgba(20,14,8,0.35)";
+      input.style.boxShadow = "0 0 0 3px rgba(232,184,74,.65),0 3px 10px rgba(20,14,8,.35)";
     });
     input.addEventListener("blur", () => {
-      input.style.borderColor = "rgba(255,246,224,0.55)";
+      input.style.borderColor = "#8a6844";
       draft[key] = input.value.trim() || draft[key];
       input.value = draft[key];
     });
@@ -2134,11 +2208,11 @@ export async function startRewrite(
   ];
   function centerHome(scale?: number): void {
     cam.x = world.state.homeX;
-    cam.y = world.state.homeY + 50;
+    cam.y = world.state.homeY + 18;
     if (scale) cam.scale = scale;
     applyCamera();
   }
-  centerHome(viewW() < 600 ? 0.78 : 0.95);
+  centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
 
   let cachedSafe: ViewportInfo["safe"] | null = null;
   const viewportInfo = (): ViewportInfo => ({
@@ -2174,7 +2248,7 @@ export async function startRewrite(
   function toastMessages(messages: unknown): void {
     for (const m of arr(messages).slice(0, 2)) {
       const text = typeof m === "string" ? m : str(rec(m).text ?? rec(m).message);
-      if (text) ui.toast(text);
+      if (text) { ui.toast(text); if(/Resumo|Obra pronta|virou|Objetivo/.test(text)) chime(740); }
     }
   }
 
@@ -2224,7 +2298,7 @@ export async function startRewrite(
     }
     if (screen === "create") {
       const nodes = createNodes(vp, draft);
-      ui.setNodes(nodes, vp, meta);
+      ui.setNodes([...nodes, ...pendingNodes(vp)], vp, meta);
       syncCreateInputs(nodes);
       return;
     }
@@ -2239,7 +2313,7 @@ export async function startRewrite(
           w: vp.w, h: vp.h, width: vp.w, height: vp.h, dpr: vp.dpr,
           mobile: vp.mobile, tablet: vp.tablet, safe: vp.safe,
         },
-        selected,
+        selected, settings,
       }), 3500);
       if (destroyed || seq !== uiSeq) return;
       const nodesRaw = Array.isArray(result) ? result : arr(rec(result).nodes);
@@ -2247,7 +2321,7 @@ export async function startRewrite(
         (n) => n && typeof n === "object",
       ) as UiNode[];
       if (nodes.length === 0) throw new Error("ui vazia");
-      ui.setNodes(nodes, vp, meta);
+      ui.setNodes([...nodes, ...pendingNodes(vp)], vp, meta);
     } catch {
       if (destroyed || seq !== uiSeq) return;
       // Emergência local: HUD mínimo jogável, nunca tela preta.
@@ -2297,7 +2371,7 @@ export async function startRewrite(
     speed = 1;
     tool = "select";
     selected = null;
-    centerHome(viewW() < 600 ? 0.78 : 0.95);
+    centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     ui.toast("Reino fundado. Boa sorte, majestade!");
     await refreshUi(true);
     void doSave(true);
@@ -2317,7 +2391,7 @@ export async function startRewrite(
         const result = await host.call(6, { save });
         adoptState(rec(result).state ?? result);
       }), 3500);
-      centerHome(viewW() < 600 ? 0.78 : 0.95);
+      centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     } catch {
       state = null; // save ilegível: home genérica, Continuar avisa
     }
@@ -2332,7 +2406,7 @@ export async function startRewrite(
     });
     screen = "game";
     speed = 1;
-    centerHome(viewW() < 600 ? 0.78 : 0.95);
+    centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     ui.toast("Reino carregado.");
     await refreshUi(true);
   }
@@ -2367,6 +2441,7 @@ export async function startRewrite(
     await refreshUi(true);
   }
   function setTool(next: string): void {
+    pending=null;
     tool = next === "build:campo" ? "field"
       : next === "build:cerca" ? "fence" : next;
     const hints: Record<string, string> = {
@@ -2379,7 +2454,62 @@ export async function startRewrite(
       found_daughter: "Toque num chunk seu para fundar a cidade-filha.",
       border_post: "Toque num chunk seu para o posto de fronteira.",
     };
-    ui.toast(hints[tool] ?? "Toque no mapa para construir.");
+    ui.toast((hints[tool] ?? "Toque no mapa para construir.")+" Grade 40: confirme ou cancele.");
+  }
+
+  function pendingNodes(vp: ViewportInfo): UiNode[] {
+    if(!pending || screen!=="game") return [];
+    const w=Math.min(vp.w-20,560), x=(vp.w-w)/2;
+    const h=118, y=Math.max(142, vp.h-vp.safe.bottom-68-64-h-8);
+    return [
+      {id:"selection-confirm",kind:"panel",x,y,w,h,label:"",style:"parchment"},
+      {id:"selection-confirm-title",kind:"label",x:x+14,y:y+8,w:w-28,h:28,label:pending.label,style:{name:"bold",fontSize:16,align:"left"}},
+      {id:"selection-confirm-reason",kind:"label",x:x+14,y:y+36,w:w-28,h:28,label:pending.ok?`✓ ${pending.reason}`:`✕ ${pending.reason}`,style:{name:"small",fontSize:13,align:"left",color:pending.ok?"#2e5d2a":"#8a2a1e"}},
+      {id:"selection-confirm-yes",kind:"button",x:x+14,y:y+h-58,w:(w-38)/2,h:52,label:"✓ Confirmar",action:"build_confirm",enabled:pending.ok,style:"primary"},
+      {id:"selection-confirm-no",kind:"button",x:x+24+(w-38)/2,y:y+h-58,w:(w-38)/2,h:52,label:"✕ Cancelar",action:"build_cancel",style:"danger"},
+    ];
+  }
+  async function validatePending(): Promise<void> {
+    if(!pending || !state) return;
+    const p=pending;
+    try{
+      const kind=p.kind==="build"?str(p.args.type):p.kind==="field"?"campo":p.kind;
+      const r=rec(await host.call(7,{state,kind,type:kind,x:num(p.args.x,0),y:num(p.args.y,0),w:num(p.args.w,160),h:num(p.args.h,80),points:p.points}));
+      if(pending!==p) return;
+      p.ok=r.ok===true;
+      const cost=rec(r.cost); const costText=Object.entries(cost).filter(([,v])=>num(v,0)>0).map(([k,v])=>`${Math.round(num(v,0))} ${k}`).join(" · ");
+      p.reason=`${str(r.message,p.ok?"Pode construir aqui.":"Não pode aqui.")}${costText?` · Custo: ${costText}`:""}`;
+    }catch{ p.reason="Validação indisponível — confirme para o reino decidir."; }
+    await refreshUi(true);
+  }
+  function setPending(p:PendingBuild): void { pending=p; selected=null; void refreshUi(true); void validatePending(); }
+  async function confirmPending(): Promise<void> {
+    if(!pending) return;
+    if(!pending.ok){ui.toast(pending.reason);return;}
+    const p=pending; pending=null; chime(520);
+    await doAction(p.kind,p.args);
+    if(p.kind==="found_daughter"||p.kind==="border_post") tool="select";
+    await refreshUi(true);
+  }
+
+  async function takePhoto(): Promise<void> {
+    const prevUi=ui.container.visible, prevMap=minimapGfx.visible;
+    ui.container.visible=false; minimapGfx.visible=false; app.render();
+    try{
+      const blob=await new Promise<Blob|null>((resolve)=>canvas.toBlob(resolve,"image/png"));
+      if(blob){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`maloria-${world.state.kingdomName||"reino"}.png`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);ui.toast("Foto do reino salva em PNG.");}
+    }finally{ui.container.visible=prevUi;minimapGfx.visible=prevMap;await refreshUi(true);}
+  }
+  async function exportSaveFile(): Promise<void> {
+    await doSave(true);
+    const text=exportSaveText();
+    if(!text){ui.toast("Nenhum save para exportar.");return;}
+    const blob=new Blob([text],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="maloria-save.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);ui.toast("Save exportado.");
+  }
+  function importSaveFile(): void {
+    const input=document.createElement("input");input.type="file";input.accept=".json,.txt,application/json,text/plain";
+    input.onchange=async()=>{const file=input.files?.[0];if(!file)return;const text=await file.text();const result=importSaveText(text);if(!result.ok){ui.toast(result.error??"Save inválido.");return;}await doLoad().catch(()=>ui.toast("Save importado, mas não abriu."));};
+    input.click();
   }
 
   async function handleUiAction(action: string, args: unknown): Promise<void> {
@@ -2423,6 +2553,21 @@ export async function startRewrite(
       case "screen":
         await setScreen(str(a.screen, "game"));
         return;
+      case "build_confirm": await confirmPending(); return;
+      case "build_cancel": pending=null; ui.toast("Obra cancelada."); await refreshUi(true); return;
+      case "setting:quality": {
+        const order:Quality[]=["auto","high","balanced","performance"];
+        settings.quality=order[(order.indexOf(settings.quality)+1)%order.length]!; saveSettings();
+        app.renderer.resize(viewW(),viewH(),resolutionFor(viewW(),viewH())); ui.toast(`Qualidade: ${settings.quality}`); await refreshUi(true); return;
+      }
+      case "setting:sound": settings.sound=!settings.sound; saveSettings(); if(settings.sound) chime(880); await refreshUi(true); return;
+      case "setting:minimap": settings.minimap=!settings.minimap; saveSettings(); await refreshUi(true); return;
+      case "setting:particles": settings.particles=!settings.particles; saveSettings(); await refreshUi(true); return;
+      case "setting:summary": settings.summaryAuto=!settings.summaryAuto; saveSettings(); await refreshUi(true); return;
+      case "map_big": bigMap=!bigMap; screen="game"; await refreshUi(true); return;
+      case "photo": await takePhoto(); return;
+      case "export_save": await exportSaveFile(); return;
+      case "import_save": importSaveFile(); return;
       case "speed": {
         const v = num(a.value ?? a.speed, NaN);
         if (SPEEDS.includes(v)) { speed = v; if (v > 0) prevSpeed = v; }
@@ -2507,6 +2652,7 @@ export async function startRewrite(
   let dragMoved = 0;
   let dragStart: { x: number; y: number; t: number } | null = null;
   let pinchDist = 0;
+  let pinchActive=false;
   let pointerWorld: [number, number] | null = null;
   let stroke: [number, number][] | null = null;
   let strokeStart: [number, number] | null = null;
@@ -2525,89 +2671,50 @@ export async function startRewrite(
     return best;
   }
 
-  async function tapWorld(x: number, y: number): Promise<void> {
+  async function tapWorld(rawX: number, rawY: number): Promise<void> {
     if (!state) return;
+    const [x,y]=isBuildTool()?snapPt(rawX,rawY):[rawX,rawY];
     if (tool.startsWith("build:")) {
-      const type = tool.slice("build:".length);
-      await doAction("build", {
-        type, building: type, buildingType: type,
-        x: Math.round(x), y: Math.round(y),
-      });
+      const type=tool.slice("build:".length);
+      const [w]=buildingSize(type,1);
+      setPending({kind:"build",label:`Construir ${type} em (${x}, ${y})`,args:{type,building:type,buildingType:type,x,y},rect:{x:x-w/2,y:y-40,w,h:44},ok:true,reason:"Conferindo terra, território e custo…"});
       return;
     }
-    if (tool === "demolish") {
-      const b = nearestBuilding(x, y);
-      await doAction("demolish", {
-        x: Math.round(x), y: Math.round(y),
-        id: b ? Number(b.id) : undefined, type: b?.type,
-      });
+    if (tool==="demolish") {
+      const b=nearestBuilding(x,y);
+      const f=world.state.fields.find(fd=>x>=fd.x&&x<=fd.x+fd.w&&y>=fd.y&&y<=fd.y+fd.h);
+      setPending({kind:"demolish",label:b?`Demolir ${b.type}?`:f?"Remover campo?":"Demolir trecho aqui?",args:{x,y,id:b?Number(b.id):f&&f.id>=0?f.id:undefined,type:b?.type},rect:{x:x-40,y:y-40,w:80,h:80},ok:true,reason:"Conferindo alvo…"});
       return;
     }
-    if (tool === "found_daughter" || tool === "border_post") {
-      await doAction(tool, {
-        x: Math.round(x), y: Math.round(y),
-        cx: Math.floor(x / CHUNK), cy: Math.floor(y / CHUNK),
-      });
-      tool = "select";
+    if(tool==="found_daughter"||tool==="border_post"){
+      setPending({kind:tool,label:tool==="found_daughter"?"Fundar cidade-filha aqui?":"Erguer posto de fronteira aqui?",args:{x,y,cx:Math.floor(x/CHUNK),cy:Math.floor(y/CHUNK)},rect:{x:Math.floor(x/CHUNK)*CHUNK,y:Math.floor(y/CHUNK)*CHUNK,w:CHUNK,h:CHUNK},ok:true,reason:"Conferindo terra firme do chunk…"});
       return;
     }
-    // selecionar: construção/campo mais perto, senão o ponto
-    const b = nearestBuilding(x, y);
-    const f = world.state.fields.find(
-      (fd) => x >= fd.x && x <= fd.x + fd.w && y >= fd.y && y <= fd.y + fd.h,
-    );
-    selected = b
-      ? {
-        kind: "building", id: Number(b.id), type: b.type, x: b.x, y: b.y,
-        label: b.type, desc: b.built < 1
-          ? `Em obra: ${Math.round(b.built * 100)}%` : "Pronta e trabalhando.",
-      }
-      : f
-        ? {
-          kind: "field", x: f.x + f.w / 2, y: f.y + f.h / 2,
-          label: `Campo de ${f.crop || "cultura"}`,
-          desc: `Crescimento ${Math.round(f.growth * 100)}%`,
-        }
-        : null;
+    const b=nearestBuilding(rawX,rawY);
+    const f=world.state.fields.find(fd=>rawX>=fd.x&&rawX<=fd.x+fd.w&&rawY>=fd.y&&rawY<=fd.y+fd.h);
+    const biome=world.biomeAtPoint(rawX,rawY);
+    selected=b?{kind:"building",id:Number(b.id),type:b.type,x:b.x,y:b.y,label:`${b.type} · nível ${b.level}`,desc:b.built<1?`Em obra: ${Math.round(b.built*100)}%. Construtores trabalham todo dia.`:`Pronta e trabalhando. Bioma: ${biome}.`,detail:`Posição (${Math.round(b.x)}, ${Math.round(b.y)}) · grade 40 · toque Demolir para remover com reembolso parcial.`}
+      :f?{kind:"field",id:f.id,x:f.x+f.w/2,y:f.y+f.h/2,label:`Campo de ${f.crop||"cultura"}`,desc:`Crescimento ${Math.round(f.growth*100)}% · ${f.stage}. Bioma: ${biome}.`,detail:`Área ${Math.round(f.w)}×${Math.round(f.h)} · agricultores cuidam e colhem.`}
+      :{kind:"place",x:snap(rawX),y:snap(rawY),label:`Terreno · ${biome}`,desc:world.isWaterAt(rawX,rawY)?"Água: pescador trabalha na margem; estrada vira ponte sobre rio, oceano não.":"Terra firme. Use Construir com grade e confirmação.",detail:`Chunk (${Math.floor(rawX/CHUNK)}, ${Math.floor(rawY/CHUNK)}) · posição (${snap(rawX)}, ${snap(rawY)})`};
     await refreshUi(true);
   }
 
   async function finishStroke(): Promise<void> {
-    if (!stroke || !strokeStart || !state) { stroke = null; return; }
-    const pts = stroke;
-    const start = strokeStart;
-    stroke = null;
-    strokeStart = null;
-    if (tool === "field") {
-      const end = pts[pts.length - 1]!;
-      const x = Math.min(start[0], end[0]);
-      const y = Math.min(start[1], end[1]);
-      const w = Math.abs(end[0] - start[0]);
-      const h = Math.abs(end[1] - start[1]);
-      if (w < 36 || h < 36) { ui.toast("Campo pequeno demais — arraste mais."); return; }
-      // Rust: um campo por ação, x/y = centro. Retângulo grande
-      // vira até 4 campos em grade.
-      const cols = clamp(Math.round(w / 150), 1, 2);
-      const rows = clamp(Math.round(h / 110), 1, 2);
-      for (let j = 0; j < rows; j++) {
-        for (let i = 0; i < cols; i++) {
-          await doAction("field", {
-            crop: "trigo",
-            x: Math.round(x + (w * (i + 0.5)) / cols),
-            y: Math.round(y + (h * (j + 0.5)) / rows),
-            w: Math.round(w / cols), h: Math.round(h / rows),
-          });
-        }
-      }
+    if(!stroke||!strokeStart||!state){stroke=null;return;}
+    const pts=stroke.map(([x,y])=>snapPt(x,y)).filter((pt,i,a)=>i===0||pt[0]!==a[i-1]![0]||pt[1]!==a[i-1]![1]);
+    const start=snapPt(strokeStart[0],strokeStart[1]);
+    stroke=null;strokeStart=null;
+    if(tool==="field"){
+      const end=pts[pts.length-1]??start;
+      const x0=Math.min(start[0],end[0]),y0=Math.min(start[1],end[1]);
+      const w=clamp(Math.abs(end[0]-start[0]),80,200),h=clamp(Math.abs(end[1]-start[1]),80,160);
+      setPending({kind:"field",label:`Demarcar campo ${w}×${h}`,args:{crop:"trigo",x:x0+w/2,y:y0+h/2,w,h},rect:{x:x0,y:y0,w,h},ok:true,reason:"Conferindo fertilidade, água e sobreposição…"});
       return;
     }
-    if (pts.length < 2) return;
-    const kind = tool === "road" ? "road" : tool === "wall" ? "wall" : "fence";
-    await doAction(kind, {
-      gate: tool === "fence-gate",
-      points: pts.map(([x, y]) => [Math.round(x), Math.round(y)]),
-      path: pts.map(([x, y]) => ({ x: Math.round(x), y: Math.round(y) })),
-    });
+    if(pts.length<2){ui.toast("Arraste um trecho maior na grade.");return;}
+    const kind=tool==="road"?"road":tool==="wall"?"wall":"fence";
+    const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
+    setPending({kind,label:kind==="road"?"Abrir estrada/ponte neste traço?":kind==="wall"?"Levantar muro neste traço?":"Levantar cerca neste traço?",args:{gate:tool==="fence-gate",points:pts,path:pts.map(([x,y])=>({x,y}))},points:pts,rect:{x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys)},ok:true,reason:"Conferindo traço, água e custo…"});
   }
 
   const canvasPos = (e: PointerEvent): [number, number] => {
@@ -2627,10 +2734,10 @@ export async function startRewrite(
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinchDist = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-      stroke = null;
+      pinchActive=true; // pinça preserva desenho/preview pendente
     } else if (isStrokeTool() && state && screen !== "home") {
-      stroke = [pointerWorld];
-      strokeStart = pointerWorld;
+      const snapped=snapPt(pointerWorld[0],pointerWorld[1]);
+      stroke=[snapped];strokeStart=snapped;pending=null;
     }
   });
 
@@ -2661,10 +2768,9 @@ export async function startRewrite(
     const dy = y - prev.y;
     dragMoved += Math.abs(dx) + Math.abs(dy);
     if (stroke && pointerWorld) {
+      const snapped=snapPt(pointerWorld[0],pointerWorld[1]);
       const last = stroke[stroke.length - 1]!;
-      if (Math.hypot(pointerWorld[0] - last[0], pointerWorld[1] - last[1]) >= 24) {
-        stroke.push(pointerWorld);
-      }
+      if (snapped[0]!==last[0]||snapped[1]!==last[1]) stroke.push(snapped);
       return;
     }
     if (dragMoved > 6) {
@@ -2679,6 +2785,7 @@ export async function startRewrite(
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchDist = 0;
     if (pointers.size > 0) return;
+    if(pinchActive){pinchActive=false;if(wasStroke)void finishStroke();dragStart=null;return;}
     const [x, y] = canvasPos(e);
     if (wasStroke) {
       void finishStroke();
@@ -2793,82 +2900,97 @@ export async function startRewrite(
   }
 
   function drawGhost(time: number): void {
-    const g = world.ghostGfx;
-    g.clear();
-    const sel = rec(selected);
-    if (typeof sel.x === "number" && typeof sel.y === "number") {
-      const pulse = 1 + Math.sin(time * 3.2) * 0.06;
-      g.circle(sel.x, sel.y - 14, 44 * pulse)
-        .stroke({ width: 3.5, color: 0xe8b84a, alpha: 0.95 });
-      g.circle(sel.x, sel.y - 14, 50 * pulse)
-        .stroke({ width: 1.6, color: 0xfff6e0, alpha: 0.6 });
+    const g=world.ghostGfx;g.clear();
+    const sel=rec(selected);
+    if(typeof sel.x==="number"&&typeof sel.y==="number"){
+      const pulse=1+Math.sin(time*3.2)*0.06;
+      g.circle(sel.x,sel.y-14,44*pulse).stroke({width:3.5,color:0xe8b84a,alpha:0.95});
     }
-    if (!pointerWorld || screen !== "game") return;
-    const [x, y] = pointerWorld;
-    const cross = (cx: number, cy: number, r: number) => {
-      g.moveTo(cx - r, cy - r).lineTo(cx + r, cy + r)
-        .stroke({ width: 5, color: 0xe05a3c, alpha: 0.95 });
-      g.moveTo(cx + r, cy - r).lineTo(cx - r, cy + r)
-        .stroke({ width: 5, color: 0xe05a3c, alpha: 0.95 });
+    if(screen!=="game") return;
+    // Grade de construção alinhada ao snap (40), forte a cada 200.
+    if(isBuildTool()){
+      const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
+      const x0=Math.floor((cam.x-vw/2)/40)*40,x1=cam.x+vw/2;
+      const y0=Math.floor((cam.y-vh/2)/40)*40,y1=cam.y+vh/2;
+      for(let x=x0;x<=x1;x+=40){const major=((x%200)+200)%200===0;g.moveTo(x,y0).lineTo(x,y1).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.42:0.18});}
+      for(let y=y0;y<=y1;y+=40){const major=((y%200)+200)%200===0;g.moveTo(x0,y).lineTo(x1,y).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.42:0.18});}
+    }
+    const cross=(cx:number,cy:number,r:number)=>{g.moveTo(cx-r,cy-r).lineTo(cx+r,cy+r).stroke({width:5,color:0xe05a3c});g.moveTo(cx+r,cy-r).lineTo(cx-r,cy+r).stroke({width:5,color:0xe05a3c});};
+    const rectPreview=(r:{x:number;y:number;w:number;h:number},ok:boolean)=>{
+      g.roundRect(r.x,r.y,Math.max(40,r.w),Math.max(40,r.h),5).fill({color:ok?0x8cc868:0xe05a3c,alpha:0.32});
+      g.roundRect(r.x,r.y,Math.max(40,r.w),Math.max(40,r.h),5).stroke({width:3.5,color:ok?0x3f7d2e:0xe05a3c,alpha:0.98});
+      if(!ok)cross(r.x+r.w/2,r.y+r.h/2,16);
     };
-    if (tool.startsWith("build:")) {
-      const type = tool.slice("build:".length);
-      const [w, h] = buildingSize(type, 1);
-      // valida a pegada na base (não o telhado alto do desenho)
-      const local = ghostCheck("build", x - w / 2, y - 34, w, 40);
-      const rust = rustValidate(type, x, y);
-      const check = rust === null ? local : { ...local, ok: rust && local.ok };
-      const fill = check.ok ? 0x8cc868 : 0xe05a3c;
-      const border = check.ok ? 0xe8b84a : 0xe05a3c;
-      g.roundRect(x - w / 2, y - h, w, h, 6)
-        .fill({ color: fill, alpha: check.ok ? 0.34 : 0.42 });
-      g.roundRect(x - w / 2, y - h, w, h, 6)
-        .stroke({ width: 3, color: border, alpha: 0.95 });
-      g.poly([x - w * 0.58, y - h * 0.62, x, y - h - 12, x + w * 0.58, y - h * 0.62])
-        .fill({ color: check.ok ? 0xc05a34 : 0x8a2a1e, alpha: 0.5 });
-      if (!check.ok) cross(x, y - h / 2, Math.min(18, w / 3));
-    } else if (tool === "demolish") {
-      const check = ghostCheck("demolish", x - 30, y - 30, 60, 60);
-      const color = check.ok ? 0xe05a3c : 0x9a8a72;
-      g.circle(x, y, 30).stroke({ width: 3, color, alpha: 0.95 });
-      if (check.ok) cross(x, y, 16);
+    if(pending){
+      if(pending.rect)rectPreview(pending.rect,pending.ok);
+      if(pending.points&&pending.points.length>1){
+        g.moveTo(pending.points[0]![0],pending.points[0]![1]);
+        for(const [x,y] of pending.points.slice(1))g.lineTo(x,y);
+        g.stroke({width:pending.kind==="road"?22:pending.kind==="wall"?15:8,color:pending.ok?(pending.kind==="road"?0xd8bc8a:0xa87e52):0xe05a3c,alpha:0.9});
+        for(const [x,y] of pending.points)g.circle(x,y,5).fill({color:pending.ok?0xe8b84a:0xe05a3c});
+      }
+      return;
     }
-    if (stroke && stroke.length > 0) {
-      if (tool === "field" && strokeStart) {
-        const end = stroke[stroke.length - 1]!;
-        const x0 = Math.min(strokeStart[0], end[0]);
-        const y0 = Math.min(strokeStart[1], end[1]);
-        const w = Math.abs(end[0] - strokeStart[0]);
-        const h = Math.abs(end[1] - strokeStart[1]);
-        const check = ghostCheck("field", x0, y0, w, h);
-        const fill = check.ok ? 0x8cc868 : 0xe05a3c;
-        g.roundRect(x0, y0, w, h, 6).fill({ color: fill, alpha: 0.32 });
-        g.roundRect(x0, y0, w, h, 6)
-          .stroke({ width: 3, color: check.ok ? 0xe8b84a : 0xe05a3c });
-        if (!check.ok && w > 30 && h > 30) cross(x0 + w / 2, y0 + h / 2, 16);
-      } else {
-        const xs = stroke.map(([px]) => px);
-        const ys = stroke.map(([, py]) => py);
-        const kind = tool === "road" ? "road" : "fence";
-        const check = ghostCheck(
-          kind, Math.min(...xs), Math.min(...ys),
-          Math.max(...xs) - Math.min(...xs),
-          Math.max(...ys) - Math.min(...ys),
-        );
-        g.moveTo(stroke[0]![0], stroke[0]![1]);
-        for (const [px, py] of stroke.slice(1)) g.lineTo(px, py);
-        g.stroke({
-          width: tool === "road" ? 20 : 7,
-          color: !check.ok ? 0xe05a3c
-            : tool === "road" ? 0xd8bc8a : 0xa87e52,
-          alpha: 0.85,
-        });
-        for (const [px, py] of stroke) {
-          g.circle(px, py, 5)
-            .fill({ color: check.ok ? 0xe8b84a : 0xe05a3c });
-        }
+    if(!pointerWorld)return;
+    const [rawX,rawY]=pointerWorld;const [x,y]=isBuildTool()?snapPt(rawX,rawY):[rawX,rawY];
+    if(tool.startsWith("build:")){
+      const type=tool.slice(6);const [w,h]=buildingSize(type,1);
+      const local=ghostCheck("build",x-w/2,y-40,w,44);const rust=rustValidate(type,x,y);
+      const ok=rust===null?local.ok:rust&&local.ok;
+      rectPreview({x:x-w/2,y:y-40,w,h:44},ok);
+      g.roundRect(x-w/2,y-h,w,h,6).fill({color:ok?0x8cc868:0xe05a3c,alpha:0.28});
+      g.poly([x-w*0.58,y-h*0.62,x,y-h-12,x+w*0.58,y-h*0.62]).fill({color:ok?0xc05a34:0x8a2a1e,alpha:0.5});
+    }else if(tool==="demolish"){
+      const check=ghostCheck("demolish",x-40,y-40,80,80);rectPreview({x:x-40,y:y-40,w:80,h:80},check.ok);
+    }
+    if(stroke&&stroke.length){
+      const pts=stroke.map(([px,py])=>snapPt(px,py));
+      if(tool==="field"&&strokeStart){
+        const end=pts[pts.length-1]!;const x0=Math.min(strokeStart[0],end[0]),y0=Math.min(strokeStart[1],end[1]);
+        const w=clamp(Math.abs(end[0]-strokeStart[0]),80,200),h=clamp(Math.abs(end[1]-strokeStart[1]),80,160);
+        rectPreview({x:x0,y:y0,w,h},ghostCheck("field",x0,y0,w,h).ok);
+      }else{
+        const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
+        const kind=tool==="road"?"road":"fence";
+        const check=ghostCheck(kind,Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
+        rectPreview({x:Math.min(...xs),y:Math.min(...ys),w:Math.max(40,Math.max(...xs)-Math.min(...xs)),h:Math.max(40,Math.max(...ys)-Math.min(...ys))},check.ok);
+        g.moveTo(pts[0]![0],pts[0]![1]);for(const [px,py] of pts.slice(1))g.lineTo(px,py);
+        g.stroke({width:tool==="road"?22:tool==="wall"?15:8,color:!check.ok?0xe05a3c:tool==="road"?0xd8bc8a:0xa87e52,alpha:0.9});
+        for(const [px,py] of pts)g.circle(px,py,5).fill({color:check.ok?0xe8b84a:0xe05a3c});
       }
     }
+  }
+
+  function drawMinimap(): void {
+    const g=minimapGfx;g.clear();
+    if(!state||screen==="home"||screen==="create"||(!settings.minimap&&!bigMap))return;
+    const vp=viewportInfo();
+    const size=bigMap?Math.min(vp.w-32,vp.h-190,620):Math.min(132,vp.w*0.34);
+    const x=bigMap?(vp.w-size)/2:vp.w-vp.safe.right-size-10;
+    const y=bigMap?92:142;
+    const range=bigMap?5200:2600;
+    const sx=(wx:number)=>x+size/2+(wx-world.state.homeX)/range*size;
+    const sy=(wy:number)=>y+size/2+(wy-world.state.homeY)/range*size;
+    g.roundRect(x-5,y-5,size+10,size+10,12).fill({color:0x3a2814,alpha:0.96});
+    g.roundRect(x,y,size,size,9).fill({color:0x9db8a4,alpha:0.98});
+    // biomas explorados/claims em miniatura (terra/água/fronteira)
+    for(const [key,biome] of world.state.explored){
+      const [cx,cy]=key.split(",").map(Number);if(!Number.isFinite(cx)||!Number.isFinite(cy))continue;
+      const px=sx(cx!*CHUNK),py=sy(cy!*CHUNK),cell=size*CHUNK/range;
+      if(px<x-cell||py<y-cell||px>x+size||py>y+size)continue;
+      const color=biome==="oceano"?0x3f7fae:biome==="montanha"?0x8d9299:biome==="deserto"?0xe0c078:biome==="floresta"?0x4e7d3a:biome==="pantano"?0x5d7d62:biome==="tundra"?0xe8eef2:biome==="costa"?0xe8d49a:0x8fbf6a;
+      g.rect(Math.max(x,px),Math.max(y,py),Math.min(cell,x+size-Math.max(x,px)),Math.min(cell,y+size-Math.max(y,py))).fill({color,alpha:0.95});
+    }
+    for(const c of world.state.claims){
+      const px=sx(c.cx*CHUNK),py=sy(c.cy*CHUNK),cell=size*CHUNK/range;
+      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?2:1.2,color:c.owner==="1"?0xe8b84a:0xb45f3c,alpha:0.9});
+    }
+    for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),bigMap?6:3.5).fill({color:0xb45f3c}).stroke({width:1.5,color:0xfff6e0});
+    g.circle(sx(world.state.homeX),sy(world.state.homeY),bigMap?8:5).fill({color:0xe8b84a}).stroke({width:2,color:0x5d3a08});
+    const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
+    g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:2,color:0xffffff,alpha:0.9});
+    g.roundRect(x,y,size,size,9).stroke({width:3,color:0xe8b84a,alpha:0.95});
+    for(const [cx,cy] of [[x,y],[x+size,y],[x,y+size],[x+size,y+size]] as [number,number][])g.circle(cx,cy,4).fill({color:0xe8b84a});
   }
 
   // --------------------------------------------- clima/partículas
@@ -2887,9 +3009,9 @@ export async function startRewrite(
     const raining = weather.includes("chuva") || weather.includes("tempestade");
     const snowing = weather.includes("neve") || weather.includes("nevasca")
       || (world.state.season === 3 && weather.includes("frio"));
-    const cap = Math.min(
+    const cap = !settings.particles ? 24 : Math.min(
       MAX_WEATHER, Math.floor((w * h) / 8500),
-      raining || snowing ? 220 : 90,
+      (raining || snowing ? 220 : 90) * (settings.quality==="performance"?0.45:settings.quality==="high"?1:0.75),
     );
     for (let i = 0; i < cap; i++) {
       const fall = raining ? 1.5 : snowing ? 0.16 : 0.05;
@@ -3011,8 +3133,9 @@ export async function startRewrite(
     const viewY = cam.y - viewWorldH / 2;
     world.updateChunks(viewX, viewY, viewWorldW, viewWorldH);
     world.updateEntities(
-      elapsed, cam.scale, nightAlpha, viewX, viewY, viewWorldW, viewWorldH,
+      elapsed, cam.scale, nightAlpha, hour, viewX, viewY, viewWorldW, viewWorldH,
     );
+    drawMinimap();
     world.updateWater(elapsed, cam.scale, viewX, viewY, viewWorldW, viewWorldH);
     drawGhost(elapsed);
     updateWeather(dt, elapsed, nightAlpha);

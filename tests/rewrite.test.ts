@@ -69,6 +69,7 @@ import {
   type ViewportInfo,
 } from "../src/rewrite/ui";
 import { tileForBiome } from "../src/rewrite/textures";
+import { biomeAt, climateAt, riverAt } from "../src/rewrite/worldgen";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -620,7 +621,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
 
   it("3. toque/fechar/sem corte: nós da op4 cabem e fecham", async (ctx) => {
     const { bridge, state } = await bridgeWithGame(ctx);
-    const screens = ["game", "build", "kingdom", "world", "cards", "more", "create"];
+    const screens = ["game", "build", "kingdom", "world", "cards", "more", "settings", "summary", "create"];
     let sawNodes = false;
     for (const screen of screens) {
       let ui: any;
@@ -637,7 +638,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
         expect(node.x, `${screen}/${node.id} x`).toBeGreaterThanOrEqual(-1);
         expect(node.x + node.w, `${screen}/${node.id} direita`).toBeLessThanOrEqual(391);
         if (node.kind === "button") {
-          expect(node.h, `${screen}/${node.id} alvo de toque`).toBeGreaterThanOrEqual(44);
+          expect(node.h, `${screen}/${node.id} alvo de toque`).toBeGreaterThanOrEqual(48);
         }
       }
       if (screen !== "game") {
@@ -646,7 +647,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
           `${screen} precisa de botão de fechar (✕)`,
         ).toBe(true);
       }
-      if (["build", "kingdom", "world", "cards", "more"].includes(screen)) {
+      if (["build", "kingdom", "world", "cards", "more", "settings", "summary"].includes(screen)) {
         // Menu modal (print 2026-12-17): backdrop presente e nada do
         // HUD superior vazando atrás do painel translúcido.
         expect(nodes.some((n) => n.id === "modal-backdrop"),
@@ -664,7 +665,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
         }
         const menu = nodes.find((n) => n.id === "menu");
         expect(menu.y + menu.h, `${screen} menu sobre a doca`)
-          .toBeLessThanOrEqual(844 - 64 + 1);
+          .toBeLessThanOrEqual(844 - 68 + 1);
         const footer = nodes.find((n) => n.id === "menu-footer");
         const nav = nodes.find((n) => n.id === "page-prev");
         if (footer) {
@@ -674,8 +675,9 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
       }
       if (screen === "game") {
         const top = nodes.find((n) => n.id === "hud-top");
+        expect(top.h).toBeLessThanOrEqual(72);
         const speed = nodes.find((n) => n.id === "speed-0");
-        expect(speed.y + speed.h).toBeLessThanOrEqual(top.y + top.h + 1);
+        expect(speed.y + speed.h).toBeLessThanOrEqual(844 - 68 + 1);
         const next = nodes.find((n) => n.id === "next-step");
         if (next) expect(next.y).toBeGreaterThanOrEqual(top.y + top.h);
       }
@@ -775,7 +777,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
 
 
 // ---------------------------------- interface: amanhecer/criação/ghost
-describe("interface Pixi (amanhecer, criação, vidro, ghost, bioma)", () => {
+describe("interface Pixi (amanhecer, criação, medieval, ghost, bioma)", () => {
   const vp = (w: number, h: number): ViewportInfo => ({
     w, h, dpr: 2, mobile: w < 700, tablet: w >= 700 && w < 1200,
     safe: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -937,6 +939,19 @@ describe("interface Pixi (amanhecer, criação, vidro, ghost, bioma)", () => {
     expect(tileForBiome("planicie", climate, 0, 0.5).kind).toBe("grama");
   });
 
+  it("fundação sempre em terra firme com rio perto", () => {
+    for(const seed of ["a","maloria-1","oceano","seed-999","Galiaburgo","x"]){
+      for(const [x,y] of [[0,0],[-80,-40],[80,-80],[-160,120],[160,160]] as const){
+        expect(biomeAt(seed,x,y),`${seed} ${x},${y}`).not.toBe("oceano");
+        expect(riverAt(seed,x,y),`${seed} rio na fundação`).toBe(false);
+      }
+      let shore=false;
+      for(let r=200;r<=900&&!shore;r+=40)for(let k=0;k<24;k++){const a=k/24*Math.PI*2;if(riverAt(seed,Math.cos(a)*r,Math.sin(a)*r))shore=true;}
+      expect(shore,`${seed} sem rio perto`).toBe(true);
+      expect(climateAt(seed,0,0).elev).toBeGreaterThan(0.45);
+    }
+  });
+
   it("contratos de fonte: sem prompt, amanhecer Pixi, bioma do worldgen", () => {
     const renderer = readFileSync(
       join(repoRoot, "src/rewrite/renderer.ts"), "utf8",
@@ -949,9 +964,14 @@ describe("interface Pixi (amanhecer, criação, vidro, ghost, bioma)", () => {
     expect(renderer).toContain("worldgenRiverAt");
     expect(renderer).toContain("seedHashNum");
     expect(renderer).toContain("placementValidity");
-    // vidro fosco: translúcido (alpha < 0.8) sem blur por botão
-    expect(ui).toContain("drawGlass");
-    expect(ui).not.toContain("backdrop-filter");
-    expect(ui).toMatch(/primary \|\| active \? 0\.76 : 0\.60/);
+    // medieval opaco: madeira/dourado/pergaminho, sem vidro fosco
+    expect(ui).toContain("drawMedieval");
+    expect(ui.toLowerCase()).not.toContain("drawglass");
+    expect(ui.toLowerCase()).not.toContain("vidro fosco");
+    expect(renderer).toContain("pendingNodes");
+    expect(renderer).toContain("build_confirm");
+    expect(renderer).toContain("BUILD_GRID=40");
+    expect(renderer).toContain("drawMinimap");
+    expect(renderer).toContain("setting:quality");
   });
 });
