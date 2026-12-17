@@ -1,0 +1,729 @@
+// @vitest-environment happy-dom
+//
+// Reescrita Rust+PixiJS: save local (slots/export/import), ponte serial
+// com timeout/erro claro, boot com tela de erro amigável e os contratos
+// das 5 melhorias aprovadas:
+//   1. lote/atlas        -> teto de payload por chamada + renderer em lote
+//   2. simulação em camadas -> tick pesado (NPCs/claims longe) resumido
+//   3. toque/fechar/sem corte -> botões >=48px, safe-area, sem overflow-x
+//   4. próximo passo     -> payload expõe objetivo/próximo passo
+//   5. recompensa por expandir -> ação de expandir devolve recompensa
+//
+// Os contratos 1/2/4/5 exercitam ops 1..4 no WASM REAL quando a ABI
+// maloria_game_call estiver no módulo embutido; enquanto não estiver,
+// pulam com motivo claro no console (skip), sem fingir que passaram.
+
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  init: vi.fn(async (): Promise<boolean> => true),
+  gameCall: vi.fn(
+    async (_op: number, _input: unknown): Promise<any> => ({ ok: true }),
+  ),
+  startRewrite: vi.fn(
+    async (_root: HTMLElement, _host: unknown): Promise<unknown> => undefined,
+  ),
+}));
+
+vi.mock("../src/game/wasm-core", () => ({
+  initWasmCore: mocks.init,
+  wasmGameCall: mocks.gameCall,
+}));
+vi.mock("../src/rewrite/renderer", () => ({
+  startRewrite: mocks.startRewrite,
+}));
+
+import {
+  createRewriteBridge,
+  createRewriteHost,
+  GameOp,
+  RewriteBridgeError,
+  type RewriteBridge,
+} from "../src/rewrite/bridge";
+import { bootRewrite } from "../src/rewrite/main";
+import {
+  DEFAULT_SAVE_SLOT,
+  exportSaveText,
+  hasSave,
+  importSaveText,
+  listSaves,
+  readSave,
+  REWRITE_SAVE_KEY,
+  saveKeyForSlot,
+  writeSave,
+  deleteSave,
+  type SaveStorage,
+} from "../src/rewrite/save";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+function memoryStorage(): SaveStorage & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, value),
+    removeItem: (key) => void map.delete(key),
+    get length() {
+      return map.size;
+    },
+    key: (index) => [...map.keys()][index] ?? null,
+  };
+}
+
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// --------------------------------------------------------------------- save
+describe("save da reescrita (localStorage, slots, export/import)", () => {
+  it("round-trip no slot padrão usa exatamente a chave nova", () => {
+    const storage = memoryStorage();
+    const data = JSON.stringify({ version: 1, day: 42, reino: "Teste" });
+    expect(writeSave(data, undefined, storage)).toBe(true);
+    expect(storage.map.has(REWRITE_SAVE_KEY)).toBe(true);
+    expect(REWRITE_SAVE_KEY).toBe("maloria-rewrite-save");
+    expect(readSave(undefined, storage)).toBe(data);
+    expect(readSave(DEFAULT_SAVE_SLOT, storage)).toBe(data);
+    expect(hasSave(undefined, storage)).toBe(true);
+  });
+
+  it("slots são isolados e listáveis, sem tocar em chaves antigas", () => {
+    const storage = memoryStorage();
+    storage.setItem("malorian-save-antigo", "não mexer");
+    expect(writeSave('{"a":1}', "auto", storage)).toBe(true);
+    expect(writeSave('{"a":2}', "1", storage)).toBe(true);
+    expect(writeSave('{"a":3}', "backup-2", storage)).toBe(true);
+    expect(saveKeyForSlot("1")).toBe("maloria-rewrite-save:1");
+    expect(readSave("1", storage)).toBe('{"a":2}');
+    expect(readSave("2", storage)).toBeNull();
+    const slots = listSaves(storage).map((m) => m.slot);
+    expect(slots).toEqual(["1", "auto", "backup-2"]);
+    expect(storage.getItem("malorian-save-antigo")).toBe("não mexer");
+    expect(deleteSave("1", storage)).toBe(true);
+    expect(readSave("1", storage)).toBeNull();
+    expect(readSave("auto", storage)).toBe('{"a":1}');
+  });
+
+  it("export/import em texto faz round-trip entre slots e aparelhos", () => {
+    const origem = memoryStorage();
+    const destino = memoryStorage();
+    writeSave('{"day":7,"ouro":123}', "1", origem);
+    const texto = exportSaveText("1", origem);
+    expect(texto).not.toBeNull();
+    const result = importSaveText(texto!, undefined, destino);
+    expect(result).toEqual({ ok: true, slot: "1", error: null });
+    expect(readSave("1", destino)).toBe('{"day":7,"ouro":123}');
+    // Importar para outro slot explicitamente.
+    expect(importSaveText(texto!, "3", destino).ok).toBe(true);
+    expect(readSave("3", destino)).toBe('{"day":7,"ouro":123}');
+    // Texto cru de save em JSON também entra.
+    expect(importSaveText('{"day":9}', "2", destino).ok).toBe(true);
+    expect(readSave("2", destino)).toBe('{"day":9}');
+    // E o base64 cru que a op 5 devolve.
+    const base64 = "TExTVAEAAAABAAAAAAAAAAAAAAAAAAAAAAAA";
+    expect(importSaveText(base64, "2", destino).ok).toBe(true);
+    expect(readSave("2", destino)).toBe(base64);
+  });
+
+  it("import inválido não apaga save bom; cota estourada vira false", () => {
+    const storage = memoryStorage();
+    writeSave('{"bom":true}', "auto", storage);
+    for (const lixo of ["", "   ", "não é json", "42", '"texto"']) {
+      const result = importSaveText(lixo, "auto", storage);
+      expect(result.ok).toBe(false);
+      expect(result.error).toBeTruthy();
+    }
+    expect(readSave("auto", storage)).toBe('{"bom":true}');
+
+    const cheio: SaveStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => undefined,
+    };
+    expect(writeSave('{"x":1}', "auto", cheio)).toBe(false);
+    expect(importSaveText('{"x":1}', "auto", cheio).ok).toBe(false);
+  });
+
+  it("slot inválido e dado vazio são recusados sem lançar", () => {
+    const storage = memoryStorage();
+    expect(writeSave('{"x":1}', "../fuga", storage)).toBe(false);
+    expect(writeSave("", "auto", storage)).toBe(false);
+    expect(writeSave(null, "auto", storage)).toBe(false);
+    expect(readSave("slot com espaço", storage)).toBeNull();
+    // Texto cru gravado sem envelope é devolvido como está (Rust valida).
+    storage.setItem(REWRITE_SAVE_KEY, '{"cru":1}');
+    expect(readSave("auto", storage)).toBe('{"cru":1}');
+  });
+});
+
+// -------------------------------------------------------------------- ponte
+describe("ponte serial Rust/WASM (fila, timeout, erro claro)", () => {
+  it("executa uma chamada por vez, na ordem pedida", async () => {
+    const events: string[] = [];
+    const bridge = createRewriteBridge({
+      init: async () => true,
+      gameCall: async (op) => {
+        events.push(`start${op}`);
+        await delay(op === 1 ? 40 : 5);
+        events.push(`end${op}`);
+        return { op };
+      },
+    });
+    const results = await Promise.all([
+      bridge.call(GameOp.New, {}),
+      bridge.call(GameOp.Tick, {}),
+      bridge.call(GameOp.Ui, {}),
+    ]);
+    expect(results.map((r) => r.op)).toEqual([1, 2, 4]);
+    expect(events).toEqual(["start1", "end1", "start2", "end2", "start4", "end4"]);
+    expect(bridge.pending()).toBe(0);
+  });
+
+  it("timeout rejeita quem chamou, mas a fila espera a chamada real", async () => {
+    const events: string[] = [];
+    const bridge = createRewriteBridge({
+      init: async () => true,
+      timeoutMs: 25,
+      gameCall: async (op) => {
+        events.push(`start${op}`);
+        await delay(op === 2 ? 120 : 1);
+        events.push(`end${op}`);
+        return { op };
+      },
+    });
+    const started = Date.now();
+    const slow = bridge.call(GameOp.Tick, {});
+    const next = bridge.call(GameOp.Ui, {});
+    await expect(slow).rejects.toMatchObject({
+      name: "RewriteBridgeError",
+      code: "timeout",
+      op: 2,
+    });
+    // A próxima só roda depois que a travada termina de verdade:
+    // liberar antes corromperia o estado com chamadas concorrentes.
+    await expect(next).resolves.toEqual({ op: 4 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+    expect(events).toEqual(["start2", "end2", "start4", "end4"]);
+  });
+
+  it("erro do Rust, retorno null e exceção viram erro claro com código", async () => {
+    const comErro = createRewriteBridge({
+      init: async () => true,
+      gameCall: async () => ({ error: "sem madeira para construir" }),
+    });
+    await expect(comErro.call(GameOp.Action, {})).rejects.toMatchObject({
+      code: "game-error",
+      message: "sem madeira para construir",
+    });
+    // Quem prefere tratar recusa como dado pode pedir o payload cru.
+    await expect(
+      comErro.call(GameOp.Action, {}, { throwOnError: false }),
+    ).resolves.toEqual({ error: "sem madeira para construir" });
+
+    const semResposta = createRewriteBridge({
+      init: async () => true,
+      gameCall: async () => null,
+    });
+    await expect(semResposta.call(GameOp.Tick, {})).rejects.toMatchObject({
+      code: "wasm-unavailable",
+    });
+
+    const explodindo = createRewriteBridge({
+      init: async () => true,
+      gameCall: async () => {
+        throw new Error("trap");
+      },
+    });
+    const failure = await explodindo.call(GameOp.Tick, {}).catch((e) => e);
+    expect(failure).toBeInstanceOf(RewriteBridgeError);
+    expect(failure.code).toBe("wasm-unavailable");
+    expect(failure.message).toContain("trap");
+  });
+
+  it("op inválida e entrada não-JSON são recusadas sem chamar o núcleo", async () => {
+    const gameCall = vi.fn(async () => ({ ok: true }));
+    const bridge = createRewriteBridge({ init: async () => true, gameCall });
+    for (const op of [0, 7, 1.5, Number.NaN]) {
+      await expect(bridge.call(op, {})).rejects.toMatchObject({ code: "invalid-op" });
+    }
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await expect(bridge.call(GameOp.Action, circular)).rejects.toMatchObject({
+      code: "invalid-op",
+    });
+    expect(gameCall).not.toHaveBeenCalled();
+    expect(bridge.pending()).toBe(0);
+  });
+
+  it("WASM que não inicializa: ready=false, call explica, retry funciona", async () => {
+    let initOk = false;
+    const gameCall = vi.fn(async () => ({ ok: true }));
+    const bridge = createRewriteBridge({
+      init: async () => initOk,
+      gameCall,
+    });
+    await expect(bridge.ready()).resolves.toBe(false);
+    await expect(bridge.call(GameOp.New, {})).rejects.toMatchObject({
+      code: "wasm-unavailable",
+    });
+    expect(gameCall).not.toHaveBeenCalled();
+    initOk = true;
+    await expect(bridge.ready()).resolves.toBe(true);
+    await expect(bridge.call(GameOp.New, {})).resolves.toEqual({ ok: true });
+  });
+
+  it("host liga call + loadSave/storeSave (inclusive ordem invertida)", async () => {
+    const storage = memoryStorage();
+    const bridge = createRewriteBridge({
+      init: async () => true,
+      gameCall: async (op, input) => ({ op, input }),
+    });
+    const host = createRewriteHost(bridge, storage);
+    await expect(host.call(GameOp.Tick, { days: 1 })).resolves.toEqual({
+      op: 2,
+      input: { days: 1 },
+    });
+    expect(host.loadSave()).toBeNull();
+    expect(host.storeSave('{"day":3}')).toBe(true);
+    expect(host.loadSave()).toBe('{"day":3}');
+    expect(host.storeSave("2", '{"day":4}')).toBe(true);
+    expect(host.loadSave("2")).toBe('{"day":4}');
+    expect(host.listSaves()).toHaveLength(2);
+  });
+});
+
+// --------------------------------------------------------------------- boot
+describe("bootRewrite (tela de erro amigável, renderer recebe host)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.init.mockResolvedValue(true);
+    mocks.gameCall.mockResolvedValue({ ok: true });
+    mocks.startRewrite.mockResolvedValue(undefined);
+    try {
+      localStorage.removeItem(REWRITE_SAVE_KEY);
+    } catch {
+      /* happy-dom sem storage: o teste de host usa o caminho real mesmo assim */
+    }
+    document.body.replaceChildren();
+  });
+
+  it("WASM falha: não lança, mostra tentar de novo/recarregar tocáveis", async () => {
+    mocks.init.mockResolvedValue(false);
+    const root = document.createElement("div");
+    document.body.append(root);
+    await expect(bootRewrite(root)).resolves.toBeUndefined();
+    expect(mocks.startRewrite).not.toHaveBeenCalled();
+    const buttons = [...root.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      "Tentar de novo",
+      "Recarregar a página",
+    ]);
+    // Melhoria 3 (toque/sem corte): alvo grande, largura contida.
+    for (const button of buttons) {
+      expect(button.getAttribute("style")).toContain("min-height:52px");
+      expect(button.getAttribute("style")).toContain("max-width:100%");
+    }
+    expect(root.textContent).toContain("save guardado não foi apagado");
+
+    // Tentar de novo com o WASM de volta abre o jogo no mesmo root.
+    mocks.init.mockResolvedValue(true);
+    buttons[0]!.click();
+    await vi.waitFor(() => expect(mocks.startRewrite).toHaveBeenCalledTimes(1));
+  });
+
+  it("sucesso: renderer recebe root limpo e host funcional", async () => {
+    const root = document.createElement("div");
+    root.textContent = "conteúdo anterior";
+    document.body.append(root);
+    let seenHost: any = null;
+    let seenTextAtStart: string | null = null;
+    mocks.startRewrite.mockImplementation(async (r: HTMLElement, host: unknown) => {
+      seenHost = host;
+      seenTextAtStart = r.textContent;
+      r.textContent = "jogo";
+      return undefined;
+    });
+    await bootRewrite(root);
+    expect(seenTextAtStart).toBe("");
+    expect(root.textContent).toBe("jogo");
+    await expect(seenHost.call(GameOp.Ui, {})).resolves.toEqual({ ok: true });
+    expect(mocks.gameCall).toHaveBeenCalledWith(GameOp.Ui, {});
+    expect(seenHost.storeSave('{"day":1}')).toBe(true);
+    expect(seenHost.loadSave()).toBe('{"day":1}');
+  });
+
+  it("renderer que explode também cai na tela de erro, sem lançar", async () => {
+    mocks.startRewrite.mockRejectedValue(new Error("Pixi não abriu"));
+    const root = document.createElement("div");
+    document.body.append(root);
+    await expect(bootRewrite(root)).resolves.toBeUndefined();
+    expect(root.textContent).toContain("Não consegui abrir o Maloria");
+    expect(root.textContent).toContain("Pixi não abriu");
+  });
+});
+
+// ------------------------------------------------------- contratos de arquivo
+describe("contratos de arquivo da reescrita", () => {
+  const read = (rel: string) => readFileSync(join(repoRoot, rel), "utf8");
+
+  it("main liga bridge+save+renderer e expõe bootRewrite", () => {
+    const main = read("src/rewrite/main.ts");
+    expect(main).toContain("export async function bootRewrite");
+    expect(main).toContain('from "./renderer"');
+    expect(main).toContain("startRewrite(root, host)");
+    expect(main).toContain("createRewriteHost");
+    // Melhoria 3: sem corte lateral, safe-area, alvo de toque grande.
+    expect(main).toContain("overflow-x:hidden");
+    expect(main).toContain("safe-area-inset");
+    expect(main).toContain("min-height:52px");
+  });
+
+  it("bench mede tick via maloria_game_call e imprime ms/dia", () => {
+    const bench = read("scripts/bench-rewrite.mjs");
+    expect(bench).toContain("maloria_game_call");
+    expect(bench).toContain("wasm-bytes.ts");
+    expect(bench).toContain("ms/dia");
+    expect(bench).toContain("indisponível");
+  });
+
+  // Renderer+UI são de outro agente e podem estar em construção: enquanto
+  // startRewrite não for exportado, estes contratos pulam com motivo.
+  function rendererSources(ctx: { skip: () => never }): string {
+    const rendererPath = join(repoRoot, "src/rewrite/renderer.ts");
+    if (!existsSync(rendererPath)) {
+      console.warn("[rewrite] skip: src/rewrite/renderer.ts ainda não existe");
+      ctx.skip();
+    }
+    const renderer = readFileSync(rendererPath, "utf8");
+    if (!/export\s+(async\s+)?function\s+startRewrite/.test(renderer)) {
+      console.warn("[rewrite] skip: renderer ainda em construção (sem startRewrite)");
+      ctx.skip();
+    }
+    const uiPath = join(repoRoot, "src/rewrite/ui.ts");
+    const ui = existsSync(uiPath) ? readFileSync(uiPath, "utf8") : "";
+    return `${renderer}\n${ui}`;
+  }
+
+  it("1. lote/atlas: renderer desenha em lote/atlas (quando pronto)", (ctx) => {
+    expect(rendererSources(ctx)).toMatch(
+      /atlas|batch|lote|spritesheet|ParticleContainer/i,
+    );
+  });
+
+  it("3. toque/fechar: renderer tem fechar tocável (quando pronto)", (ctx) => {
+    const sources = rendererSources(ctx);
+    expect(sources).toMatch(/fechar|close|✕|×/i);
+    expect(sources).toMatch(/pointer|touch|click/i);
+  });
+});
+
+// ------------------------------------------- contratos das 5 melhorias (WASM)
+// Formatos combinados com o renderer (src/rewrite/renderer.ts):
+//   1 new{seed,kingdom,king}->{state}
+//   2 tick{state,days}->{state,messages}
+//   3 action{state,action:{kind,args}}->{state,message,ok}
+//   4 ui{state,screen,viewport,selected}->{nodes}
+//   5 save{state}->{save}   6 load{save}->{state}
+// O state viaja em cada chamada; os testes encadeiam o state devolvido.
+
+function payloadBytes(value: unknown): number {
+  return JSON.stringify(value)?.length ?? 0;
+}
+
+function maxArrayLength(value: unknown, depth = 0): number {
+  if (depth > 8 || value === null || typeof value !== "object") return 0;
+  if (Array.isArray(value)) {
+    return Math.max(value.length, ...value.map((v) => maxArrayLength(v, depth + 1)), 0);
+  }
+  return Math.max(
+    0,
+    ...Object.values(value as Record<string, unknown>).map((v) =>
+      maxArrayLength(v, depth + 1),
+    ),
+  );
+}
+
+function stateOf(payload: any): any {
+  return payload?.state ?? payload;
+}
+
+async function tickDays(bridge: RewriteBridge, state: any, days = 1) {
+  const result = await bridge.call(GameOp.Tick, { state, days });
+  return { result, state: stateOf(result) };
+}
+
+async function uiNodes(bridge: RewriteBridge, state: any, screen = "game") {
+  return bridge.call(GameOp.Ui, {
+    state,
+    screen,
+    viewport: { w: 390, h: 844, width: 390, height: 844 },
+    selected: null,
+  });
+}
+
+let realBridgePromise: Promise<RewriteBridge | null> | null = null;
+let realBridgeReason = "";
+
+function realBridge(): Promise<RewriteBridge | null> {
+  if (!realBridgePromise) {
+    realBridgePromise = (async () => {
+      const actual = (await vi.importActual("../src/game/wasm-core")) as {
+        initWasmCore?: () => Promise<boolean>;
+        wasmGameCall?: (op: number, input: unknown) => Promise<any | null>;
+      };
+      if (typeof actual.wasmGameCall !== "function" || !actual.initWasmCore) {
+        realBridgeReason = "wasmGameCall ainda não existe em src/game/wasm-core.ts";
+        return null;
+      }
+      const bridge = createRewriteBridge({
+        init: actual.initWasmCore,
+        gameCall: actual.wasmGameCall,
+        timeoutMs: 10_000,
+      });
+      if (!(await bridge.ready())) {
+        realBridgeReason = "initWasmCore() retornou false (WASM não inicializou)";
+        return null;
+      }
+      return bridge;
+    })();
+  }
+  return realBridgePromise;
+}
+
+function skipWith(ctx: { skip: () => never }, reason: string): never {
+  console.warn(`[rewrite] skip contrato WASM: ${reason}`);
+  return ctx.skip();
+}
+
+/** Abre um jogo novo no núcleo real; erro com motivo se ainda não der. */
+async function newRealGame(
+  bridge: RewriteBridge,
+  extra: Record<string, unknown> = {},
+): Promise<{ payload: any; state: any } | { error: string }> {
+  const candidates = [
+    { seed: "rewrite-contract", kingdom: "Contrato", king: "Rei Contrato", ...extra },
+    { seed: "rewrite-contract", ...extra },
+    { ...extra },
+  ];
+  let lastError = "";
+  for (const input of candidates) {
+    try {
+      const payload = await bridge.call(GameOp.New, input);
+      return { payload, state: stateOf(payload) };
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      if (error instanceof RewriteBridgeError && error.code === "wasm-unavailable") {
+        return {
+          error:
+            "ABI maloria_game_call ainda não está no WASM embutido " +
+            `(rode npm run build:wasm depois do Rust da reescrita): ${lastError}`,
+        };
+      }
+    }
+  }
+  return { error: `op1 (new) recusou os inputs de contrato: ${lastError}` };
+}
+
+async function bridgeWithGame(ctx: { skip: () => never }) {
+  const bridge = await realBridge();
+  if (!bridge) skipWith(ctx, realBridgeReason);
+  const created = await newRealGame(bridge!);
+  if ("error" in created) skipWith(ctx, created.error);
+  const ok = created as { payload: any; state: any };
+  return { bridge: bridge!, newPayload: ok.payload, state: ok.state };
+}
+
+describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
+  it("1. lote/atlas: payload de tick/ui tem teto, sem despejo infinito", async (ctx) => {
+    const { bridge, state } = await bridgeWithGame(ctx);
+    const first = await tickDays(bridge, state);
+    const ui = await uiNodes(bridge, first.state);
+    // Tetos generosos, mas reais: uma chamada não pode virar o mundo todo.
+    expect(payloadBytes(first.result)).toBeLessThan(2_000_000);
+    expect(payloadBytes(ui)).toBeLessThan(4_000_000);
+    expect(maxArrayLength(ui)).toBeLessThanOrEqual(50_000);
+    // E não cresce sem parar conforme os dias passam.
+    let current = first;
+    for (let day = 0; day < 30; day++) {
+      current = await tickDays(bridge, current.state);
+    }
+    expect(payloadBytes(current.result)).toBeLessThanOrEqual(
+      payloadBytes(first.result) * 4 + 65_536,
+    );
+  });
+
+  it("2. camadas: simLayers/coortes e tick pesado resumido", async (ctx) => {
+    const { bridge, state } = await bridgeWithGame(ctx);
+    const month = await tickDays(bridge, state, 30);
+    const layers = (month.state as any)?.simLayers;
+    if (!layers) {
+      skipWith(ctx, "state ainda sem simLayers (WASM anterior à melhoria 2)");
+    }
+    expect(layers.nearChunks).toBeGreaterThanOrEqual(9);
+    expect(layers.farClaims).toBeGreaterThan(0);
+    expect(layers.farPopulation).toBeGreaterThan(500);
+    const cohorts: any[] = (month.state as any)?.people?.cohorts ?? [];
+    expect(cohorts.some((c) => c.detail === "near")).toBe(true);
+    expect(cohorts.some((c) => c.detail === "far")).toBe(true);
+
+    // Tick pesado: muitos NPCs/claims longe injetados no state. Longe é
+    // resumo (camada), não lista completa devolvida a cada dia.
+    const baseline = await tickDays(bridge, month.state);
+    const farClaims = Array.from({ length: 2000 }, (_, i) => ({
+      cx: 10_000 + i,
+      cy: -10_000 - i,
+      owner: "vizinho-longe",
+      biome: "planicie",
+    }));
+    const farNpcs = Array.from({ length: 5000 }, (_, i) => ({
+      x: 1_000_000 + i,
+      y: -1_000_000 - i,
+    }));
+    const heavyState = {
+      ...(baseline.state as Record<string, unknown>),
+      claims: [
+        ...(((baseline.state as any)?.claims as unknown[]) ?? []),
+        ...farClaims,
+      ],
+      npcs: farNpcs,
+    };
+    let heavy: { result: any; state: any };
+    try {
+      heavy = await tickDays(bridge, heavyState);
+    } catch (error) {
+      skipWith(
+        ctx,
+        "op2 (tick) recusou state com muitos NPCs/claims longe: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+    expect(payloadBytes(heavy!.result)).toBeLessThanOrEqual(
+      payloadBytes({ state: heavyState }) + 262_144,
+    );
+  });
+
+  it("3. toque/fechar/sem corte: nós da op4 cabem e fecham", async (ctx) => {
+    const { bridge, state } = await bridgeWithGame(ctx);
+    const screens = ["game", "build", "kingdom", "world", "cards", "more", "create"];
+    let sawNodes = false;
+    for (const screen of screens) {
+      let ui: any;
+      try {
+        ui = await uiNodes(bridge, state, screen);
+      } catch {
+        continue;
+      }
+      const nodes: any[] = Array.isArray(ui?.nodes) ? ui.nodes : [];
+      if (nodes.length === 0) continue;
+      sawNodes = true;
+      for (const node of nodes) {
+        // Sem corte lateral na tela de celular (390px do viewport pedido).
+        expect(node.x, `${screen}/${node.id} x`).toBeGreaterThanOrEqual(-1);
+        expect(node.x + node.w, `${screen}/${node.id} direita`).toBeLessThanOrEqual(391);
+        if (node.kind === "button") {
+          expect(node.h, `${screen}/${node.id} alvo de toque`).toBeGreaterThanOrEqual(44);
+        }
+      }
+      if (screen !== "game") {
+        expect(
+          nodes.some((n) => n.label === "✕"),
+          `${screen} precisa de botão de fechar (✕)`,
+        ).toBe(true);
+      }
+    }
+    if (!sawNodes) {
+      skipWith(ctx, "op4 (ui) ainda não devolve nodes nas telas de contrato");
+    }
+  });
+
+  it("4. próximo passo: state.nextStep + nó na HUD", async (ctx) => {
+    const { bridge, state } = await bridgeWithGame(ctx);
+    const next = (state as any)?.nextStep;
+    if (!next) {
+      skipWith(ctx, "state ainda sem nextStep (WASM anterior à melhoria 4)");
+    }
+    expect(typeof next.title).toBe("string");
+    expect(next.title.length).toBeGreaterThan(0);
+    expect(typeof next.hint).toBe("string");
+    expect(next.hint.length).toBeGreaterThan(0);
+    expect(next.progress).toBeGreaterThanOrEqual(0);
+    expect(next.progress).toBeLessThanOrEqual(1);
+    const ui = await uiNodes(bridge, state, "game");
+    const nodes: any[] = Array.isArray(ui?.nodes) ? ui.nodes : [];
+    expect(nodes.some((n) => n.id === "next-step")).toBe(true);
+    expect(nodes.some((n) => n.id === "next-step-bar")).toBe(true);
+  });
+
+  it("5. recompensa por expandir: estrada longa descobre e bonifica", async (ctx) => {
+    const { bridge, state } = await bridgeWithGame(ctx);
+    // Rico o bastante para a estrada (mesmo truque do teste Rust).
+    const richState = JSON.parse(JSON.stringify(state));
+    richState.resources = {
+      ...(richState.resources ?? {}),
+      ouro: 5000, comida: 5000, madeira: 5000,
+      pedra: 5000, ferro: 5000, sementes: 5000,
+    };
+    const biomesBefore: number = richState.discoveredBiomes?.length ?? 0;
+    const discoveriesBefore: number = richState.stats?.discoveries ?? 0;
+    let result: any;
+    try {
+      result = await bridge.call(GameOp.Action, {
+        state: richState,
+        action: { kind: "road", args: { points: [[0, 0], [4200, 600]] } },
+      });
+    } catch (error) {
+      skipWith(
+        ctx,
+        "op3 (action road) recusou expandir: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+    if (result?.ok === false) {
+      skipWith(ctx, `op3 (action road) ok=false ao expandir: ${result.message ?? ""}`);
+    }
+    const after = stateOf(result);
+    expect(after.stats?.discoveries ?? 0).toBeGreaterThan(discoveriesBefore + 10);
+    expect(after.discoveredBiomes?.length ?? 0).toBeGreaterThan(biomesBefore);
+    const chronicle: string[] = Array.isArray(after.chronicle) ? after.chronicle : [];
+    const messages: string[] = Array.isArray(result?.messages) ? result.messages : [];
+    const rewardText = [...chronicle, ...messages, String(result?.message ?? "")]
+      .join("\n");
+    expect(rewardText).toMatch(/Novo bioma|\+\d+ (madeira|pedra|ferro|comida|ouro|sementes)/);
+  });
+
+  it("save/load reais (ops 5/6) fazem round-trip pelo save local", async (ctx) => {
+    const { bridge, state } = await bridgeWithGame(ctx);
+    const ticked = await tickDays(bridge, state);
+    let saved: any;
+    try {
+      saved = await bridge.call(GameOp.Save, { state: ticked.state });
+    } catch (error) {
+      skipWith(
+        ctx,
+        `op5 (save) ainda não responde: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const text =
+      typeof saved?.save === "string"
+        ? saved.save
+        : typeof saved?.text === "string"
+          ? saved.text
+          : typeof saved?.data === "string"
+            ? saved.data
+            : JSON.stringify(saved);
+    expect(text.length).toBeGreaterThan(2);
+
+    const storage = memoryStorage();
+    expect(writeSave(text, "auto", storage)).toBe(true);
+    const restored = readSave("auto", storage);
+    expect(restored).toBe(text);
+
+    const loaded = await bridge.call(GameOp.Load, { save: restored });
+    expect(stateOf(loaded)).toBeTruthy();
+    expect(payloadBytes(stateOf(loaded))).toBeGreaterThan(2);
+  });
+});

@@ -100,6 +100,8 @@ interface WasmExports {
   maloria_weather_river(seed: number, seedLen: number, startDay: bigint, season: bigint, crisis: number, day: number, seasonDays: number, weatherCode: number, dryDays: number, totalDays: bigint, out: number): number;
   maloria_fog_alpha_batch(points: number, pointCount: number, sources: number, sourceCount: number, out: number): number;
   maloria_frontier_tension(claims: number, claimCount: number, a: number, b: number): bigint;
+  maloria_game_call?(op: number, input: number, inputLen: number, out: number, outCap: number): number;
+  maloria_state_codec?(encode: number, input: number, inputLen: number, out: number, outCap: number): number;
 }
 
 type TypedArrayCtor =
@@ -725,6 +727,37 @@ export function wasmFrontierTension(
     slot.view<Float64Array>(core, Float64Array, claims.length).set(claims as ArrayLike<number>);
     const rc = core.exports.maloria_frontier_tension(slot.ptr, claims.length / 3, a >>> 0, b >>> 0);
     return rc < 0n ? null : Number(rc);
+  } catch {
+    return broken();
+  }
+}
+
+
+// ---- reescrita Rust+PixiJS: chamada de jogo JSON in/out ----
+// op: 1=new 2=tick 3=action 4=ui 5=save 6=load. Null = indisponível.
+export async function wasmGameCall(op: number, input: unknown): Promise<any | null> {
+  if (!core) await initWasmCore();
+  if (!core || typeof core.exports.maloria_game_call !== "function") return null;
+  try {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const inBytes = enc.encode(JSON.stringify(input ?? {}));
+    const inSlot = core.slot("game-in");
+    const outSlot = core.slot("game-out");
+    if (inSlot.ensure(core, Math.max(inBytes.length, 1), 1) === 0) return null;
+    inSlot.view<Uint8Array>(core, Uint8Array, inBytes.length).set(inBytes);
+    let cap = Math.max(inBytes.length * 2, 65536);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (outSlot.ensure(core, cap, 1) === 0) return null;
+      const rc = core.exports.maloria_game_call(op, inSlot.ptr, inBytes.length, outSlot.ptr, cap);
+      if (rc >= 0) {
+        const bytes = outSlot.view<Uint8Array>(core, Uint8Array, rc).slice();
+        return JSON.parse(dec.decode(bytes));
+      }
+      if (rc === -1) return null;
+      cap = -rc;
+    }
+    return null;
   } catch {
     return broken();
   }

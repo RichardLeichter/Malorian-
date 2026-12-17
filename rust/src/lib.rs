@@ -15,6 +15,9 @@
 //! partículas SoA (ParticlePool.update) e agentes (waypoint em lote).
 
 pub mod astar;
+pub mod catalog;
+pub mod game;
+pub mod state;
 pub mod engine_core;
 pub mod geopolitics;
 pub mod rules;
@@ -563,6 +566,67 @@ pub extern "C" fn maloria_frontier_tension(
         })
         .collect();
     geopolitics::frontier_tension(&claims, a, b) as i64
+}
+
+
+/// Reescrita Rust+PixiJS: chamada de jogo JSON in/out.
+/// op: 1=new 2=tick 3=action 4=ui 5=save 6=load.
+/// Retorna bytes escritos em out; se out_cap insuficiente, retorna
+/// -(bytes necessários); -1 entrada inválida/erro (erro vai como JSON
+/// {"error":...} quando cabe).
+#[no_mangle]
+pub extern "C" fn maloria_game_call(
+    op: u32,
+    input: *const u8,
+    input_len: u32,
+    out: *mut u8,
+    out_cap: u32,
+) -> i32 {
+    if input_len > 0 && input.is_null() { return -1; }
+    let bytes = if input_len == 0 { &[][..] } else {
+        unsafe { std::slice::from_raw_parts(input, input_len as usize) }
+    };
+    let value = match state::parse_json(bytes) {
+        Ok(v) => match game::game_call(op, &v) {
+            Ok(r) => r,
+            Err(e) => state::Value::Obj(vec![("error".to_string(), state::Value::Str(e))]),
+        },
+        Err(e) => state::Value::Obj(vec![("error".to_string(), state::Value::Str(e))]),
+    };
+    let result = match state::write_json(&value) { Ok(v) => v, Err(_) => return -1 };
+    let out_bytes = &result[..];
+    if (out_cap as usize) < out_bytes.len() {
+        return -(out_bytes.len() as i32);
+    }
+    if out.is_null() { return -1; }
+    unsafe { std::ptr::copy_nonoverlapping(out_bytes.as_ptr(), out, out_bytes.len()); }
+    out_bytes.len() as i32
+}
+
+/// Codec binário do estado (MLST): JSON -> binário / binário -> JSON.
+/// Mesmo contrato de retorno de maloria_game_call.
+#[no_mangle]
+pub extern "C" fn maloria_state_codec(
+    encode: u32,
+    input: *const u8,
+    input_len: u32,
+    out: *mut u8,
+    out_cap: u32,
+) -> i32 {
+    if input_len > 0 && input.is_null() { return -1; }
+    let bytes = if input_len == 0 { &[][..] } else {
+        unsafe { std::slice::from_raw_parts(input, input_len as usize) }
+    };
+    let result = if encode != 0 { state::encode_json(bytes) } else { state::decode_to_json(bytes) };
+    match result {
+        Ok(v) => {
+            if (out_cap as usize) < v.len() { return -(v.len() as i32); }
+            if out.is_null() { return -1; }
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len()); }
+            v.len() as i32
+        }
+        Err(_) => -1,
+    }
 }
 
 

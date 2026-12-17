@@ -1,0 +1,3062 @@
+//! Núcleo jogável da reescrita do Maloria (Rust + PixiJS).
+//!
+//! Este módulo é a autoridade do jogo: estado limpo `version=1` em
+//! [`Value`] JSON, simulação diária/estações, ações, geopolítica,
+//! progressão, cidade viva resumida e a árvore de UI (nós em pixels)
+//! que o Pixi apenas desenha. O integrador liga isto na ABI como
+//! `maloria_game_call(op, input_json, out) -> json`:
+//!
+//! - `1 = new    {seed, kingdom, king}                 -> {state}`
+//! - `2 = tick   {state, days}                         -> {state, messages[]}`
+//! - `3 = action {state, action:{kind, args}}          -> {state, message, ok}`
+//! - `4 = ui     {state, screen, viewport:{w,h}, selected, page?, hasSave?}
+//!                                                     -> {nodes:[...]}`
+//! - `5 = save   {state}                               -> {save: base64}`
+//! - `6 = load   {save}                                -> {state}`
+//!
+//! Save novo limpo: saves antigos (v20) são recusados de propósito.
+//! O binário do save é o codec MLST de `state.rs`
+//! (`encode_value`/`decode_value`, sem a trava de versão 20 do
+//! `encode_json`) embrulhado em base64 implementado aqui.
+//!
+//! Desenho das 3 melhorias aprovadas:
+//! 2. Simulação por camadas — perto da capital/estradas há detalhe
+//!    (construções, campos, coortes de NPCs); longe (vizinhos,
+//!    cidades-filhas, claims distantes) só números agregados, com
+//!    tick semanal barato (`state.simLayers`). Centenas de NPCs são
+//!    contadores/coortes, nunca entidades individuais no estado.
+//! 4. Próximo passo sempre claro — `state.nextStep {title, hint,
+//!    progress}` recalculado a cada tick/ação e nó tocável na HUD.
+//! 5. Expandir recompensa — bioma novo descoberto paga bônus real,
+//!    assentamento novo vira vizinho (comércio/tensão), estrada que
+//!    reivindica chunk novo explora e pode disparar os dois.
+
+use crate::catalog;
+use crate::geopolitics as geo;
+use crate::rules;
+use crate::state::{decode_value, encode_value, Value};
+use crate::ui_world;
+use crate::worldgen;
+
+// ------------------------------------------------------------------ consts
+
+pub const PLAYER_ID: u32 = 1;
+pub const PLAYER_CURRENCY: u32 = 1;
+pub const SEASON_DAYS: i64 = 30;
+pub const ERA_NAMES: [&str; 6] = ["Acampamento", "Aldeia", "Vila", "Cidade", "Capital", "Reino"];
+pub const SEASON_NAMES: [&str; 4] = ["Primavera", "Verão", "Outono", "Inverno"];
+/// Biomas do worldgen (índice 0..=7), na ordem de `worldgen::biome`.
+pub const BIOME_NAMES: [&str; 8] = [
+    "Planície", "Floresta", "Pântano", "Deserto", "Tundra", "Montanha", "Costa", "Oceano",
+];
+pub const WEATHER_NAMES: [&str; 8] = [
+    "Sol", "Chuva", "Calor", "Vento", "Geada", "Nevasca", "Neblina", "Tempestade de areia",
+];
+pub const JOB_IDS: [&str; 10] = [
+    "agricultores", "lenhadores", "mineiros", "construtores", "ferreiros",
+    "escribas", "sacerdotes", "comerciantes", "vaqueiros", "pescadores",
+];
+pub const RESOURCE_IDS: [&str; 6] = ["ouro", "comida", "madeira", "pedra", "ferro", "sementes"];
+
+struct BDef {
+    id: &'static str,
+    era: i64,
+    days: f64,
+    cost: [f64; 4], // ouro, madeira, pedra, ferro
+    desc: &'static str,
+}
+
+/// Construções da reescrita (ids do catálogo). `campo`/`cerca` também
+/// aparecem no menu, mas viram campo/cerca, não prédio.
+const BUILDINGS: &[BDef] = &[
+    BDef { id: "casa", era: 0, days: 6.0, cost: [0.0, 30.0, 5.0, 0.0], desc: "Moradia p/ família" },
+    BDef { id: "campo", era: 0, days: 2.0, cost: [0.0, 5.0, 0.0, 0.0], desc: "Planta cultura" },
+    BDef { id: "cerca", era: 0, days: 1.0, cost: [0.0, 4.0, 0.0, 0.0], desc: "Cercado p/ rebanho" },
+    BDef { id: "poco", era: 0, days: 4.0, cost: [5.0, 10.0, 15.0, 0.0], desc: "Água e esperança" },
+    BDef { id: "celeiro", era: 0, days: 8.0, cost: [10.0, 50.0, 10.0, 0.0], desc: "Guarda comida" },
+    BDef { id: "lenhadora", era: 0, days: 5.0, cost: [0.0, 25.0, 0.0, 0.0], desc: "+madeira" },
+    BDef { id: "pedreira", era: 0, days: 6.0, cost: [5.0, 20.0, 0.0, 5.0], desc: "+pedra/minério" },
+    BDef { id: "curral", era: 0, days: 5.0, cost: [0.0, 35.0, 0.0, 0.0], desc: "Rebanho maior" },
+    BDef { id: "taverna", era: 1, days: 8.0, cost: [30.0, 40.0, 10.0, 0.0], desc: "Esperança" },
+    BDef { id: "mercado", era: 1, days: 10.0, cost: [40.0, 50.0, 20.0, 0.0], desc: "Comércio e ouro" },
+    BDef { id: "praca-fonte", era: 1, days: 9.0, cost: [35.0, 20.0, 40.0, 0.0], desc: "Esperança/aprovação" },
+    BDef { id: "forja", era: 1, days: 10.0, cost: [30.0, 30.0, 30.0, 10.0], desc: "Ferreiro: barras" },
+    BDef { id: "quartel", era: 1, days: 10.0, cost: [30.0, 50.0, 30.0, 5.0], desc: "Recruta soldados" },
+    BDef { id: "torre", era: 1, days: 8.0, cost: [20.0, 20.0, 50.0, 0.0], desc: "Vigia: explora longe" },
+    BDef { id: "muralha", era: 1, days: 4.0, cost: [0.0, 5.0, 25.0, 0.0], desc: "Defesa do reino" },
+    BDef { id: "portao-muralha", era: 1, days: 4.0, cost: [10.0, 20.0, 15.0, 5.0], desc: "Portão da muralha" },
+    BDef { id: "templo", era: 2, days: 14.0, cost: [80.0, 40.0, 80.0, 0.0], desc: "Fé e esperança" },
+    BDef { id: "escola", era: 2, days: 12.0, cost: [60.0, 60.0, 30.0, 0.0], desc: "Pesquisa rápida" },
+    BDef { id: "centro-treinamento", era: 2, days: 14.0, cost: [70.0, 60.0, 40.0, 15.0], desc: "Patentes militares" },
+    BDef { id: "posto-fronteira", era: 2, days: 10.0, cost: [50.0, 40.0, 40.0, 0.0], desc: "Pedágio na fronteira" },
+    BDef { id: "armazem", era: 2, days: 10.0, cost: [40.0, 60.0, 20.0, 0.0], desc: "Estoque geral" },
+    BDef { id: "biblioteca", era: 3, days: 16.0, cost: [120.0, 70.0, 60.0, 0.0], desc: "Prestígio/pesquisa" },
+    BDef { id: "hospital", era: 3, days: 16.0, cost: [120.0, 60.0, 70.0, 0.0], desc: "Menos mortes" },
+    BDef { id: "casa-moeda", era: 3, days: 16.0, cost: [150.0, 40.0, 80.0, 30.0], desc: "Cunhar moedas" },
+];
+
+fn building_def(id: &str) -> Option<&'static BDef> {
+    BUILDINGS.iter().find(|b| b.id == id)
+}
+fn building_name(id: &str) -> String {
+    catalog::BUILDINGS
+        .iter()
+        .find(|e| e.id == id)
+        .map(|e| e.name.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn obj(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+fn num(v: f64) -> Value {
+    Value::Num(if v.is_finite() { v } else { 0.0 })
+}
+fn txt(s: &str) -> Value {
+    Value::Str(s.to_string())
+}
+fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
+    if v.is_nan() { lo } else { v.max(lo).min(hi) }
+}
+fn gf(v: &Value, key: &str, def: f64) -> f64 {
+    v.num(key).filter(|n| n.is_finite()).unwrap_or(def)
+}
+fn gs<'a>(v: &'a Value, key: &str, def: &'a str) -> &'a str {
+    v.text(key).unwrap_or(def)
+}
+fn sf(v: &mut Value, key: &str, x: f64) {
+    v.set(key, num(x));
+}
+fn ss(v: &mut Value, key: &str, x: &str) {
+    v.set(key, txt(x));
+}
+fn subm<'a>(v: &'a mut Value, key: &str) -> &'a mut Value {
+    if !matches!(v.get(key), Some(Value::Obj(_))) {
+        v.set(key, Value::Obj(Vec::new()));
+    }
+    v.get_mut(key).expect("subm acabou de criar")
+}
+fn arr_of(v: &Value, key: &str) -> Vec<Value> {
+    v.get(key).and_then(|a| a.as_arr()).map(|a| a.to_vec()).unwrap_or_default()
+}
+fn set_arr(v: &mut Value, key: &str, items: Vec<Value>) {
+    v.set(key, Value::Arr(items));
+}
+fn push_arr(v: &mut Value, key: &str, item: Value) {
+    let mut a = arr_of(v, key);
+    a.push(item);
+    set_arr(v, key, a);
+}
+fn rng(st: &mut Value) -> f64 {
+    let cur = gf(st, "rng", 0x2545_f491 as f64) as u32;
+    let (next, r) = rules::rand_next(cur);
+    sf(st, "rng", next as f64);
+    r
+}
+fn res(st: &Value, key: &str) -> f64 {
+    st.get("resources").map(|r| gf(r, key, 0.0)).unwrap_or(0.0)
+}
+fn add_res(st: &mut Value, key: &str, delta: f64) {
+    let cur = res(st, key);
+    let r = subm(st, "resources");
+    sf(r, key, (cur + delta).max(0.0));
+}
+fn stat(st: &Value, key: &str) -> f64 {
+    st.get("stats").map(|s| gf(s, key, 0.0)).unwrap_or(0.0)
+}
+fn add_stat(st: &mut Value, key: &str, delta: f64) {
+    let cur = stat(st, key);
+    sf(subm(st, "stats"), key, cur + delta);
+}
+fn say(st: &mut Value, msgs: &mut Vec<String>, msg: impl Into<String>) {
+    let msg = msg.into();
+    let mut chron = arr_of(st, "chronicle");
+    chron.push(txt(&msg));
+    if chron.len() > 80 {
+        chron.drain(..chron.len() - 80);
+    }
+    set_arr(st, "chronicle", chron);
+    msgs.push(msg);
+}
+fn next_id(st: &mut Value) -> f64 {
+    let id = gf(st, "nextId", 1.0);
+    sf(st, "nextId", id + 1.0);
+    id
+}
+fn count_buildings(st: &Value, ty: &str) -> i64 {
+    arr_of(st, "buildings")
+        .iter()
+        .filter(|b| gs(b, "type", "") == ty && gf(b, "progress", 0.0) >= 1.0)
+        .count() as i64
+}
+fn count_any_buildings(st: &Value, ty: &str) -> i64 {
+    arr_of(st, "buildings").iter().filter(|b| gs(b, "type", "") == ty).count() as i64
+}
+fn has_law(st: &Value, id: &str) -> bool {
+    arr_of(st, "laws").iter().any(|v| v.as_str() == Some(id))
+}
+fn has_tech(st: &Value, id: &str) -> bool {
+    arr_of(st, "techs").iter().any(|v| v.as_str() == Some(id))
+}
+fn job(st: &Value, id: &str) -> f64 {
+    st.get("jobs").map(|j| gf(j, id, 0.0)).unwrap_or(0.0)
+}
+fn herd_total(st: &Value) -> f64 {
+    let h = st.get("herd").cloned().unwrap_or(Value::Null);
+    ["vacas", "ovelhas", "cabras", "porcos", "galinhas", "cavalos"]
+        .iter()
+        .map(|k| gf(&h, k, 0.0))
+        .sum()
+}
+fn chunk_of(x: f64, y: f64) -> (i64, i64) {
+    ((x / worldgen::CHUNK_SIZE).floor() as i64, (y / worldgen::CHUNK_SIZE).floor() as i64)
+}
+fn seed_utf16(st: &Value) -> Vec<u16> {
+    gs(st, "seed", "maloria").encode_utf16().collect()
+}
+fn date_label(st: &Value) -> String {
+    format!(
+        "{} · dia {} · ano {}",
+        SEASON_NAMES[(gf(st, "season", 0.0) as usize).min(3)],
+        gf(st, "day", 1.0) as i64,
+        gf(st, "year", 1.0) as i64
+    )
+}
+
+// ------------------------------------------------------------- geo <-> JSON
+
+fn geo_arr(st: &Value, key: &str) -> Vec<Value> {
+    st.get("geo").map(|g| arr_of(g, key)).unwrap_or_default()
+}
+fn set_geo_arr(st: &mut Value, key: &str, items: Vec<Value>) {
+    let g = subm(st, "geo");
+    set_arr(g, key, items);
+}
+
+/// Monta o `GeoState` numérico a partir do JSON (jogador = id 1,
+/// tesouro = moedas cunhadas em mãos; vizinhos guardam nome/moeda).
+fn load_geo(st: &Value) -> geo::GeoState {
+    let mut g = geo::GeoState::new();
+    for c in geo_arr(st, "claims") {
+        g.claims.push(geo::ChunkClaim {
+            cx: gf(&c, "cx", 0.0) as i64,
+            cy: gf(&c, "cy", 0.0) as i64,
+            owner: gf(&c, "owner", 0.0) as u32,
+            day: gf(&c, "day", 0.0) as i64,
+            biome: c.num("biome").map(|b| b as i32),
+        });
+    }
+    g.kingdoms.push(geo::KingdomGeo {
+        id: PLAYER_ID,
+        capital_cx: 0,
+        capital_cy: 0,
+        relation: 100.0,
+        treasury: gf(st, "moedas", 0.0),
+        currency_id: PLAYER_CURRENCY,
+        trade_open: true,
+        expansion: 0.0,
+    });
+    for nb in arr_of(st, "neighbors") {
+        g.kingdoms.push(geo::KingdomGeo {
+            id: gf(&nb, "id", 0.0) as u32,
+            capital_cx: gf(&nb, "cx", 0.0) as i64,
+            capital_cy: gf(&nb, "cy", 0.0) as i64,
+            relation: gf(&nb, "relation", 0.0),
+            treasury: gf(&nb, "treasury", 0.0),
+            currency_id: gf(&nb, "currency", 0.0) as u32,
+            trade_open: nb.boolean("tradeOpen").unwrap_or(true),
+            expansion: gf(&nb, "expansion", 0.3),
+        });
+    }
+    for c in geo_arr(st, "currencies") {
+        g.currencies.push(geo::Currency {
+            id: gf(&c, "id", 0.0) as u32,
+            supply: gf(&c, "supply", 0.0),
+            backing: gf(&c, "backing", 0.0),
+        });
+    }
+    for p in geo_arr(st, "borderPosts") {
+        g.border_posts.push(geo::BorderPost {
+            cx: gf(&p, "cx", 0.0) as i64,
+            cy: gf(&p, "cy", 0.0) as i64,
+            owner: gf(&p, "owner", PLAYER_ID as f64) as u32,
+            toll: gf(&p, "toll", geo::DEFAULT_TOLL),
+            level: gf(&p, "level", 1.0) as i64,
+        });
+    }
+    for r in geo_arr(st, "tradeRoutes") {
+        g.trade_routes.push(geo::TradeRoute {
+            from: gf(&r, "from", 0.0) as u32,
+            to: gf(&r, "to", 0.0) as u32,
+            volume: gf(&r, "volume", geo::DEFAULT_ROUTE_VOLUME),
+            active: r.boolean("active").unwrap_or(true),
+            opened_day: gf(&r, "openedDay", 0.0) as i64,
+        });
+    }
+    for d in geo_arr(st, "daughterCities") {
+        g.daughter_cities.push(geo::DaughterCity {
+            cx: gf(&d, "cx", 0.0) as i64,
+            cy: gf(&d, "cy", 0.0) as i64,
+            parent_id: gf(&d, "parent", PLAYER_ID as f64) as u32,
+            tax_rate: gf(&d, "taxRate", geo::DEFAULT_TAX_RATE),
+            population: gf(&d, "population", 50.0) as i64,
+            treasury: gf(&d, "treasury", 0.0),
+            founded_day: gf(&d, "foundedDay", 0.0) as i64,
+        });
+    }
+    g
+}
+
+/// Grava o `GeoState` de volta, preservando nomes dos vizinhos/moedas.
+fn store_geo(st: &mut Value, g: &geo::GeoState) {
+    set_geo_arr(
+        st,
+        "claims",
+        g.claims
+            .iter()
+            .map(|c| {
+                let mut o = obj(vec![
+                    ("cx", num(c.cx as f64)),
+                    ("cy", num(c.cy as f64)),
+                    ("owner", num(c.owner as f64)),
+                    ("day", num(c.day as f64)),
+                ]);
+                if let Some(b) = c.biome {
+                    sf(&mut o, "biome", b as f64);
+                }
+                o
+            })
+            .collect(),
+    );
+    let old_names: Vec<(u32, String)> = geo_arr(st, "currencies")
+        .iter()
+        .map(|c| (gf(c, "id", 0.0) as u32, gs(c, "name", "moeda").to_string()))
+        .collect();
+    set_geo_arr(
+        st,
+        "currencies",
+        g.currencies
+            .iter()
+            .map(|c| {
+                let name = old_names
+                    .iter()
+                    .find(|(id, _)| *id == c.id)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| format!("moeda {}", c.id));
+                obj(vec![
+                    ("id", num(c.id as f64)),
+                    ("name", txt(&name)),
+                    ("supply", num(c.supply)),
+                    ("backing", num(c.backing)),
+                ])
+            })
+            .collect(),
+    );
+    set_geo_arr(
+        st,
+        "borderPosts",
+        g.border_posts
+            .iter()
+            .map(|p| {
+                obj(vec![
+                    ("cx", num(p.cx as f64)),
+                    ("cy", num(p.cy as f64)),
+                    ("owner", num(p.owner as f64)),
+                    ("toll", num(p.toll)),
+                    ("level", num(p.level as f64)),
+                ])
+            })
+            .collect(),
+    );
+    set_geo_arr(
+        st,
+        "tradeRoutes",
+        g.trade_routes
+            .iter()
+            .map(|r| {
+                obj(vec![
+                    ("from", num(r.from as f64)),
+                    ("to", num(r.to as f64)),
+                    ("volume", num(r.volume)),
+                    ("active", Value::Bool(r.active)),
+                    ("openedDay", num(r.opened_day as f64)),
+                ])
+            })
+            .collect(),
+    );
+    set_geo_arr(
+        st,
+        "daughterCities",
+        g.daughter_cities
+            .iter()
+            .map(|d| {
+                obj(vec![
+                    ("cx", num(d.cx as f64)),
+                    ("cy", num(d.cy as f64)),
+                    ("parent", num(d.parent_id as f64)),
+                    ("taxRate", num(d.tax_rate)),
+                    ("population", num(d.population as f64)),
+                    ("treasury", num(d.treasury)),
+                    ("foundedDay", num(d.founded_day as f64)),
+                ])
+            })
+            .collect(),
+    );
+    // Vizinhos: atualiza relação/tesouro/território sem perder o nome.
+    let mut neighbors = arr_of(st, "neighbors");
+    for nb in neighbors.iter_mut() {
+        let id = gf(nb, "id", 0.0) as u32;
+        if let Some(k) = g.kingdoms.iter().find(|k| k.id == id) {
+            sf(nb, "relation", k.relation);
+            sf(nb, "treasury", k.treasury);
+            nb.set("tradeOpen", Value::Bool(k.trade_open));
+        }
+        sf(nb, "territory", geo::territory_of(&g.claims, id).len() as f64);
+    }
+    set_arr(st, "neighbors", neighbors);
+    if let Some(p) = g.kingdoms.iter().find(|k| k.id == PLAYER_ID) {
+        sf(st, "moedas", p.treasury.max(0.0));
+    }
+}
+
+fn player_claims(st: &Value) -> Vec<(i64, i64)> {
+    geo_arr(st, "claims")
+        .iter()
+        .filter(|c| gf(c, "owner", 0.0) as u32 == PLAYER_ID)
+        .map(|c| (gf(c, "cx", 0.0) as i64, gf(c, "cy", 0.0) as i64))
+        .collect()
+}
+fn claim_owner(st: &Value, cx: i64, cy: i64) -> Option<u32> {
+    geo_arr(st, "claims")
+        .iter()
+        .find(|c| gf(c, "cx", 0.0) as i64 == cx && gf(c, "cy", 0.0) as i64 == cy)
+        .map(|c| gf(c, "owner", 0.0) as u32)
+}
+fn fog_radius(st: &Value) -> f64 {
+    ui_world::fog_radius_for_tier(gf(st, "era", 0.0), player_claims(st).len() as f64)
+}
+
+// ------------------------------------------- descoberta que recompensa (5)
+
+const NAME_A: [&str; 10] = ["Val", "Tor", "Bran", "Sel", "Kor", "Mir", "Dal", "Fen", "Aur", "Rav"];
+const NAME_B: [&str; 8] = ["dor", "mir", "gar", "len", "vik", "sol", "mar", "thor"];
+const NAME_C: [&str; 8] = ["ia", "os", "a", "im", "ara", "ek", "una", "or"];
+
+/// Explora um chunk (worldgen determinístico). Com `reward`, bioma novo
+/// paga bônus real e assentamento novo vira vizinho vivo (abre
+/// comércio/tensão). Devolve true se era chunk novo.
+fn discover(st: &mut Value, cx: i64, cy: i64, msgs: &mut Vec<String>, reward: bool) -> bool {
+    let explored = geo_arr(st, "explored");
+    if explored
+        .iter()
+        .any(|e| gf(e, "cx", 0.0) as i64 == cx && gf(e, "cy", 0.0) as i64 == cy)
+    {
+        return false;
+    }
+    let hash = gf(st, "seedHash", 0.0) as u32;
+    let mut row = [0.0f64; worldgen::WORLDGEN_STRIDE];
+    worldgen::generate_chunk(
+        hash,
+        cx,
+        cy,
+        worldgen::DEFAULT_MIN_SETTLEMENT_DIST,
+        worldgen::DEFAULT_SETTLEMENT_CHANCE,
+        &mut row,
+    );
+    let biome = row[worldgen::field::BIOME] as usize;
+    let settlement = row[worldgen::field::SETTLEMENT_TYPE] as i32;
+    let mut entry = obj(vec![
+        ("cx", num(cx as f64)),
+        ("cy", num(cy as f64)),
+        ("biome", num(biome as f64)),
+        ("river", Value::Bool(row[worldgen::field::RIVER] > 0.0)),
+        ("settlement", num(settlement as f64)),
+        ("pop", num(row[worldgen::field::POPULATION])),
+        ("madeira", num(row[worldgen::field::MADEIRA])),
+        ("pedra", num(row[worldgen::field::PEDRA])),
+        ("minerio", num(row[worldgen::field::MINERIO])),
+        ("comida", num(row[worldgen::field::COMIDA])),
+    ]);
+    let _ = &mut entry;
+    let mut explored = explored;
+    explored.push(entry);
+    set_geo_arr(st, "explored", explored);
+    add_stat(st, "discoveries", 1.0);
+
+    // Bioma novo: bônus de estratégia/recurso, uma vez por bioma.
+    let mut biomes = arr_of(st, "discoveredBiomes");
+    let known = biomes.iter().any(|b| b.as_f64() == Some(biome as f64));
+    if !known {
+        biomes.push(num(biome as f64));
+        set_arr(st, "discoveredBiomes", biomes);
+        if reward {
+            let (msg, deltas): (String, Vec<(&str, f64)>) = match biome {
+                1 => ("Floresta nova: lenhadores acham madeira de lei (+60 madeira).".into(), vec![("madeira", 60.0)]),
+                5 => ("Montanha nova: veios à mostra (+40 pedra, +25 ferro).".into(), vec![("pedra", 40.0), ("ferro", 25.0)]),
+                0 => ("Planície fértil: sementes e caça (+40 sementes, +40 comida).".into(), vec![("sementes", 40.0), ("comida", 40.0)]),
+                6 => ("Costa nova: pesca farta (+60 comida).".into(), vec![("comida", 60.0)]),
+                3 => ("Deserto novo: salinas valem ouro (+50 ouro).".into(), vec![("ouro", 50.0)]),
+                2 => ("Pântano novo: ervas medicinais (+30 comida, esperança).".into(), vec![("comida", 30.0)]),
+                4 => ("Tundra nova: peles e madeira (+30 madeira, +25 ouro).".into(), vec![("madeira", 30.0), ("ouro", 25.0)]),
+                _ => ("Mar aberto: peixes e rotas (+40 comida).".into(), vec![("comida", 40.0)]),
+            };
+            for (k, v) in deltas {
+                add_res(st, k, v);
+            }
+            if biome == 2 {
+                let h = gf(st, "hope", 50.0);
+                sf(st, "hope", clamp(h + 3.0, 0.0, 100.0));
+            }
+            say(st, msgs, format!("Novo bioma — {}: {msg}", BIOME_NAMES[biome.min(7)]));
+        }
+    }
+
+    // Assentamento novo vira vizinho (se ainda não há um na capital).
+    if reward && settlement >= 0 && claim_owner(st, cx, cy).is_none() {
+        let neighbors = arr_of(st, "neighbors");
+        if !neighbors
+            .iter()
+            .any(|n| gf(n, "cx", 0.0) as i64 == cx && gf(n, "cy", 0.0) as i64 == cy)
+        {
+            let id = neighbors.iter().map(|n| gf(n, "id", 1.0) as u32).max().unwrap_or(1) + 1;
+            let pick = |i: usize, table: &[&'static str]| -> &'static str { table[i % table.len()] };
+            let name = format!(
+                "{}{}{}",
+                pick(row[worldgen::field::NAME_START] as usize, &NAME_A),
+                pick(row[worldgen::field::NAME_MID] as usize, &NAME_B),
+                pick(row[worldgen::field::NAME_END] as usize, &NAME_C)
+            );
+            let kind = match settlement {
+                0 => "Reino de",
+                1 => "Vila de",
+                _ => "Acampamento de",
+            };
+            let relation = (rng(st) * 70.0 - 25.0).round();
+            let currency = 100 + id;
+            push_arr(
+                st,
+                "neighbors",
+                obj(vec![
+                    ("id", num(id as f64)),
+                    ("name", txt(&format!("{kind} {name}"))),
+                    ("relation", num(relation)),
+                    ("territory", num(1.0)),
+                    ("cx", num(cx as f64)),
+                    ("cy", num(cy as f64)),
+                    ("currency", num(currency as f64)),
+                    ("currencyName", txt(&format!("moeda de {name}"))),
+                    ("treasury", num(200.0 + row[worldgen::field::POPULATION] * 0.2)),
+                    ("expansion", num(if settlement == 0 { 0.55 } else { 0.3 })),
+                    ("tradeOpen", Value::Bool(relation > geo::TRADE_MIN_RELATION)),
+                    ("pop", num(row[worldgen::field::POPULATION])),
+                ]),
+            );
+            let mut currencies = geo_arr(st, "currencies");
+            currencies.push(obj(vec![
+                ("id", num(currency as f64)),
+                ("name", txt(&format!("moeda de {name}"))),
+                ("supply", num(1000.0)),
+                ("backing", num(60.0 + rng(st) * 80.0)),
+            ]));
+            set_geo_arr(st, "currencies", currencies);
+            let mut claims = geo_arr(st, "claims");
+            claims.push(obj(vec![
+                ("cx", num(cx as f64)),
+                ("cy", num(cy as f64)),
+                ("owner", num(id as f64)),
+                ("day", num(gf(st, "totalDays", 0.0))),
+                ("biome", num(biome as f64)),
+            ]));
+            set_geo_arr(st, "claims", claims);
+            add_stat(st, "frontierDiscovery", 1.0);
+            say(
+                st,
+                msgs,
+                format!(
+                    "Vizinho descoberto: {kind} {name} (relação {relation:.0}). Comércio e tensão agora são possíveis."
+                ),
+            );
+        }
+    }
+    true
+}
+
+/// Reivindica chunk para o jogador (sem roubar de vizinho) e explora.
+fn claim_player(st: &mut Value, cx: i64, cy: i64, msgs: &mut Vec<String>) -> bool {
+    match claim_owner(st, cx, cy) {
+        Some(owner) if owner != PLAYER_ID => {
+            discover(st, cx, cy, msgs, true);
+            return false;
+        }
+        Some(_) => {
+            discover(st, cx, cy, msgs, true);
+            return true;
+        }
+        None => {}
+    }
+    discover(st, cx, cy, msgs, true);
+    // discover pode ter criado vizinho dono deste chunk.
+    if claim_owner(st, cx, cy).is_some() {
+        return claim_owner(st, cx, cy) == Some(PLAYER_ID);
+    }
+    let biome = geo_arr(st, "explored")
+        .iter()
+        .find(|e| gf(e, "cx", 0.0) as i64 == cx && gf(e, "cy", 0.0) as i64 == cy)
+        .map(|e| gf(e, "biome", 0.0));
+    let mut claims = geo_arr(st, "claims");
+    let mut c = obj(vec![
+        ("cx", num(cx as f64)),
+        ("cy", num(cy as f64)),
+        ("owner", num(PLAYER_ID as f64)),
+        ("day", num(gf(st, "totalDays", 0.0))),
+    ]);
+    if let Some(b) = biome {
+        sf(&mut c, "biome", b);
+    }
+    claims.push(c);
+    set_geo_arr(st, "claims", claims);
+    true
+}
+
+// ---------------------------------------------------------------- novo jogo
+
+fn new_game(input: &Value) -> Value {
+    let seed = gs(input, "seed", "").trim().to_string();
+    let seed = if seed.is_empty() { "maloria".to_string() } else { seed };
+    let kingdom = gs(input, "kingdom", "").trim().to_string();
+    let kingdom = if kingdom.is_empty() { "Novo Reino".to_string() } else { kingdom };
+    let king = gs(input, "king", "").trim().to_string();
+    let king = if king.is_empty() { "Rei".to_string() } else { king };
+    let seed_hash = worldgen::seed_hash_utf16(&seed.encode_utf16().collect::<Vec<_>>());
+
+    let mut st = obj(vec![
+        ("version", num(1.0)),
+        ("seed", txt(&seed)),
+        ("seedHash", num(seed_hash as f64)),
+        ("kingdom", txt(&kingdom)),
+        ("king", txt(&king)),
+        ("year", num(1.0)),
+        ("season", num(0.0)),
+        ("day", num(1.0)),
+        ("totalDays", num(0.0)),
+        ("seasonDays", num(SEASON_DAYS as f64)),
+        ("era", num(0.0)),
+        ("pop", num(26.0)),
+        ("hope", num(58.0)),
+        ("approval", num(55.0)),
+        ("tax", num(1.0)),
+        ("ration", num(1.0)),
+        ("moedas", num(200.0)),
+        ("rng", num((seed_hash ^ 0x9e37_79b9) as f64)),
+        ("nextId", num(100.0)),
+        (
+            "resources",
+            obj(vec![
+                ("ouro", num(120.0)),
+                ("comida", num(240.0)),
+                ("madeira", num(180.0)),
+                ("pedra", num(70.0)),
+                ("ferro", num(12.0)),
+                ("sementes", num(45.0)),
+            ]),
+        ),
+        (
+            "jobs",
+            obj(vec![
+                ("agricultores", num(6.0)),
+                ("lenhadores", num(4.0)),
+                ("mineiros", num(2.0)),
+                ("construtores", num(3.0)),
+                ("ferreiros", num(0.0)),
+                ("escribas", num(0.0)),
+                ("sacerdotes", num(0.0)),
+                ("comerciantes", num(0.0)),
+                ("vaqueiros", num(1.0)),
+                ("pescadores", num(2.0)),
+            ]),
+        ),
+        ("fields", Value::Arr(vec![
+            obj(vec![("id", num(1.0)), ("crop", txt("trigo")), ("x", num(-160.0)), ("y", num(120.0)), ("growth", num(0.25)), ("fertility", num(0.9))]),
+            obj(vec![("id", num(2.0)), ("crop", txt("legumes")), ("x", num(140.0)), ("y", num(150.0)), ("growth", num(0.1)), ("fertility", num(0.85))]),
+        ])),
+        ("buildings", Value::Arr(vec![
+            obj(vec![("id", num(3.0)), ("type", txt("casa")), ("x", num(-90.0)), ("y", num(-40.0)), ("progress", num(1.0)), ("level", num(1.0))]),
+            obj(vec![("id", num(4.0)), ("type", txt("casa")), ("x", num(80.0)), ("y", num(-60.0)), ("progress", num(1.0)), ("level", num(1.0))]),
+            obj(vec![("id", num(5.0)), ("type", txt("poco")), ("x", num(0.0)), ("y", num(40.0)), ("progress", num(1.0)), ("level", num(1.0))]),
+        ])),
+        ("roads", Value::Arr(vec![
+            obj(vec![("x", num(0.0)), ("y", num(0.0))]),
+            obj(vec![("x", num(0.0)), ("y", num(80.0))]),
+            obj(vec![("x", num(0.0)), ("y", num(-80.0))]),
+            obj(vec![("x", num(80.0)), ("y", num(0.0))]),
+            obj(vec![("x", num(-80.0)), ("y", num(0.0))]),
+        ])),
+        ("fences", Value::Arr(vec![])),
+        (
+            "herd",
+            obj(vec![
+                ("vacas", num(0.0)), ("ovelhas", num(0.0)), ("cabras", num(0.0)),
+                ("porcos", num(0.0)), ("galinhas", num(0.0)), ("cavalos", num(0.0)),
+                ("enclosed", Value::Bool(false)),
+            ]),
+        ),
+        ("laws", Value::Arr(vec![])),
+        ("techs", Value::Arr(vec![])),
+        ("research", Value::Null),
+        ("neighbors", Value::Arr(vec![])),
+        ("discoveredBiomes", Value::Arr(vec![])),
+        ("doneObjectives", Value::Arr(vec![])),
+        ("pendingEvent", Value::Null),
+        ("nextEventDay", num(16.0)),
+        ("chronicle", Value::Arr(vec![txt(&format!("{king} fundou {kingdom}. A névoa guarda o resto do mundo."))])),
+        (
+            "people",
+            obj(vec![
+                ("families", num(7.0)), ("children", num(6.0)), ("elders", num(2.0)),
+                ("births", num(0.0)), ("deaths", num(0.0)),
+                ("scouts", num(1.0)), ("thievesCaught", num(0.0)), ("thievesEscaped", num(0.0)),
+                ("soldiers", obj(vec![
+                    ("recruta", num(0.0)), ("soldado", num(0.0)),
+                    ("veterano", num(0.0)), ("capitao", num(0.0)),
+                ])),
+                ("cohorts", Value::Arr(vec![])),
+            ]),
+        ),
+        (
+            "stats",
+            obj(vec![
+                ("goodsSoldGold", num(0.0)), ("barsForged", num(0.0)),
+                ("frontierDiscovery", num(0.0)), ("roadsBuilt", num(0.0)),
+                ("buildingsBuilt", num(0.0)), ("harvests", num(0.0)),
+                ("trades", num(0.0)), ("discoveries", num(0.0)),
+                ("oreMined", num(0.0)), ("eventsResolved", num(0.0)),
+            ]),
+        ),
+        (
+            "weather",
+            obj(vec![
+                ("code", num(0.0)), ("label", txt("Sol")),
+                ("dryDays", num(0.0)), ("frontEnd", num(4.0)),
+            ]),
+        ),
+        (
+            "river",
+            obj(vec![
+                ("level", num(1.0)), ("flow", num(1.0)),
+                ("flood", Value::Bool(false)), ("label", txt("cheio")),
+            ]),
+        ),
+        (
+            "geo",
+            obj(vec![
+                ("claims", Value::Arr(vec![])),
+                ("explored", Value::Arr(vec![])),
+                ("daughterCities", Value::Arr(vec![])),
+                ("borderPosts", Value::Arr(vec![])),
+                ("tradeRoutes", Value::Arr(vec![])),
+                ("currencies", Value::Arr(vec![obj(vec![
+                    ("id", num(PLAYER_CURRENCY as f64)),
+                    ("name", txt(&format!("moeda de {kingdom}"))),
+                    ("supply", num(1000.0)),
+                    ("backing", num(100.0)),
+                ])])),
+            ]),
+        ),
+        ("simLayers", obj(vec![("nearChunks", num(9.0)), ("farClaims", num(0.0)), ("lastFarTickDay", num(0.0))])),
+        ("nextStep", Value::Null),
+    ]);
+
+    // Território inicial 3x3 reivindicado, 5x5 explorado (sem bônus).
+    let mut silent = Vec::new();
+    for cy in -2..=2 {
+        for cx in -2..=2 {
+            discover(&mut st, cx, cy, &mut silent, false);
+        }
+    }
+    let mut claims = Vec::new();
+    for cy in -1..=1 {
+        for cx in -1..=1 {
+            let biome = geo_arr(&st, "explored")
+                .iter()
+                .find(|e| gf(e, "cx", 0.0) as i64 == cx && gf(e, "cy", 0.0) as i64 == cy)
+                .map(|e| gf(e, "biome", 0.0))
+                .unwrap_or(0.0);
+            claims.push(obj(vec![
+                ("cx", num(cx as f64)), ("cy", num(cy as f64)),
+                ("owner", num(PLAYER_ID as f64)), ("day", num(0.0)),
+                ("biome", num(biome)),
+            ]));
+        }
+    }
+    set_geo_arr(&mut st, "claims", claims);
+
+    // Vizinhos vivos do catálogo, longe o bastante p/ a névoa importar.
+    let spots: [(i64, i64); 5] = [(10, 2), (-9, 6), (4, -11), (-12, -8), (13, -5)];
+    for (i, (cx, cy)) in spots.iter().enumerate() {
+        let entry = catalog::NEIGHBORS[i % catalog::NEIGHBORS.len()];
+        let id = (i + 2) as u32;
+        let relation = (rng(&mut st) * 80.0 - 30.0).round();
+        let treasury = 500.0 + rng(&mut st) * 900.0;
+        let expansion = 0.35 + rng(&mut st) * 0.4;
+        let pop = 600.0 + rng(&mut st) * 1800.0;
+        push_arr(
+            &mut st,
+            "neighbors",
+            obj(vec![
+                ("id", num(id as f64)),
+                ("name", txt(entry.name)),
+                ("relation", num(relation)),
+                ("territory", num(1.0)),
+                ("cx", num(*cx as f64)),
+                ("cy", num(*cy as f64)),
+                ("currency", num((100 + id) as f64)),
+                ("currencyName", txt(&format!("moeda de {}", entry.name))),
+                ("treasury", num(treasury)),
+                ("expansion", num(expansion)),
+                ("tradeOpen", Value::Bool(relation > geo::TRADE_MIN_RELATION)),
+                ("pop", num(pop)),
+            ]),
+        );
+        let mut currencies = geo_arr(&st, "currencies");
+        currencies.push(obj(vec![
+            ("id", num((100 + id) as f64)),
+            ("name", txt(&format!("moeda de {}", entry.name))),
+            ("supply", num(2000.0)),
+            ("backing", num(120.0 + rng(&mut st) * 160.0)),
+        ]));
+        set_geo_arr(&mut st, "currencies", currencies);
+        let mut claims = geo_arr(&st, "claims");
+        claims.push(obj(vec![
+            ("cx", num(*cx as f64)), ("cy", num(*cy as f64)),
+            ("owner", num(id as f64)), ("day", num(0.0)),
+        ]));
+        set_geo_arr(&mut st, "claims", claims);
+    }
+    // Vizinhos já têm algum território (expansão agregada inicial).
+    let mut g = load_geo(&st);
+    for id in 2..=6u32 {
+        for _ in 0..4 {
+            let mut r = || rng(&mut st);
+            geo::expand_kingdom(&mut g, id, &mut r, 0);
+        }
+    }
+    store_geo(&mut st, &g);
+    update_layers(&mut st);
+    update_next_step(&mut st);
+    st
+}
+
+/// Garante chaves mínimas (estado parcial do integrador não quebra).
+fn normalize(st: &mut Value) -> Result<(), String> {
+    if !matches!(st, Value::Obj(_)) {
+        return Err("state precisa ser objeto".into());
+    }
+    if st.num("version") != Some(1.0) {
+        return Err("save incompatível: a reescrita usa version=1 (save novo limpo)".into());
+    }
+    for (k, v) in [
+        ("resources", obj(vec![])), ("jobs", obj(vec![])), ("geo", obj(vec![])),
+        ("people", obj(vec![])), ("stats", obj(vec![])), ("herd", obj(vec![])),
+    ] {
+        if !matches!(st.get(k), Some(Value::Obj(_))) {
+            st.set(k, v);
+        }
+    }
+    for k in ["fields", "buildings", "roads", "fences", "laws", "techs", "neighbors", "chronicle"] {
+        if !matches!(st.get(k), Some(Value::Arr(_))) {
+            st.set(k, Value::Arr(vec![]));
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------- progressão / próximo passo (4)
+
+fn progression_input(st: &Value) -> rules::ProgressionInput {
+    let tier3 = ["escola", "templo", "biblioteca", "centro-treinamento"]
+        .iter()
+        .map(|t| count_buildings(st, t))
+        .sum::<i64>();
+    let tier4 = ["casa-moeda", "hospital", "biblioteca"]
+        .iter()
+        .map(|t| count_buildings(st, t))
+        .sum::<i64>();
+    rules::ProgressionInput {
+        pop: gf(st, "pop", 0.0),
+        houses: count_buildings(st, "casa") as f64,
+        approval: gf(st, "approval", 50.0),
+        barns: count_buildings(st, "celeiro") as f64,
+        copper_coal: stat(st, "oreMined"),
+        markets: count_buildings(st, "mercado") as f64,
+        goods_sold_gold: stat(st, "goodsSoldGold"),
+        tier3_buildings: tier3 as f64,
+        bars_forged: stat(st, "barsForged"),
+        tier4_buildings: tier4 as f64,
+        research_prestige: arr_of(st, "techs").len() as f64,
+        villages: geo_arr(st, "daughterCities").len() as f64,
+        frontier_discovery: stat(st, "frontierDiscovery")
+            + count_buildings(st, "posto-fronteira") as f64,
+    }
+}
+
+const ERA_REQ_LABELS: [[&str; 5]; 5] = [
+    ["População 45", "2 casas", "1 celeiro", "Aprovação 45%", "Minério coletado 4"],
+    ["População 110", "5 casas", "1 mercado", "Aprovação 50%", "Vendas 150 ouro"],
+    ["População 220", "9 casas", "Escola/templo/etc.", "Aprovação 55%", "6 barras forjadas"],
+    ["População 340", "12 casas", "Casa da moeda/hospital", "Aprovação 56%", "2 pesquisas"],
+    ["População 540", "18 casas", "2 cidades-filhas", "Aprovação 60%", "Descobrir fronteira"],
+];
+
+fn era_requirements(st: &Value) -> Vec<(String, i64, i64, bool)> {
+    let era = gf(st, "era", 0.0) as i64;
+    if era >= 5 {
+        return Vec::new();
+    }
+    let reqs = rules::progression_requirements(era + 1, progression_input(st));
+    reqs.iter()
+        .enumerate()
+        .map(|(i, (cur, target, done))| {
+            (ERA_REQ_LABELS[era as usize][i].to_string(), *cur, *target, *done)
+        })
+        .collect()
+}
+
+/// Próximo passo sempre claro: escada de objetivos jogáveis; quando a
+/// escada acaba, o primeiro requisito de era incompleto manda.
+fn compute_next_step(st: &Value) -> Value {
+    let step = |id: &str, title: String, hint: String, progress: f64, action: &str| {
+        obj(vec![
+            ("id", txt(id)),
+            ("title", txt(&title)),
+            ("hint", txt(&hint)),
+            ("progress", num(clamp(progress, 0.0, 1.0))),
+            ("action", txt(action)),
+        ])
+    };
+    let fields = arr_of(st, "fields").len() as f64;
+    if fields < 2.0 {
+        return step("campo", "Demarque campos".into(),
+            "Construir → Campo: comida vem da terra. Tenha 2 campos.".into(), fields / 2.0, "build");
+    }
+    let houses = count_any_buildings(st, "casa") as f64;
+    if houses < 3.0 {
+        return step("casas", "Levante 3 casas".into(),
+            "Famílias novas só ficam com teto. Construir → Casa.".into(), houses / 3.0, "build");
+    }
+    if count_any_buildings(st, "celeiro") < 1 {
+        return step("celeiro", "Levante um celeiro".into(),
+            "Sem celeiro a colheita apodrece e a era não avança.".into(), 0.0, "build");
+    }
+    let roads = arr_of(st, "roads").len() as f64;
+    if roads < 9.0 {
+        return step("estrada", "Abra uma estrada".into(),
+            "Estrada reivindica chunk novo, recua a névoa e pode achar bioma/vizinho.".into(),
+            roads / 9.0, "road");
+    }
+    if herd_total(st) < 1.0 {
+        let fences = arr_of(st, "fences").len() as f64;
+        return step("cerca", "Cerque um pasto".into(),
+            "Feche um cercado: aldeões caçam e trazem animais p/ dentro.".into(),
+            (fences / 8.0).min(0.9), "fence");
+    }
+    if gf(st, "era", 0.0) >= 1.0 && count_any_buildings(st, "mercado") < 1 {
+        return step("mercado", "Abra o mercado".into(),
+            "Mercado transforma excedente em ouro e destrava comércio.".into(), 0.0, "build");
+    }
+    if arr_of(st, "laws").is_empty() {
+        return step("lei", "Assine a primeira lei".into(),
+            "Reino → Leis: cada lei muda esperança/produção de verdade.".into(), 0.0, "kingdom");
+    }
+    if stat(st, "trades") < 1.0 && gf(st, "era", 0.0) >= 1.0 {
+        return step("comercio", "Comercie com um vizinho".into(),
+            "Mundo → vizinho → vender excedente. Relação e câmbio importam.".into(), 0.0, "world");
+    }
+    // Requisito de era incompleto mais próximo de fechar.
+    let reqs = era_requirements(st);
+    if let Some((label, cur, target, _)) = reqs.iter().filter(|r| !r.3).max_by(|a, b| {
+        let pa = if a.2 > 0 { a.1 as f64 / a.2 as f64 } else { 0.0 };
+        let pb = if b.2 > 0 { b.1 as f64 / b.2 as f64 } else { 0.0 };
+        pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
+    }) {
+        let era = gf(st, "era", 0.0) as usize;
+        return step(
+            "era",
+            format!("Virar {}: {label}", ERA_NAMES[(era + 1).min(5)]),
+            format!("{cur}/{target}. Névoa recua e prédios novos abrem na próxima era."),
+            if *target > 0 { *cur as f64 / *target as f64 } else { 0.0 },
+            "kingdom",
+        );
+    }
+    if geo_arr(st, "daughterCities").is_empty() && gf(st, "era", 0.0) >= 3.0 {
+        return step("filha", "Funde uma cidade-filha".into(),
+            "Chunk reivindicado longe da capital vira cidade que paga imposto.".into(), 0.0, "world");
+    }
+    step("expandir", "Expanda o reino".into(),
+        "Estradas, batedores e comércio: o mundo recompensa quem sai da névoa.".into(), 1.0, "world")
+}
+
+fn update_next_step(st: &mut Value) {
+    let next = compute_next_step(st);
+    st.set("nextStep", next);
+}
+
+// ------------------------------------------ simulação por camadas (2)
+
+/// Perto (capital/estradas): detalhe. Longe: só contadores agregados.
+/// NPCs viram coortes por função — nunca entidades no estado.
+fn update_layers(st: &mut Value) {
+    let era = gf(st, "era", 0.0);
+    let near_radius_chunks = 2.0 + era; // chunks ao redor da capital
+    let claims = geo_arr(st, "claims");
+    let road_chunks: Vec<(i64, i64)> = arr_of(st, "roads")
+        .iter()
+        .map(|r| chunk_of(gf(r, "x", 0.0), gf(r, "y", 0.0)))
+        .collect();
+    let mut near = 0.0;
+    let mut far = 0.0;
+    for c in &claims {
+        let (cx, cy) = (gf(c, "cx", 0.0) as i64, gf(c, "cy", 0.0) as i64);
+        let near_capital = (cx as f64).hypot(cy as f64) <= near_radius_chunks;
+        let near_road = road_chunks
+            .iter()
+            .any(|(rx, ry)| (rx - cx).abs() <= 1 && (ry - cy).abs() <= 1);
+        if gf(c, "owner", 0.0) as u32 == PLAYER_ID && (near_capital || near_road) {
+            near += 1.0;
+        } else {
+            far += 1.0;
+        }
+    }
+    // Coortes de NPCs: detalhe só perto; longe é número.
+    let pop = gf(st, "pop", 0.0);
+    let mut cohorts: Vec<Value> = Vec::new();
+    let mut assigned = 0.0;
+    for j in JOB_IDS {
+        let n = job(st, j);
+        if n > 0.0 {
+            assigned += n;
+            cohorts.push(obj(vec![
+                ("role", txt(j)), ("count", num(n)), ("detail", txt("near")),
+            ]));
+        }
+    }
+    let soldiers = st.get("people").and_then(|p| p.get("soldiers")).cloned().unwrap_or(Value::Null);
+    let soldier_total: f64 = ["recruta", "soldado", "veterano", "capitao"]
+        .iter()
+        .map(|k| gf(&soldiers, k, 0.0))
+        .sum();
+    if soldier_total > 0.0 {
+        assigned += soldier_total;
+        cohorts.push(obj(vec![
+            ("role", txt("soldados")), ("count", num(soldier_total)), ("detail", txt("near")),
+        ]));
+    }
+    let rest = (pop - assigned).max(0.0);
+    if rest > 0.0 {
+        cohorts.push(obj(vec![
+            ("role", txt("famílias")), ("count", num(rest)), ("detail", txt("near")),
+        ]));
+    }
+    let neighbor_pop: f64 = arr_of(st, "neighbors").iter().map(|n| gf(n, "pop", 0.0)).sum();
+    let daughter_pop: f64 = geo_arr(st, "daughterCities")
+        .iter()
+        .map(|d| gf(d, "population", 0.0))
+        .sum();
+    if neighbor_pop + daughter_pop > 0.0 {
+        cohorts.push(obj(vec![
+            ("role", txt("mundo distante")),
+            ("count", num(neighbor_pop + daughter_pop)),
+            ("detail", txt("far")),
+        ]));
+    }
+    let people = subm(st, "people");
+    set_arr(people, "cohorts", cohorts);
+    let last_far = st.get("simLayers").map(|s| gf(s, "lastFarTickDay", 0.0)).unwrap_or(0.0);
+    st.set(
+        "simLayers",
+        obj(vec![
+            ("nearChunks", num(near)),
+            ("farClaims", num(far)),
+            ("nearRadiusChunks", num(near_radius_chunks)),
+            ("farPopulation", num(neighbor_pop + daughter_pop)),
+            ("lastFarTickDay", num(last_far)),
+            ("fogRadius", num(fog_radius(st))),
+        ]),
+    );
+}
+
+// ---------------------------------------------------------------- objetivos
+
+fn check_objectives(st: &mut Value, msgs: &mut Vec<String>) {
+    let done = arr_of(st, "doneObjectives");
+    let is_done = |id: &str| done.iter().any(|v| v.as_str() == Some(id));
+    let checks: Vec<(&str, &str, bool, f64)> = vec![
+        ("demarcar", "Demarcar o primeiro campo", !arr_of(st, "fields").is_empty(), 10.0),
+        ("casa", "Construir as primeiras casas", count_buildings(st, "casa") >= 2, 15.0),
+        ("tres-casas", "Um bairro de 3 casas", count_buildings(st, "casa") >= 3, 25.0),
+        ("celeiro", "Levantar um celeiro", count_buildings(st, "celeiro") >= 1, 25.0),
+        ("estrada", "Abrir a primeira estrada", stat(st, "roadsBuilt") >= 1.0, 20.0),
+        ("cerca", "Cercar o rebanho", herd_total(st) >= 1.0, 25.0),
+        ("colher", "Primeira colheita", stat(st, "harvests") >= 1.0, 20.0),
+        ("aldeia-etapa", "Virar Aldeia", gf(st, "era", 0.0) >= 1.0, 50.0),
+        ("mercado", "Abrir o mercado", count_buildings(st, "mercado") >= 1, 40.0),
+        ("lei", "Assinar a primeira lei", !arr_of(st, "laws").is_empty(), 20.0),
+        ("vila", "Virar Vila", gf(st, "era", 0.0) >= 2.0, 80.0),
+        ("pesquisa", "Começar uma pesquisa", !arr_of(st, "techs").is_empty(), 40.0),
+        ("fronteira", "Marcar a fronteira", count_buildings(st, "posto-fronteira") >= 1, 60.0),
+        ("aldeia", "Fundar uma cidade-filha", !geo_arr(st, "daughterCities").is_empty(), 80.0),
+        ("cidade", "Virar Cidade", gf(st, "era", 0.0) >= 3.0, 120.0),
+        ("capital", "Virar Capital", gf(st, "era", 0.0) >= 4.0, 180.0),
+        ("reino", "Virar Reino", gf(st, "era", 0.0) >= 5.0, 300.0),
+    ];
+    for (id, title, ok, reward) in checks {
+        if ok && !is_done(id) {
+            push_arr(st, "doneObjectives", txt(id));
+            add_res(st, "ouro", reward);
+            say(st, msgs, format!("Objetivo cumprido: {title} (+{reward:.0} ouro)."));
+        }
+    }
+}
+
+// ------------------------------------------------------------------- eventos
+
+struct EventDef {
+    id: &'static str,
+    text: &'static str,
+    a: &'static str,
+    b: &'static str,
+}
+const EVENTS: &[EventDef] = &[
+    EventDef { id: "refugiados", text: "Famílias fogem da névoa e pedem abrigo.", a: "Acolher (+pop, -comida)", b: "Recusar (-esperança)" },
+    EventDef { id: "mercador", text: "Um mercador duvidoso oferece sementes baratas.", a: "Comprar (-ouro, +sementes)", b: "Mandar embora" },
+    EventDef { id: "colheita-boa", text: "Sinais de colheita farta nos campos.", a: "Festa na praça (+esperança)", b: "Guardar tudo (+comida)" },
+    EventDef { id: "lobo", text: "Lobos rondam a pastagem.", a: "Mandar soldados", b: "Reforçar cercas (-madeira)" },
+    EventDef { id: "tesouro", text: "Tesouro achado numa fundação antiga.", a: "Para o tesouro (+ouro)", b: "Repartir (+esperança)" },
+    EventDef { id: "chuva", text: "Chuva fora de época enche os barris.", a: "Irrigar (+campos)", b: "Guardar água (+esperança)" },
+    EventDef { id: "credores", text: "Credores batem à porta do castelo.", a: "Pagar (-ouro)", b: "Enrolar (-esperança)" },
+    EventDef { id: "caravana", text: "Uma caravana perdida pede escolta.", a: "Escoltar (+ouro, +relação)", b: "Ignorar" },
+    EventDef { id: "poeta", text: "Um poeta quer cantar o reino.", a: "Patrocinar (-ouro, +esperança)", b: "Sem poesia hoje" },
+    EventDef { id: "ruina", text: "Ruínas antigas foram avistadas além da névoa.", a: "Explorar (+ouro/pedra)", b: "Deixar quieto" },
+    EventDef { id: "gafanhotos", text: "Nuvem de gafanhotos no horizonte.", a: "Colher cedo (+comida)", b: "Esperar e torcer" },
+    EventDef { id: "aldeia-pede", text: "Uma aldeia pede proteção da coroa.", a: "Proteger (+pop, -ouro)", b: "Recusar" },
+];
+
+fn maybe_event(st: &mut Value, msgs: &mut Vec<String>) {
+    if !matches!(st.get("pendingEvent"), None | Some(Value::Null)) {
+        return;
+    }
+    if gf(st, "totalDays", 0.0) < gf(st, "nextEventDay", 16.0) {
+        return;
+    }
+    let idx = (rng(st) * EVENTS.len() as f64).floor() as usize % EVENTS.len();
+    let ev = &EVENTS[idx];
+    let title = catalog::EVENTS
+        .iter()
+        .find(|e| e.id == ev.id)
+        .map(|e| e.name)
+        .unwrap_or(ev.id);
+    st.set(
+        "pendingEvent",
+        obj(vec![
+            ("id", txt(ev.id)),
+            ("title", txt(title)),
+            ("text", txt(ev.text)),
+            ("choices", Value::Arr(vec![txt(ev.a), txt(ev.b)])),
+        ]),
+    );
+    say(st, msgs, format!("Carta: {title} — decida em Cartas."));
+}
+
+fn apply_event_choice(st: &mut Value, choice: i64) -> Result<String, String> {
+    let pending = st.get("pendingEvent").cloned().unwrap_or(Value::Null);
+    let id = gs(&pending, "id", "").to_string();
+    if id.is_empty() {
+        return Err("nenhuma carta esperando decisão".into());
+    }
+    let a = choice == 0;
+    let msg = match (id.as_str(), a) {
+        ("refugiados", true) => { sf(st, "pop", gf(st, "pop", 0.0) + 6.0); add_res(st, "comida", -30.0); "Refugiados acolhidos: +6 moradores." }
+        ("refugiados", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) - 6.0, 0.0, 100.0)); "Portões fechados. O povo murmura." }
+        ("mercador", true) => { add_res(st, "ouro", -25.0); add_res(st, "sementes", 35.0); "Sementes compradas." }
+        ("mercador", false) => "Mercador mandado embora.",
+        ("colheita-boa", true) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) + 7.0, 0.0, 100.0)); "Festa na praça!" }
+        ("colheita-boa", false) => { add_res(st, "comida", 60.0); "Celeiros cheios." }
+        ("lobo", true) => {
+            let soldiers = st.get("people").and_then(|p| p.get("soldiers")).cloned().unwrap_or(Value::Null);
+            let total: f64 = ["recruta", "soldado", "veterano", "capitao"].iter().map(|k| gf(&soldiers, k, 0.0)).sum();
+            if total >= 3.0 { "Soldados espantaram os lobos." } else { add_res(st, "comida", -25.0); "Sem soldados, os lobos levaram comida." }
+        }
+        ("lobo", false) => { add_res(st, "madeira", -20.0); "Cercas reforçadas." }
+        ("tesouro", true) => { add_res(st, "ouro", 90.0); "Tesouro para a coroa." }
+        ("tesouro", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) + 8.0, 0.0, 100.0)); "O povo celebra a generosidade." }
+        ("chuva", true) => {
+            let mut fields = arr_of(st, "fields");
+            for f in fields.iter_mut() { sf(f, "growth", clamp(gf(f, "growth", 0.0) + 0.2, 0.0, 1.2)); }
+            set_arr(st, "fields", fields);
+            "Campos irrigados."
+        }
+        ("chuva", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) + 3.0, 0.0, 100.0)); "Água guardada." }
+        ("credores", true) => { add_res(st, "ouro", -60.0); "Dívida paga." }
+        ("credores", false) => { sf(st, "hope", clamp(gf(st, "hope", 50.0) - 5.0, 0.0, 100.0)); "Credores furiosos espalham boatos." }
+        ("caravana", true) => {
+            add_res(st, "ouro", 55.0);
+            let mut nbs = arr_of(st, "neighbors");
+            if let Some(n) = nbs.first_mut() { sf(n, "relation", clamp(gf(n, "relation", 0.0) + 5.0, -100.0, 100.0)); }
+            set_arr(st, "neighbors", nbs);
+            "Caravana escoltada e grata."
+        }
+        ("caravana", false) => "A caravana seguiu sozinha.",
+        ("poeta", true) => { add_res(st, "ouro", -20.0); sf(st, "hope", clamp(gf(st, "hope", 50.0) + 6.0, 0.0, 100.0)); "A canção do reino se espalha." }
+        ("poeta", false) => "Silêncio na corte.",
+        ("ruina", true) => { add_res(st, "ouro", 40.0); add_res(st, "pedra", 40.0); "Relíquias e pedra boa das ruínas." }
+        ("ruina", false) => "As ruínas dormem.",
+        ("gafanhotos", true) => { add_res(st, "comida", 35.0); "Colheita adiantada salvou parte." }
+        ("gafanhotos", false) => { add_res(st, "comida", -45.0); "Os gafanhotos comeram bem." }
+        ("aldeia-pede", true) => { sf(st, "pop", gf(st, "pop", 0.0) + 10.0); add_res(st, "ouro", -40.0); "Aldeia sob proteção da coroa." }
+        ("aldeia-pede", false) => "A aldeia se vira sozinha.",
+        _ => "Decisão registrada.",
+    };
+    st.set("pendingEvent", Value::Null);
+    let next = gf(st, "totalDays", 0.0) + 14.0 + rng(st) * 16.0;
+    sf(st, "nextEventDay", next);
+    add_stat(st, "eventsResolved", 1.0);
+    Ok(msg.to_string())
+}
+
+// --------------------------------------------------------------------- tick
+
+fn housing_cap(st: &Value) -> f64 {
+    let levels: Vec<i64> = arr_of(st, "buildings")
+        .iter()
+        .filter(|b| gs(b, "type", "") == "casa" && gf(b, "progress", 0.0) >= 1.0)
+        .map(|b| gf(b, "level", 1.0) as i64)
+        .collect();
+    rules::housing_cap(gf(st, "era", 0.0) as i64, &levels, geo_arr(st, "daughterCities").len()) as f64
+}
+
+fn compute_approval(st: &Value) -> f64 {
+    let houses = count_buildings(st, "casa");
+    let share = |n: i64| clamp(n as f64 / houses.max(1) as f64, 0.0, 1.0);
+    let friendship = {
+        let nbs = arr_of(st, "neighbors");
+        if nbs.is_empty() { 20.0 } else {
+            nbs.iter().map(|n| gf(n, "relation", 0.0)).sum::<f64>() / nbs.len() as f64
+        }
+    };
+    rules::approval_total(rules::ApprovalInput {
+        food: res(st, "comida"),
+        pop: gf(st, "pop", 1.0).max(1.0),
+        variety_goods: (count_buildings(st, "mercado") * 2).min(6),
+        bakeries: 0,
+        taverns: count_buildings(st, "taverna"),
+        fountains: count_buildings(st, "praca-fonte"),
+        schools: count_buildings(st, "escola"),
+        training_centers: count_buildings(st, "centro-treinamento"),
+        jewelers: 0,
+        has_gem: false,
+        water: 55.0 + count_buildings(st, "poco") as f64 * 15.0,
+        water_cap: 100.0,
+        housing_cap: housing_cap(st),
+        homes: houses,
+        well_share: share(count_buildings(st, "poco")),
+        market_share: share(count_buildings(st, "mercado")),
+        temple_share: share(count_buildings(st, "templo")),
+        road_share: clamp(arr_of(st, "roads").len() as f64 / 30.0, 0.0, 1.0),
+        markets: count_buildings(st, "mercado"),
+        temples: count_buildings(st, "templo"),
+        tier: gf(st, "era", 0.0) as i64,
+        tax: gf(st, "tax", 1.0) as i64,
+        ration: gf(st, "ration", 1.0) as i64,
+        hope: gf(st, "hope", 50.0),
+        discontent: clamp(60.0 - gf(st, "hope", 50.0), 0.0, 80.0),
+        festival_days: 0,
+        threat: false,
+        friendship,
+    }) as f64
+}
+
+/// Camada distante (2): 1x por semana, tudo agregado — vizinhos
+/// expandem, comércio/pedágio, imposto de cidade-filha, tensão de
+/// fronteira e rendimento dos claims longe. Nada aqui é por NPC.
+fn far_tick(st: &mut Value, msgs: &mut Vec<String>) {
+    let day = gf(st, "totalDays", 0.0) as i64;
+    let mut g = load_geo(st);
+    // Expansão dos vizinhos (probabilidade = expansion, semanal).
+    let neighbor_ids: Vec<u32> = g.kingdoms.iter().map(|k| k.id).filter(|id| *id != PLAYER_ID).collect();
+    for id in neighbor_ids {
+        let expansion = g.kingdoms.iter().find(|k| k.id == id).map(|k| k.expansion).unwrap_or(0.0);
+        if rng(st) < expansion {
+            let mut r = || rng(st);
+            if let Some((cx, cy)) = geo::expand_kingdom(&mut g, id, &mut r, day) {
+                // Encostou no jogador? Tensão vira notícia.
+                let touches = geo::chunk_neighbors(cx, cy)
+                    .iter()
+                    .any(|(nx, ny)| g.claims.iter().any(|c| c.cx == *nx && c.cy == *ny && c.owner == PLAYER_ID));
+                if touches {
+                    if let Some(k) = g.kingdoms.iter_mut().find(|k| k.id == id) {
+                        k.relation = clamp(k.relation - 3.0, -100.0, 100.0);
+                    }
+                    let name = arr_of(st, "neighbors")
+                        .iter()
+                        .find(|n| gf(n, "id", 0.0) as u32 == id)
+                        .map(|n| gs(n, "name", "Vizinho").to_string())
+                        .unwrap_or_else(|| "Vizinho".into());
+                    say(st, msgs, format!("{name} expandiu até sua fronteira. Tensão sobe."));
+                }
+            }
+        }
+    }
+    // Comércio agregado das rotas + pedágio dos postos.
+    let mut r = || rng(st);
+    let trade = geo::trade_tick(&mut g, &mut r);
+    if trade.routes_traded > 0 {
+        add_stat(st, "trades", trade.routes_traded as f64);
+    }
+    // Imposto das cidades-filhas.
+    let mut r2 = || rng(st);
+    let tax = geo::daughter_tax_tick(&mut g, Some(&mut r2));
+    store_geo(st, &g);
+    if tax.total_tax > 0.5 {
+        say(st, msgs, format!("Cidades-filhas pagaram {:.0} moedas de imposto.", tax.total_tax));
+    }
+    // Rendimento agregado dos claims longe da capital (por bioma).
+    let near_radius = 2.0 + gf(st, "era", 0.0);
+    let (mut madeira, mut pedra, mut ferro, mut comida) = (0.0, 0.0, 0.0, 0.0);
+    for c in geo_arr(st, "claims") {
+        if gf(&c, "owner", 0.0) as u32 != PLAYER_ID {
+            continue;
+        }
+        let (cx, cy) = (gf(&c, "cx", 0.0), gf(&c, "cy", 0.0));
+        if cx.hypot(cy) <= near_radius {
+            continue; // perto já produz via empregos/campos
+        }
+        match gf(&c, "biome", 0.0) as i64 {
+            1 => madeira += 2.0,
+            5 => { pedra += 2.0; ferro += 1.0; }
+            0 | 6 => comida += 2.0,
+            3 => add_res(st, "ouro", 1.0),
+            _ => comida += 0.5,
+        }
+    }
+    add_res(st, "madeira", madeira);
+    add_res(st, "pedra", pedra);
+    add_res(st, "ferro", ferro);
+    add_res(st, "comida", comida);
+    if ferro > 0.0 {
+        add_stat(st, "oreMined", ferro);
+    }
+    // Relação deriva com tensão de fronteira.
+    let g2 = load_geo(st);
+    let mut nbs = arr_of(st, "neighbors");
+    for nb in nbs.iter_mut() {
+        let id = gf(nb, "id", 0.0) as u32;
+        let tension = geo::frontier_tension(&g2.claims, PLAYER_ID, id);
+        if tension > 0 {
+            let rel = gf(nb, "relation", 0.0);
+            sf(nb, "relation", clamp(rel - tension as f64 * 0.5, -100.0, 100.0));
+            nb.set("tradeOpen", Value::Bool(gf(nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
+        }
+        sf(nb, "territory", geo::territory_of(&g2.claims, id).len() as f64);
+    }
+    set_arr(st, "neighbors", nbs);
+    let layers = subm(st, "simLayers");
+    sf(layers, "lastFarTickDay", day as f64);
+}
+
+fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
+    // Calendário/estações.
+    let total = gf(st, "totalDays", 0.0) + 1.0;
+    sf(st, "totalDays", total);
+    let mut day = gf(st, "day", 1.0) as i64 + 1;
+    let mut season = gf(st, "season", 0.0) as i64;
+    let mut year = gf(st, "year", 1.0) as i64;
+    if day > SEASON_DAYS {
+        day = 1;
+        season += 1;
+        if season > 3 {
+            season = 0;
+            year += 1;
+            say(st, msgs, format!("Ano {year} de {} começou.", gs(st, "kingdom", "reino")));
+        } else {
+            say(st, msgs, format!("Chegou o {}.", SEASON_NAMES[season as usize]));
+        }
+    }
+    sf(st, "day", day as f64);
+    sf(st, "season", season as f64);
+    sf(st, "year", year as f64);
+
+    // Clima/rio (rules.rs, determinístico por seed).
+    let seed = seed_utf16(st);
+    let weather = st.get("weather").cloned().unwrap_or(Value::Null);
+    if total >= gf(&weather, "frontEnd", 0.0) {
+        let code = rules::weather_for_front(&seed, total as i64, season, 0.0);
+        let len = rules::weather_front_length(&seed, total as i64);
+        let w = subm(st, "weather");
+        sf(w, "code", code as f64);
+        ss(w, "label", WEATHER_NAMES[(code as usize).min(7)]);
+        sf(w, "frontEnd", total + len as f64);
+    }
+    let wcode = st.get("weather").map(|w| gf(w, "code", 0.0) as i32).unwrap_or(0);
+    let dry = if wcode == 1 {
+        0.0
+    } else {
+        st.get("weather").map(|w| gf(w, "dryDays", 0.0)).unwrap_or(0.0) + 1.0
+    };
+    sf(subm(st, "weather"), "dryDays", dry);
+    let river = rules::river_state(&seed, season, day as f64, SEASON_DAYS as f64, wcode, dry, total as i64);
+    let r = subm(st, "river");
+    sf(r, "level", river.level);
+    sf(r, "flow", river.flow);
+    r.set("flood", Value::Bool(river.flood));
+    ss(r, "label", ["cheia", "cheio", "normal", "baixo", "quase seco"][(river.label_code as usize).min(4)]);
+    if river.flood && rng(st) < 0.2 {
+        add_res(st, "comida", -15.0);
+        say(st, msgs, "O rio transbordou e levou parte do estoque.".to_string());
+    }
+
+    // Construção (construtores dividem o esforço).
+    let builders = job(st, "construtores").max(0.0);
+    let mut buildings = arr_of(st, "buildings");
+    let unfinished = buildings.iter().filter(|b| gf(b, "progress", 0.0) < 1.0).count().max(1) as f64;
+    let mut finished: Vec<String> = Vec::new();
+    for b in buildings.iter_mut() {
+        let progress = gf(b, "progress", 0.0);
+        if progress < 1.0 && builders > 0.0 {
+            let days = building_def(gs(b, "type", "")).map(|d| d.days).unwrap_or(6.0);
+            let next = (progress + builders / unfinished / days).min(1.0);
+            sf(b, "progress", next);
+            if next >= 1.0 {
+                finished.push(building_name(gs(b, "type", "")));
+            }
+        }
+    }
+    set_arr(st, "buildings", buildings);
+    for name in finished {
+        add_stat(st, "buildingsBuilt", 1.0);
+        say(st, msgs, format!("Obra pronta: {name}."));
+    }
+
+    // Campos: crescimento por estação/clima/agricultores, colheita.
+    let season_factor = [1.15, 1.0, 0.8, 0.25][season as usize];
+    let weather_factor = match wcode {
+        1 => 1.25,
+        2 => 0.7,
+        4 | 5 => 0.4,
+        _ => 1.0,
+    };
+    let farmers = job(st, "agricultores");
+    let mut fields = arr_of(st, "fields");
+    let field_count = fields.len().max(1) as f64;
+    let mut harvest_food = 0.0;
+    let mut harvest_seeds = 0.0;
+    for f in fields.iter_mut() {
+        let growth = gf(f, "growth", 0.0)
+            + 0.045 * season_factor * weather_factor * gf(f, "fertility", 0.85)
+                * (0.4 + farmers / field_count * 0.35)
+                * if has_tech(st, "sementes") { 1.2 } else { 1.0 };
+        if growth >= 1.0 {
+            harvest_food += 55.0 * gf(f, "fertility", 0.85);
+            harvest_seeds += 6.0;
+            sf(f, "growth", 0.0);
+            // Replantio consome sementes; sem sementes, fertilidade cai.
+            if res(st, "sementes") >= 4.0 {
+                add_res(st, "sementes", -4.0);
+            } else {
+                sf(f, "fertility", clamp(gf(f, "fertility", 0.85) - 0.08, 0.3, 1.0));
+            }
+        } else {
+            sf(f, "growth", growth);
+        }
+    }
+    set_arr(st, "fields", fields);
+    if harvest_food > 0.0 {
+        let cap = rules::food_cap(count_buildings(st, "celeiro"), geo_arr(st, "daughterCities").len()) as f64;
+        let room = (cap - res(st, "comida")).max(0.0);
+        add_res(st, "comida", harvest_food.min(room.max(20.0)));
+        add_res(st, "sementes", harvest_seeds);
+        add_stat(st, "harvests", 1.0);
+        say(st, msgs, format!("Colheita: +{harvest_food:.0} comida."));
+    }
+
+    // Empregos (produção perto da capital; longe é far_tick).
+    let forest_claims = geo_arr(st, "claims")
+        .iter()
+        .filter(|c| gf(c, "owner", 0.0) as u32 == PLAYER_ID && gf(c, "biome", -1.0) == 1.0)
+        .count() as f64;
+    let mountain_claims = geo_arr(st, "claims")
+        .iter()
+        .filter(|c| gf(c, "owner", 0.0) as u32 == PLAYER_ID && gf(c, "biome", -1.0) == 5.0)
+        .count() as f64;
+    let jornada = if has_law(st, "jornada") { 1.2 } else { 1.0 };
+    add_res(st, "madeira", job(st, "lenhadores") * (0.55 + forest_claims * 0.08 + count_buildings(st, "lenhadora") as f64 * 0.25) * jornada);
+    let ore = job(st, "mineiros") * (0.25 + mountain_claims * 0.12 + count_buildings(st, "pedreira") as f64 * 0.2) * jornada;
+    add_res(st, "pedra", ore * 1.6);
+    add_res(st, "ferro", ore * 0.5);
+    if ore > 0.0 {
+        add_stat(st, "oreMined", ore);
+    }
+    add_res(st, "comida", job(st, "pescadores") * 0.7 * river.flow);
+    if count_buildings(st, "forja") > 0 && job(st, "ferreiros") > 0.0 && res(st, "ferro") >= 1.0 {
+        let bars = (job(st, "ferreiros") * 0.25).min(res(st, "ferro"));
+        add_res(st, "ferro", -bars);
+        add_res(st, "ouro", bars * 2.2);
+        add_stat(st, "barsForged", bars);
+    }
+    if count_buildings(st, "mercado") > 0 {
+        let gold = job(st, "comerciantes") * 0.5 + count_buildings(st, "mercado") as f64 * 0.8;
+        add_res(st, "ouro", gold * if has_law(st, "feiras") { 1.3 } else { 1.0 });
+        add_stat(st, "goodsSoldGold", gold);
+    }
+    // Pesquisa.
+    let research = st.get("research").cloned().unwrap_or(Value::Null);
+    if !research.is_null() {
+        let speed = 0.6 + job(st, "escribas") * 0.5 + count_buildings(st, "escola") as f64 * 0.7
+            + count_buildings(st, "biblioteca") as f64 * 0.8;
+        let progress = gf(&research, "progress", 0.0) + speed;
+        if progress >= gf(&research, "cost", 30.0) {
+            let id = gs(&research, "id", "").to_string();
+            push_arr(st, "techs", txt(&id));
+            st.set("research", Value::Null);
+            let name = catalog::TECHS.iter().find(|e| e.id == id).map(|e| e.name).unwrap_or("pesquisa");
+            say(st, msgs, format!("Pesquisa concluída: {name}."));
+        } else {
+            let mut research = research;
+            sf(&mut research, "progress", progress);
+            st.set("research", research);
+        }
+    }
+
+    // Rebanho: só dentro de cercado; captura inicial pelos aldeões.
+    let enclosed = st.get("herd").and_then(|h| h.boolean("enclosed")).unwrap_or(false);
+    if enclosed {
+        let total = herd_total(st);
+        let cap = rules::CURRAL_CAP as f64 + count_buildings(st, "curral") as f64 * 40.0;
+        if total < 4.0 && rng(st) < 0.35 {
+            let herd = subm(st, "herd");
+            let galinhas = gf(herd, "galinhas", 0.0);
+            sf(herd, "galinhas", galinhas + 2.0);
+            if total == 0.0 {
+                say(st, msgs, "Aldeões capturaram galinhas e puseram no cercado.".to_string());
+            }
+        } else if total > 0.0 && total < cap && job(st, "vaqueiros") > 0.0 && rng(st) < 0.12 {
+            let herd = subm(st, "herd");
+            for k in ["vacas", "ovelhas", "cabras", "galinhas"] {
+                if gf(herd, k, 0.0) > 0.0 {
+                    let v = gf(herd, k, 0.0);
+                    sf(herd, k, v + 1.0);
+                    break;
+                }
+            }
+        }
+        add_res(st, "comida", total * 0.06 * (0.5 + job(st, "vaqueiros") * 0.3));
+    }
+
+    // Consumo, imposto, esperança, população (cidade viva resumida).
+    let pop = gf(st, "pop", 0.0);
+    let ration_factor = [1.25, 1.0, 0.65][(gf(st, "ration", 1.0) as usize).min(2)];
+    let eaten = pop * rules::FOOD_PER_POP_DAY * ration_factor
+        + if has_law(st, "sopa") { pop * 0.01 } else { 0.0 };
+    let food_before = res(st, "comida");
+    add_res(st, "comida", -eaten);
+    let starving = food_before < eaten;
+    let tax_rate = [0.0, 0.012, 0.03][(gf(st, "tax", 1.0) as usize).min(2)]
+        + if has_law(st, "imposto-guerra") { 0.01 } else { 0.0 };
+    add_res(st, "ouro", pop * tax_rate);
+    let approval = compute_approval(st);
+    sf(st, "approval", approval);
+    let mut hope = gf(st, "hope", 50.0);
+    hope += (approval - hope) * 0.04;
+    if starving {
+        hope -= 2.5;
+    }
+    if has_law(st, "sopa") { hope += 0.15; }
+    if has_law(st, "festas") { hope += 0.1; }
+    if has_law(st, "jornada") { hope -= 0.12; }
+    hope += job(st, "sacerdotes") * 0.03 + count_buildings(st, "templo") as f64 * 0.05;
+    sf(st, "hope", clamp(hope, 0.0, 100.0));
+
+    let cap = housing_cap(st);
+    let people = st.get("people").cloned().unwrap_or(Value::Null);
+    let (mut births, mut deaths) = (gf(&people, "births", 0.0), gf(&people, "deaths", 0.0));
+    let mut pop = pop;
+    if !starving && hope > 42.0 && pop < cap && rng(st) < 0.16 + pop * 0.001 {
+        pop += 1.0;
+        births += 1.0;
+    }
+    if hope > 62.0 && pop < cap && rng(st) < 0.1 {
+        pop += 1.0;
+        say(st, msgs, "Uma família nova chegou atraída pela esperança.".to_string());
+    }
+    if (starving && rng(st) < 0.4) || (season == 3 && count_buildings(st, "casa") == 0 && rng(st) < 0.1) {
+        if pop > 5.0 {
+            pop -= 1.0;
+            deaths += 1.0;
+            if starving {
+                say(st, msgs, "A fome cobrou uma vida.".to_string());
+            }
+        }
+    }
+    sf(st, "pop", pop.max(1.0));
+    let p = subm(st, "people");
+    sf(p, "families", (pop / 4.0).ceil());
+    sf(p, "children", (pop * 0.24).round());
+    sf(p, "elders", (pop * 0.08).round());
+    sf(p, "births", births);
+    sf(p, "deaths", deaths);
+
+    // Soldados: treinamento promove patentes; batedor explora; ladrão tenta.
+    let training = count_buildings(st, "centro-treinamento") > 0;
+    if training && (total as i64) % 10 == 0 {
+        let soldiers = subm(subm(st, "people"), "soldiers");
+        if gf(soldiers, "veterano", 0.0) >= 5.0 && gf(soldiers, "capitao", 0.0) < 3.0 {
+            let v = gf(soldiers, "veterano", 0.0);
+            let c = gf(soldiers, "capitao", 0.0);
+            sf(soldiers, "veterano", v - 1.0);
+            sf(soldiers, "capitao", c + 1.0);
+            say(st, msgs, "Um veterano virou capitão.".to_string());
+        } else if gf(soldiers, "soldado", 0.0) >= 4.0 {
+            let s = gf(soldiers, "soldado", 0.0);
+            let v = gf(soldiers, "veterano", 0.0);
+            sf(soldiers, "soldado", s - 1.0);
+            sf(soldiers, "veterano", v + 1.0);
+        } else if gf(soldiers, "recruta", 0.0) >= 1.0 {
+            let r0 = gf(soldiers, "recruta", 0.0);
+            let s = gf(soldiers, "soldado", 0.0);
+            sf(soldiers, "recruta", r0 - 1.0);
+            sf(soldiers, "soldado", s + 1.0);
+        }
+    }
+    let scouts = st.get("people").map(|p| gf(p, "scouts", 0.0)).unwrap_or(0.0);
+    if scouts > 0.0 && (total as i64) % 9 == 0 {
+        scout_once(st, msgs);
+    }
+    if rng(st) < 0.02 {
+        let soldiers = st.get("people").and_then(|p| p.get("soldiers")).cloned().unwrap_or(Value::Null);
+        let guard: f64 = ["recruta", "soldado", "veterano", "capitao"]
+            .iter()
+            .map(|k| gf(&soldiers, k, 0.0))
+            .sum::<f64>()
+            + if has_law(st, "guardas") { 4.0 } else { 0.0 };
+        if guard >= 3.0 {
+            let p = subm(st, "people");
+            let caught = gf(p, "thievesCaught", 0.0);
+            sf(p, "thievesCaught", caught + 1.0);
+            say(st, msgs, "Guardas pegaram um ladrão no mercado.".to_string());
+        } else {
+            let stolen = (res(st, "ouro") * 0.05).min(30.0);
+            add_res(st, "ouro", -stolen);
+            let p = subm(st, "people");
+            let escaped = gf(p, "thievesEscaped", 0.0);
+            sf(p, "thievesEscaped", escaped + 1.0);
+            say(st, msgs, format!("Um ladrão fugiu com {stolen:.0} de ouro. Quartel/guardas ajudam."));
+        }
+    }
+
+    // Era avança sozinha quando os requisitos fecham.
+    let era = gf(st, "era", 0.0) as i64;
+    if era < 5 && era_requirements(st).iter().all(|r| r.3) {
+        sf(st, "era", (era + 1) as f64);
+        say(
+            st,
+            msgs,
+            format!(
+                "{} virou {}! A névoa recuou (raio {:.0}) e novos prédios abriram.",
+                gs(st, "kingdom", "O reino"),
+                ERA_NAMES[(era + 1) as usize],
+                fog_radius(st)
+            ),
+        );
+    }
+
+    maybe_event(st, msgs);
+    check_objectives(st, msgs);
+    if (total as i64) % 7 == 0 {
+        far_tick(st, msgs);
+    }
+    update_layers(st);
+    update_next_step(st);
+}
+
+/// Batedor: explora o chunk desconhecido mais perto da capital.
+fn scout_once(st: &mut Value, msgs: &mut Vec<String>) -> bool {
+    let explored: Vec<(i64, i64)> = geo_arr(st, "explored")
+        .iter()
+        .map(|e| (gf(e, "cx", 0.0) as i64, gf(e, "cy", 0.0) as i64))
+        .collect();
+    let reach = 3 + gf(st, "era", 0.0) as i64 + count_buildings(st, "torre");
+    let mut best: Option<(i64, i64, i64)> = None;
+    for cy in -reach..=reach {
+        for cx in -reach..=reach {
+            if explored.contains(&(cx, cy)) {
+                continue;
+            }
+            let d = cx * cx + cy * cy;
+            if best.map(|(_, _, bd)| d < bd).unwrap_or(true) {
+                best = Some((cx, cy, d));
+            }
+        }
+    }
+    match best {
+        Some((cx, cy, _)) => {
+            if discover(st, cx, cy, msgs, true) {
+                say(st, msgs, format!("Batedor mapeou o chunk ({cx}, {cy})."));
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+// -------------------------------------------------------------------- ações
+
+fn cost_of(def: &BDef) -> Vec<(&'static str, f64)> {
+    ["ouro", "madeira", "pedra", "ferro"]
+        .iter()
+        .zip(def.cost.iter())
+        .filter(|(_, v)| **v > 0.0)
+        .map(|(k, v)| (*k, *v))
+        .collect()
+}
+fn cost_label(costs: &[(&str, f64)]) -> String {
+    if costs.is_empty() {
+        return "grátis".into();
+    }
+    costs.iter().map(|(k, v)| format!("{v:.0} {k}")).collect::<Vec<_>>().join(" · ")
+}
+fn pay(st: &mut Value, costs: &[(&str, f64)]) -> Result<(), String> {
+    for (k, v) in costs {
+        if res(st, k) < *v {
+            return Err(format!("falta {k}: precisa {v:.0}, tem {:.0}", res(st, k)));
+        }
+    }
+    for (k, v) in costs {
+        add_res(st, k, -*v);
+    }
+    Ok(())
+}
+fn points_from_args(args: &Value) -> Vec<(f64, f64)> {
+    let mut pts = Vec::new();
+    if let Some(list) = args.get("points").and_then(|p| p.as_arr()) {
+        for p in list {
+            if let Some(xy) = p.as_arr() {
+                if xy.len() >= 2 {
+                    pts.push((xy[0].as_f64().unwrap_or(0.0), xy[1].as_f64().unwrap_or(0.0)));
+                }
+            } else {
+                pts.push((gf(p, "x", 0.0), gf(p, "y", 0.0)));
+            }
+        }
+    }
+    if pts.is_empty() && (args.num("x").is_some() || args.num("y").is_some()) {
+        pts.push((gf(args, "x", 0.0), gf(args, "y", 0.0)));
+    }
+    pts
+}
+/// Interpola segmentos em passos de ~40 unidades (estrada/cerca contínuas).
+fn expand_points(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for w in pts.windows(2) {
+        let (x0, y0) = w[0];
+        let (x1, y1) = w[1];
+        let dist = (x1 - x0).hypot(y1 - y0);
+        let steps = ((dist / 40.0).ceil() as i64).max(1);
+        for i in 0..steps {
+            let t = i as f64 / steps as f64;
+            out.push((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+        }
+    }
+    if let Some(last) = pts.last() {
+        out.push(*last);
+    }
+    out
+}
+
+fn action_build(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<String, String> {
+    let raw = gs(args, "type", "");
+    let ty = match raw {
+        "muro" => "muralha",
+        "portao" => "portao-muralha",
+        "ferreiro" => "forja",
+        "praca" => "praca-fonte",
+        other => other,
+    };
+    if ty == "campo" {
+        return action_field(st, args);
+    }
+    if ty == "cerca" {
+        return action_fence(st, args);
+    }
+    let def = building_def(ty).ok_or_else(|| format!("construção desconhecida: {raw}"))?;
+    if gf(st, "era", 0.0) < def.era as f64 {
+        return Err(format!(
+            "{} abre na era {} (você é {})",
+            building_name(ty),
+            ERA_NAMES[def.era as usize],
+            ERA_NAMES[(gf(st, "era", 0.0) as usize).min(5)]
+        ));
+    }
+    let (x, y) = (gf(args, "x", 0.0), gf(args, "y", 0.0));
+    let (cx, cy) = chunk_of(x, y);
+    if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
+        return Err("só constrói em chunk reivindicado — abra estrada até lá".into());
+    }
+    pay(st, &cost_of(def))?;
+    let id = next_id(st);
+    push_arr(
+        st,
+        "buildings",
+        obj(vec![
+            ("id", num(id)), ("type", txt(ty)),
+            ("x", num(x)), ("y", num(y)),
+            ("progress", num(0.0)), ("level", num(1.0)),
+        ]),
+    );
+    // Posto de fronteira também entra na geopolítica (pedágio).
+    if ty == "posto-fronteira" {
+        let mut g = load_geo(st);
+        geo::add_border_post(&mut g, cx, cy, PLAYER_ID, Some(gf(args, "toll", geo::DEFAULT_TOLL)), Some(1.0));
+        store_geo(st, &g);
+        add_stat(st, "frontierDiscovery", 1.0);
+    }
+    let _ = msgs;
+    Ok(format!("Obra iniciada: {} ({}). Construtores trabalham todo dia.", building_name(ty), cost_label(&cost_of(def))))
+}
+
+fn action_field(st: &mut Value, args: &Value) -> Result<String, String> {
+    let crop = gs(args, "crop", "trigo");
+    if catalog::crop_index(crop).is_none() {
+        return Err(format!("cultura desconhecida: {crop}"));
+    }
+    let (x, y) = (gf(args, "x", 0.0), gf(args, "y", 0.0));
+    let (cx, cy) = chunk_of(x, y);
+    if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
+        return Err("campo só em chunk reivindicado".into());
+    }
+    pay(st, &[("madeira", 5.0), ("sementes", 4.0)])?;
+    let biome = geo_arr(st, "explored")
+        .iter()
+        .find(|e| gf(e, "cx", 0.0) as i64 == cx && gf(e, "cy", 0.0) as i64 == cy)
+        .map(|e| gf(e, "biome", 0.0) as i64)
+        .unwrap_or(0);
+    let fertility = match biome {
+        0 => 1.0,
+        6 => 0.9,
+        1 => 0.75,
+        2 => 0.65,
+        3 => 0.35,
+        _ => 0.55,
+    };
+    let id = next_id(st);
+    push_arr(
+        st,
+        "fields",
+        obj(vec![
+            ("id", num(id)), ("crop", txt(crop)),
+            ("x", num(x)), ("y", num(y)),
+            ("growth", num(0.0)), ("fertility", num(fertility)),
+        ]),
+    );
+    let name = catalog::CROPS.iter().find(|e| e.id == crop).map(|e| e.name).unwrap_or(crop);
+    Ok(format!("Campo de {name} demarcado (fertilidade {:.0}%).", fertility * 100.0))
+}
+
+fn action_road(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<String, String> {
+    let pts = expand_points(&points_from_args(args));
+    if pts.is_empty() {
+        return Err("estrada precisa de x/y ou points".into());
+    }
+    let mut roads = arr_of(st, "roads");
+    let mut added = 0;
+    let mut new_claims = 0;
+    for (x, y) in &pts {
+        if roads.iter().any(|r| (gf(r, "x", 0.0) - x).abs() < 20.0 && (gf(r, "y", 0.0) - y).abs() < 20.0) {
+            continue;
+        }
+        pay(st, &[("madeira", 2.0)])?;
+        roads.push(obj(vec![("x", num(*x)), ("y", num(*y))]));
+        added += 1;
+        let (cx, cy) = chunk_of(*x, *y);
+        let before = player_claims(st).len();
+        claim_player(st, cx, cy, msgs);
+        if player_claims(st).len() > before {
+            new_claims += 1;
+        }
+        // Estrada também revela os chunks vizinhos (névoa recua).
+        for (nx, ny) in geo::chunk_neighbors(cx, cy) {
+            discover(st, nx, ny, msgs, true);
+        }
+    }
+    set_arr(st, "roads", roads);
+    if added == 0 {
+        return Err("já há estrada aí".into());
+    }
+    add_stat(st, "roadsBuilt", added as f64);
+    Ok(format!(
+        "Estrada aberta: {added} trechos, {new_claims} chunk(s) reivindicado(s). Território: {} chunks, névoa a {:.0}.",
+        player_claims(st).len(),
+        fog_radius(st)
+    ))
+}
+
+fn action_fence(st: &mut Value, args: &Value) -> Result<String, String> {
+    let pts = expand_points(&points_from_args(args));
+    if pts.is_empty() {
+        return Err("cerca precisa de x/y ou points".into());
+    }
+    let gate = args.boolean("gate").unwrap_or(false);
+    let mut fences = arr_of(st, "fences");
+    let mut added = 0;
+    for (x, y) in &pts {
+        if fences.iter().any(|f| (gf(f, "x", 0.0) - x).abs() < 20.0 && (gf(f, "y", 0.0) - y).abs() < 20.0) {
+            continue;
+        }
+        pay(st, &[("madeira", 3.0)])?;
+        fences.push(obj(vec![("x", num(*x)), ("y", num(*y)), ("gate", Value::Bool(gate && added == 0))]));
+        added += 1;
+    }
+    // Cercado "fechado": pontos bastantes e área do retângulo envolvente.
+    let enclosed = if fences.len() >= 8 {
+        let xs: Vec<f64> = fences.iter().map(|f| gf(f, "x", 0.0)).collect();
+        let ys: Vec<f64> = fences.iter().map(|f| gf(f, "y", 0.0)).collect();
+        let w = xs.iter().cloned().fold(f64::MIN, f64::max) - xs.iter().cloned().fold(f64::MAX, f64::min);
+        let h = ys.iter().cloned().fold(f64::MIN, f64::max) - ys.iter().cloned().fold(f64::MAX, f64::min);
+        w * h >= rules::FENCE_MIN_AREA
+    } else {
+        false
+    };
+    set_arr(st, "fences", fences);
+    let herd = subm(st, "herd");
+    herd.set("enclosed", Value::Bool(enclosed));
+    if enclosed {
+        Ok("Cercado fechado! Aldeões vão capturar animais e pôr dentro.".into())
+    } else {
+        Ok(format!("Cerca levantada ({added} trechos). Feche o retângulo p/ o rebanho entrar."))
+    }
+}
+
+fn find_neighbor(st: &Value, args: &Value) -> Result<Value, String> {
+    let nbs = arr_of(st, "neighbors");
+    if let Some(id) = args.num("neighbor").or_else(|| args.num("id")) {
+        return nbs
+            .iter()
+            .find(|n| gf(n, "id", 0.0) == id)
+            .cloned()
+            .ok_or_else(|| "vizinho não encontrado".to_string());
+    }
+    let name = gs(args, "neighbor", "");
+    nbs.iter()
+        .find(|n| gs(n, "name", "") == name)
+        .cloned()
+        .ok_or_else(|| "informe o vizinho (id)".to_string())
+}
+
+fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<String, String> {
+    let kind = gs(action, "kind", "");
+    let args = action.get("args").cloned().unwrap_or_else(|| obj(vec![]));
+    match kind {
+        "build" => action_build(st, &args, msgs),
+        "field" => action_field(st, &args),
+        "road" => action_road(st, &args, msgs),
+        "fence" => action_fence(st, &args),
+        "demolish" => {
+            let id = gf(&args, "id", -1.0);
+            let mut buildings = arr_of(st, "buildings");
+            let before = buildings.len();
+            let mut refund = 0.0;
+            buildings.retain(|b| {
+                if gf(b, "id", 0.0) == id {
+                    if let Some(def) = building_def(gs(b, "type", "")) {
+                        refund = def.cost[1] * 0.4;
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if buildings.len() == before {
+                let mut fields = arr_of(st, "fields");
+                let fb = fields.len();
+                fields.retain(|f| gf(f, "id", 0.0) != id);
+                let removed = fields.len() != fb;
+                set_arr(st, "fields", fields);
+                if !removed {
+                    return Err("nada com esse id p/ demolir".into());
+                }
+                return Ok("Campo removido.".into());
+            }
+            set_arr(st, "buildings", buildings);
+            add_res(st, "madeira", refund);
+            Ok(format!("Demolido. Recuperou {refund:.0} madeira."))
+        }
+        "jobs" => {
+            if let Some(map) = args.get("jobs") {
+                for j in JOB_IDS {
+                    if let Some(v) = map.num(j) {
+                        sf(subm(st, "jobs"), j, v.max(0.0));
+                    }
+                }
+            } else {
+                let j = gs(&args, "job", "");
+                if !JOB_IDS.contains(&j) {
+                    return Err(format!("emprego desconhecido: {j}"));
+                }
+                let delta = gf(&args, "delta", 1.0);
+                let cur = job(st, j);
+                sf(subm(st, "jobs"), j, (cur + delta).max(0.0));
+            }
+            let assigned: f64 = JOB_IDS.iter().map(|j| job(st, j)).sum();
+            Ok(format!("Empregos ajustados: {assigned:.0} trabalhadores de {:.0} moradores.", gf(st, "pop", 0.0)))
+        }
+        "tax" => {
+            let level = clamp(gf(&args, "level", 1.0), 0.0, 2.0);
+            sf(st, "tax", level);
+            Ok(format!("Imposto: {}.", ["baixo", "normal", "alto"][level as usize]))
+        }
+        "ration" => {
+            let level = clamp(gf(&args, "level", 1.0), 0.0, 2.0);
+            sf(st, "ration", level);
+            Ok(format!("Ração: {}.", ["farta", "normal", "apertada"][level as usize]))
+        }
+        "law" => {
+            let id = gs(&args, "id", "");
+            let entry = catalog::LAWS.iter().find(|e| e.id == id)
+                .ok_or_else(|| format!("lei desconhecida: {id}"))?;
+            let mut laws = arr_of(st, "laws");
+            if laws.iter().any(|v| v.as_str() == Some(id)) {
+                laws.retain(|v| v.as_str() != Some(id));
+                set_arr(st, "laws", laws);
+                Ok(format!("Lei revogada: {}.", entry.name))
+            } else {
+                pay(st, &[("ouro", 15.0)])?;
+                laws.push(txt(id));
+                set_arr(st, "laws", laws);
+                Ok(format!("Lei assinada: {}.", entry.name))
+            }
+        }
+        "research" => {
+            let id = gs(&args, "id", "");
+            let entry = catalog::TECHS.iter().find(|e| e.id == id)
+                .ok_or_else(|| format!("pesquisa desconhecida: {id}"))?;
+            if has_tech(st, id) {
+                return Err("já pesquisado".into());
+            }
+            pay(st, &[("ouro", 30.0)])?;
+            st.set("research", obj(vec![
+                ("id", txt(id)), ("progress", num(0.0)), ("cost", num(36.0)),
+            ]));
+            Ok(format!("Pesquisando {} — escribas/escola aceleram.", entry.name))
+        }
+        "diplomacy" => {
+            let nb = find_neighbor(st, &args)?;
+            let id = gf(&nb, "id", 0.0) as u32;
+            let mode = gs(&args, "mode", "gift");
+            let (delta, msg) = match mode {
+                "gift" => { pay(st, &[("ouro", 40.0)])?; (8.0, "Presente enviado; relação melhorou.") }
+                "pact" => {
+                    if gf(&nb, "relation", 0.0) < 0.0 {
+                        return Err("relação baixa demais p/ pacto — mande presente/comercie".into());
+                    }
+                    (12.0, "Pacto de não-agressão assinado.")
+                }
+                "alliance" => {
+                    if gf(&nb, "relation", 0.0) < 40.0 {
+                        return Err("aliança exige relação 40+".into());
+                    }
+                    pay(st, &[("ouro", 80.0)])?;
+                    (15.0, "Aliança selada!")
+                }
+                "insult" => (-15.0, "Insulto entregue. Eles não esquecerão."),
+                other => return Err(format!("modo diplomático desconhecido: {other}")),
+            };
+            let mut nbs = arr_of(st, "neighbors");
+            for n in nbs.iter_mut() {
+                if gf(n, "id", 0.0) as u32 == id {
+                    sf(n, "relation", clamp(gf(n, "relation", 0.0) + delta, -100.0, 100.0));
+                    n.set("tradeOpen", Value::Bool(gf(n, "relation", 0.0) > geo::TRADE_MIN_RELATION));
+                }
+            }
+            set_arr(st, "neighbors", nbs);
+            Ok(format!("{}: {msg}", gs(&nb, "name", "Vizinho")))
+        }
+        "trade" => {
+            let nb = find_neighbor(st, &args)?;
+            let id = gf(&nb, "id", 0.0) as u32;
+            if gf(&nb, "relation", 0.0) <= geo::TRADE_MIN_RELATION {
+                return Err("vizinho hostil demais p/ comerciar".into());
+            }
+            // Abre rota (comércio semanal agregado) + venda imediata opcional.
+            let mut g = load_geo(st);
+            let route = geo::open_trade_route(&mut g, PLAYER_ID, id, Some(14.0), gf(st, "totalDays", 0.0) as i64);
+            let exchange = geo::exchange_rate(&g, PLAYER_CURRENCY, gf(&nb, "currency", 0.0) as u32);
+            store_geo(st, &g);
+            if route.is_none() {
+                return Err("não foi possível abrir a rota".into());
+            }
+            let resource = gs(&args, "resource", "comida");
+            let amount = gf(&args, "amount", 0.0);
+            if amount > 0.0 {
+                if !RESOURCE_IDS.contains(&resource) || resource == "ouro" {
+                    return Err("venda comida/madeira/pedra/ferro/sementes".into());
+                }
+                pay(st, &[(resource, amount)])?;
+                let price = match resource {
+                    "comida" => 0.35,
+                    "madeira" => 0.3,
+                    "pedra" => 0.45,
+                    "ferro" => 1.4,
+                    _ => 0.5,
+                };
+                let gold = amount * price * clamp(exchange, 0.4, 2.5)
+                    * if count_buildings(st, "mercado") > 0 { 1.25 } else { 1.0 };
+                add_res(st, "ouro", gold);
+                add_stat(st, "goodsSoldGold", gold);
+                add_stat(st, "trades", 1.0);
+                let mut nbs = arr_of(st, "neighbors");
+                for n in nbs.iter_mut() {
+                    if gf(n, "id", 0.0) as u32 == id {
+                        sf(n, "relation", clamp(gf(n, "relation", 0.0) + 2.0, -100.0, 100.0));
+                    }
+                }
+                set_arr(st, "neighbors", nbs);
+                return Ok(format!(
+                    "Vendeu {amount:.0} {resource} p/ {} por {gold:.0} ouro (câmbio {exchange:.2}). Rota semanal ativa.",
+                    gs(&nb, "name", "vizinho")
+                ));
+            }
+            Ok(format!("Rota comercial aberta com {} (câmbio {exchange:.2}). Lucro toda semana.", gs(&nb, "name", "vizinho")))
+        }
+        "mint" => {
+            if count_buildings(st, "casa-moeda") < 1 && gf(st, "era", 0.0) < 3.0 {
+                return Err("cunhar exige Casa da moeda (era Cidade)".into());
+            }
+            let gold = gf(&args, "gold", 20.0);
+            pay(st, &[("ouro", gold)])?;
+            let mut g = load_geo(st);
+            let minted = geo::mint_coins(&mut g, PLAYER_CURRENCY, gold);
+            store_geo(st, &g);
+            if minted <= 0.0 {
+                add_res(st, "ouro", gold);
+                return Err("ouro insuficiente p/ cunhar".into());
+            }
+            let moedas = gf(st, "moedas", 0.0);
+            sf(st, "moedas", moedas + minted);
+            Ok(format!("Cunhou {minted:.0} moedas com {gold:.0} ouro de lastro."))
+        }
+        "scout" => {
+            pay(st, &[("ouro", 10.0)])?;
+            let p = subm(st, "people");
+            if gf(p, "scouts", 0.0) < 1.0 {
+                sf(p, "scouts", 1.0);
+            }
+            if scout_once(st, msgs) {
+                Ok("Batedor voltou com mapa novo.".into())
+            } else {
+                Ok("Batedor não achou nada novo por perto — avance a era/torre.".into())
+            }
+        }
+        "recruit" => {
+            if count_buildings(st, "quartel") < 1 && count_buildings(st, "centro-treinamento") < 1 {
+                return Err("recrutar exige quartel ou centro de treinamento".into());
+            }
+            let count = clamp(gf(&args, "count", 3.0), 1.0, 20.0);
+            pay(st, &[("ouro", count * 8.0), ("comida", count * 4.0)])?;
+            let soldiers = subm(subm(st, "people"), "soldiers");
+            let cur = gf(soldiers, "recruta", 0.0);
+            sf(soldiers, "recruta", cur + count);
+            Ok(format!("{count:.0} recrutas alistados. Centro de treinamento promove patentes."))
+        }
+        "event_choice" => {
+            let choice = gf(&args, "choice", 0.0) as i64;
+            let msg = apply_event_choice(st, choice)?;
+            say(st, msgs, msg.clone());
+            Ok(msg)
+        }
+        "found_daughter" => {
+            let (cx, cy) = if args.num("cx").is_some() {
+                (gf(&args, "cx", 0.0) as i64, gf(&args, "cy", 0.0) as i64)
+            } else {
+                chunk_of(gf(&args, "x", 0.0), gf(&args, "y", 0.0))
+            };
+            if gf(st, "era", 0.0) < 2.0 {
+                return Err("cidade-filha abre na era Vila".into());
+            }
+            if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
+                return Err("cidade-filha só em chunk seu (estrada reivindica)".into());
+            }
+            pay(st, &[("ouro", 80.0), ("madeira", 60.0), ("comida", 50.0)])?;
+            let mut g = load_geo(st);
+            let founded = geo::found_daughter_city(
+                &mut g, cx, cy, PLAYER_ID,
+                Some(gf(&args, "taxRate", geo::DEFAULT_TAX_RATE)),
+                Some(gf(&args, "population", 50.0)),
+                gf(st, "totalDays", 0.0) as i64,
+            );
+            store_geo(st, &g);
+            if founded.is_none() {
+                return Err("já há cidade-filha nesse chunk".into());
+            }
+            sf(st, "pop", (gf(st, "pop", 0.0) - 15.0).max(10.0));
+            Ok(format!("Cidade-filha fundada em ({cx}, {cy}): paga imposto toda semana."))
+        }
+        "border_post" => {
+            let (cx, cy) = if args.num("cx").is_some() {
+                (gf(&args, "cx", 0.0) as i64, gf(&args, "cy", 0.0) as i64)
+            } else {
+                chunk_of(gf(&args, "x", 0.0), gf(&args, "y", 0.0))
+            };
+            if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
+                return Err("posto só em chunk seu".into());
+            }
+            pay(st, &[("ouro", 30.0), ("madeira", 25.0), ("pedra", 25.0)])?;
+            let mut g = load_geo(st);
+            let post = geo::add_border_post(
+                &mut g, cx, cy, PLAYER_ID,
+                Some(gf(&args, "toll", geo::DEFAULT_TOLL)), Some(1.0),
+            );
+            store_geo(st, &g);
+            if post.is_none() {
+                return Err("não foi possível erguer o posto".into());
+            }
+            add_stat(st, "frontierDiscovery", 1.0);
+            Ok(format!("Posto de fronteira em ({cx}, {cy}): pedágio sobre rotas."))
+        }
+        other => Err(format!("ação desconhecida: {other}")),
+    }
+}
+
+// ----------------------------------------------------------------------- UI
+// Layout é decisão Rust; Pixi só desenha. Nó:
+// {id,kind,x,y,w,h,label,action,args,enabled,style} em px do viewport.
+
+struct Ui {
+    nodes: Vec<Value>,
+    w: f64,
+    h: f64,
+}
+impl Ui {
+    fn node(&mut self, id: &str, kind: &str, x: f64, y: f64, w: f64, h: f64,
+            label: &str, action: Option<&str>, args: Value, enabled: bool, style: &str) {
+        self.nodes.push(obj(vec![
+            ("id", txt(id)),
+            ("kind", txt(kind)),
+            ("x", num(x)), ("y", num(y)), ("w", num(w)), ("h", num(h)),
+            ("label", txt(label)),
+            ("action", action.map(txt).unwrap_or(Value::Null)),
+            ("args", args),
+            ("enabled", Value::Bool(enabled)),
+            ("style", txt(style)),
+        ]));
+    }
+    fn panel(&mut self, id: &str, x: f64, y: f64, w: f64, h: f64) {
+        self.node(id, "panel", x, y, w, h, "", None, obj(vec![]), true, "glass");
+    }
+    fn label(&mut self, id: &str, x: f64, y: f64, w: f64, h: f64, text: &str, style: &str) {
+        self.node(id, "label", x, y, w, h, text, None, obj(vec![]), true, style);
+    }
+    fn button(&mut self, id: &str, x: f64, y: f64, w: f64, h: f64, text: &str,
+              action: &str, args: Value, enabled: bool, style: &str) {
+        self.node(id, "button", x, y, w, h.max(44.0), text, Some(action), args, enabled, style);
+    }
+    fn bar(&mut self, id: &str, x: f64, y: f64, w: f64, progress: f64, label: &str) {
+        self.node(id, "bar", x, y, w, 14.0, label,
+                  None, obj(vec![("progress", num(clamp(progress, 0.0, 1.0)))]), true, "glass");
+    }
+}
+
+struct Row {
+    label: String,
+    action: String,
+    args: Value,
+    enabled: bool,
+    style: &'static str,
+}
+fn row(label: String, action: &str, args: Value, enabled: bool) -> Row {
+    Row { label, action: action.into(), args, enabled, style: "glass" }
+}
+
+/// Menu centralizado: título + X fixo no cabeçalho (fora da rolagem),
+/// lista paginada por `page`, alvos >= 44px.
+fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
+    let (vw, vh) = (ui.w, ui.h);
+    let mw = (vw - 24.0).min(if vw < 600.0 { vw - 16.0 } else { 560.0 });
+    let mh = (vh - 150.0).clamp(280.0, 640.0).min(vh - 24.0);
+    let x = (vw - mw) / 2.0;
+    let y = ((vh - mh) / 2.0 - 20.0).max(8.0);
+    ui.panel("menu", x, y, mw, mh);
+    ui.label("menu-title", x + 16.0, y + 8.0, mw - 76.0, 36.0, title, "title");
+    ui.button("menu-close", x + mw - 56.0, y + 6.0, 48.0, 48.0, "✕", "close", obj(vec![]), true, "danger");
+    let list_y = y + 60.0;
+    let footer_h = if footer.is_some() { 34.0 } else { 0.0 };
+    let list_h = mh - 60.0 - 52.0 - footer_h;
+    let row_h = 52.0;
+    let per_page = ((list_h / row_h).floor() as usize).max(1);
+    let pages = ((rows.len() + per_page - 1) / per_page).max(1);
+    let page = page.min(pages - 1);
+    for (i, r) in rows.iter().skip(page * per_page).take(per_page).enumerate() {
+        ui.button(
+            &format!("row-{i}"),
+            x + 12.0,
+            list_y + i as f64 * row_h,
+            mw - 24.0,
+            48.0,
+            &r.label,
+            &r.action,
+            r.args.clone(),
+            r.enabled,
+            r.style,
+        );
+    }
+    if let Some(text) = footer {
+        ui.label("menu-footer", x + 16.0, y + mh - 52.0 - footer_h + 4.0, mw - 32.0, 30.0, text, "glass");
+    }
+    let nav_y = y + mh - 52.0;
+    ui.button("page-prev", x + 12.0, nav_y, 96.0, 44.0, "◀ Antes", "page",
+              obj(vec![("page", num(page.saturating_sub(1) as f64))]), page > 0, "tab");
+    ui.label("page-info", x + mw / 2.0 - 50.0, nav_y + 8.0, 100.0, 28.0,
+             &format!("{}/{}", page + 1, pages), "glass");
+    ui.button("page-next", x + mw - 108.0, nav_y, 96.0, 44.0, "Depois ▶", "page",
+              obj(vec![("page", num((page + 1).min(pages - 1) as f64))]), page + 1 < pages, "tab");
+}
+
+fn hud(ui: &mut Ui, st: &Value, screen: &str) {
+    let (vw, vh) = (ui.w, ui.h);
+    let phone = vw < 600.0;
+    // Barra superior: reino/data + recursos (2 linhas no celular).
+    ui.panel("hud-top", 0.0, 0.0, vw, if phone { 92.0 } else { 56.0 });
+    ui.label(
+        "hud-title", 12.0, 4.0, vw * 0.55, 26.0,
+        &format!("{} · {} · {}", gs(st, "kingdom", "Reino"),
+                 ERA_NAMES[(gf(st, "era", 0.0) as usize).min(5)], date_label(st)),
+        "title",
+    );
+    let res_line = format!(
+        "🪙{:.0}  🍞{:.0}  🪵{:.0}  🪨{:.0}  ⛏{:.0}  🌱{:.0}  👥{:.0}  ❤{:.0}%",
+        res(st, "ouro"), res(st, "comida"), res(st, "madeira"), res(st, "pedra"),
+        res(st, "ferro"), res(st, "sementes"), gf(st, "pop", 0.0), gf(st, "hope", 0.0)
+    );
+    ui.label("hud-resources", 12.0, if phone { 32.0 } else { 28.0 }, vw - 24.0, 26.0, &res_line, "glass");
+    // Velocidade/pausa: apresentação (speed não é estado) — Pixi guarda.
+    let speeds = [("⏸", 0.0), ("▶", 1.0), ("x4", 4.0), ("x12", 12.0), ("x30", 30.0)];
+    let bw = 52.0;
+    let start_x = if phone { 12.0 } else { vw - speeds.len() as f64 * (bw + 6.0) - 12.0 };
+    let sy = if phone { 60.0 } else { 6.0 };
+    for (i, (label, value)) in speeds.iter().enumerate() {
+        ui.button(&format!("speed-{i}"), start_x + i as f64 * (bw + 6.0), sy, bw, 44.0,
+                  label, "speed", obj(vec![("value", num(*value))]), true, "tab");
+    }
+    // Próximo passo (4): tocável, com barra de progresso.
+    let next = st.get("nextStep").cloned().unwrap_or(Value::Null);
+    if !next.is_null() {
+        let nw = (vw - 24.0).min(520.0);
+        let ny = if phone { 98.0 } else { 62.0 };
+        ui.button(
+            "next-step", 12.0, ny, nw, 48.0,
+            &format!("➜ {} — {}", gs(&next, "title", ""), gs(&next, "hint", "")),
+            "next_step",
+            obj(vec![("target", txt(gs(&next, "action", "build")))]),
+            true, "primary",
+        );
+        ui.bar("next-step-bar", 12.0, ny + 50.0, nw, gf(&next, "progress", 0.0), "progresso");
+    }
+    // Doca inferior: Construir / Reino / Mundo / Cartas / Mais.
+    let tabs = [
+        ("build", "🔨 Construir"), ("kingdom", "👑 Reino"), ("world", "🗺 Mundo"),
+        ("cards", "🃏 Cartas"), ("more", "☰ Mais"),
+    ];
+    let dock_h = 64.0;
+    let dock_w = if phone { vw } else { (vw - 24.0).min(680.0) };
+    let dock_x = (vw - dock_w) / 2.0;
+    ui.panel("dock", dock_x, vh - dock_h, dock_w, dock_h);
+    let tw = dock_w / tabs.len() as f64;
+    for (i, (id, label)) in tabs.iter().enumerate() {
+        let pending = *id == "cards"
+            && !matches!(st.get("pendingEvent"), None | Some(Value::Null));
+        ui.button(
+            &format!("tab-{id}"), dock_x + i as f64 * tw + 4.0, vh - dock_h + 8.0,
+            tw - 8.0, 48.0,
+            &if pending { format!("{label} ●") } else { label.to_string() },
+            "screen", obj(vec![("screen", txt(id))]), true,
+            if screen == *id { "primary" } else { "tab" },
+        );
+    }
+}
+
+fn build_rows(st: &Value) -> Vec<Row> {
+    let mut rows = vec![
+        row("🛤 Estrada — reivindica chunk, recua névoa (2 madeira/trecho)".into(),
+            "tool", obj(vec![("tool", txt("road"))]), true),
+        row("🚧 Cerca — feche o cercado p/ rebanho (3 madeira/trecho)".into(),
+            "tool", obj(vec![("tool", txt("fence"))]), true),
+        row("🚪 Portão de cerca".into(),
+            "tool", obj(vec![("tool", txt("fence-gate"))]), true),
+    ];
+    for def in BUILDINGS {
+        let era_ok = gf(st, "era", 0.0) >= def.era as f64;
+        let costs = cost_of(def);
+        let afford = costs.iter().all(|(k, v)| res(st, k) >= *v);
+        let lock = if era_ok { String::new() } else { format!(" 🔒{}", ERA_NAMES[def.era as usize]) };
+        rows.push(row(
+            format!("{} — {} · {}{}", building_name(def.id), def.desc, cost_label(&costs), lock),
+            "tool",
+            obj(vec![("tool", txt("build")), ("type", txt(def.id))]),
+            era_ok && afford,
+        ));
+    }
+    rows
+}
+
+fn kingdom_rows(st: &Value) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let era = gf(st, "era", 0.0) as usize;
+    rows.push(row(
+        format!("Era {} · aprovação {:.0}% · esperança {:.0}% · moradia {:.0}/{:.0}",
+                ERA_NAMES[era.min(5)], gf(st, "approval", 0.0), gf(st, "hope", 0.0),
+                gf(st, "pop", 0.0), housing_cap(st)),
+        "noop", obj(vec![]), false,
+    ));
+    for (label, cur, target, done) in era_requirements(st) {
+        rows.push(row(
+            format!("{} {} p/ {}: {cur}/{target}", if done { "✅" } else { "⬜" }, label,
+                    ERA_NAMES[(era + 1).min(5)]),
+            "noop", obj(vec![]), false,
+        ));
+    }
+    rows.push(row(format!("Imposto: {} (tocar p/ trocar)", ["baixo", "normal", "alto"][(gf(st, "tax", 1.0) as usize).min(2)]),
+                  "action", obj(vec![("kind", txt("tax")), ("args", obj(vec![("level", num((gf(st, "tax", 1.0) + 1.0) % 3.0))]))]), true));
+    rows.push(row(format!("Ração: {} (tocar p/ trocar)", ["farta", "normal", "apertada"][(gf(st, "ration", 1.0) as usize).min(2)]),
+                  "action", obj(vec![("kind", txt("ration")), ("args", obj(vec![("level", num((gf(st, "ration", 1.0) + 1.0) % 3.0))]))]), true));
+    for j in JOB_IDS {
+        let name = catalog::JOBS.iter().find(|e| e.id == j).map(|e| e.name).unwrap_or(j);
+        rows.push(row(format!("{name}: {:.0}  (+1)", job(st, j)), "action",
+                      obj(vec![("kind", txt("jobs")), ("args", obj(vec![("job", txt(j)), ("delta", num(1.0))]))]), true));
+        rows.push(row(format!("{name}: {:.0}  (−1)", job(st, j)), "action",
+                      obj(vec![("kind", txt("jobs")), ("args", obj(vec![("job", txt(j)), ("delta", num(-1.0))]))]),
+                      job(st, j) > 0.0));
+    }
+    for law in catalog::LAWS {
+        let active = has_law(st, law.id);
+        rows.push(row(format!("{} Lei: {} (15 ouro)", if active { "✅" } else { "📜" }, law.name),
+                      "action", obj(vec![("kind", txt("law")), ("args", obj(vec![("id", txt(law.id))]))]), true));
+    }
+    for tech in catalog::TECHS {
+        let done = has_tech(st, tech.id);
+        rows.push(row(format!("{} Pesquisa: {} (30 ouro)", if done { "✅" } else { "🔬" }, tech.name),
+                      "action", obj(vec![("kind", txt("research")), ("args", obj(vec![("id", txt(tech.id))]))]), !done));
+    }
+    rows.push(row("⚔ Recrutar 3 soldados (quartel)".into(), "action",
+                  obj(vec![("kind", txt("recruit")), ("args", obj(vec![("count", num(3.0))]))]),
+                  count_buildings(st, "quartel") > 0 || count_buildings(st, "centro-treinamento") > 0));
+    rows
+}
+
+fn world_rows(st: &Value) -> Vec<Row> {
+    let mut rows = vec![
+        row(format!("Território: {} chunks · explorados: {} · névoa a {:.0}",
+                    player_claims(st).len(), geo_arr(st, "explored").len(), fog_radius(st)),
+            "noop", obj(vec![]), false),
+        row("🧭 Mandar batedor (10 ouro)".into(), "action",
+            obj(vec![("kind", txt("scout")), ("args", obj(vec![]))]), res(st, "ouro") >= 10.0),
+        row(format!("🪙 Cunhar moedas com 20 ouro (tem {:.0} moedas)", gf(st, "moedas", 0.0)),
+            "action", obj(vec![("kind", txt("mint")), ("args", obj(vec![("gold", num(20.0))]))]),
+            count_buildings(st, "casa-moeda") > 0),
+    ];
+    for nb in arr_of(st, "neighbors") {
+        let id = gf(&nb, "id", 0.0);
+        rows.push(row(
+            format!("{} · relação {:.0} · {} chunks · {}",
+                    gs(&nb, "name", "Vizinho"), gf(&nb, "relation", 0.0),
+                    gf(&nb, "territory", 0.0), gs(&nb, "currencyName", "moeda")),
+            "noop", obj(vec![]), false,
+        ));
+        rows.push(row(format!("  🤝 Comerciar com {}", gs(&nb, "name", "vizinho")), "action",
+                      obj(vec![("kind", txt("trade")), ("args", obj(vec![("neighbor", num(id))]))]),
+                      gf(&nb, "relation", 0.0) > geo::TRADE_MIN_RELATION));
+        rows.push(row("  🍞 Vender 50 comida".into(), "action",
+                      obj(vec![("kind", txt("trade")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("resource", txt("comida")), ("amount", num(50.0))]))]),
+                      res(st, "comida") >= 50.0));
+        rows.push(row("  🎁 Presente diplomático (40 ouro)".into(), "action",
+                      obj(vec![("kind", txt("diplomacy")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("mode", txt("gift"))]))]),
+                      res(st, "ouro") >= 40.0));
+        rows.push(row("  🕊 Pacto de não-agressão".into(), "action",
+                      obj(vec![("kind", txt("diplomacy")), ("args", obj(vec![
+                          ("neighbor", num(id)), ("mode", txt("pact"))]))]),
+                      gf(&nb, "relation", 0.0) >= 0.0));
+    }
+    for d in geo_arr(st, "daughterCities") {
+        rows.push(row(format!("🏘 Cidade-filha ({:.0}, {:.0}) · {:.0} hab · imposto {:.0}%",
+                              gf(&d, "cx", 0.0), gf(&d, "cy", 0.0),
+                              gf(&d, "population", 0.0), gf(&d, "taxRate", 0.1) * 100.0),
+                      "noop", obj(vec![]), false));
+    }
+    rows.push(row("🏘 Fundar cidade-filha: use a ferramenta no mapa (chunk seu, era Vila+)".into(),
+                  "tool", obj(vec![("tool", txt("found_daughter"))]), gf(st, "era", 0.0) >= 2.0));
+    rows.push(row("🛂 Posto de fronteira: ferramenta no mapa (chunk seu)".into(),
+                  "tool", obj(vec![("tool", txt("border_post"))]), true));
+    rows
+}
+
+fn cards_rows(st: &Value) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let pending = st.get("pendingEvent").cloned().unwrap_or(Value::Null);
+    if !pending.is_null() {
+        rows.push(row(format!("🃏 {} — {}", gs(&pending, "title", ""), gs(&pending, "text", "")),
+                      "noop", obj(vec![]), false));
+        for (i, choice) in arr_of(&pending, "choices").iter().enumerate() {
+            rows.push(row(format!("➜ {}", choice.as_str().unwrap_or("")), "action",
+                          obj(vec![("kind", txt("event_choice")),
+                                   ("args", obj(vec![("choice", num(i as f64))]))]), true));
+        }
+    } else {
+        rows.push(row("Nenhuma carta esperando. O reino respira.".into(), "noop", obj(vec![]), false));
+    }
+    rows.push(row("— Objetivos —".into(), "noop", obj(vec![]), false));
+    for id in arr_of(st, "doneObjectives") {
+        let name = catalog::OBJECTIVES.iter()
+            .find(|e| Some(e.id) == id.as_str())
+            .map(|e| e.name)
+            .unwrap_or("objetivo");
+        rows.push(row(format!("✅ {name}"), "noop", obj(vec![]), false));
+    }
+    rows.push(row("— Crônica —".into(), "noop", obj(vec![]), false));
+    for entry in arr_of(st, "chronicle").iter().rev().take(20) {
+        rows.push(row(entry.as_str().unwrap_or("").to_string(), "noop", obj(vec![]), false));
+    }
+    rows
+}
+
+fn ui_nodes(input: &Value) -> Value {
+    let viewport = input.get("viewport").cloned().unwrap_or_else(|| obj(vec![]));
+    let w = clamp(gf(&viewport, "w", 390.0), 280.0, 4096.0);
+    let h = clamp(gf(&viewport, "h", 844.0), 360.0, 4096.0);
+    let screen = gs(input, "screen", "home").to_string();
+    let page = gf(input, "page", 0.0).max(0.0) as usize;
+    let st = input.get("state").cloned().unwrap_or(Value::Null);
+    let has_state = st.num("version") == Some(1.0);
+    let has_save = input.boolean("hasSave").unwrap_or(has_state);
+    let mut ui = Ui { nodes: Vec::new(), w, h };
+
+    match screen.as_str() {
+        "home" => {
+            let bw = (w - 48.0).min(380.0);
+            let x = (w - bw) / 2.0;
+            let top = (h * 0.18).max(48.0);
+            ui.label("title", x, top, bw, 64.0, "MALORIA", "title");
+            ui.label("subtitle", x, top + 66.0, bw, 32.0,
+                     "Governe um reino. A névoa guarda o mundo.", "glass");
+            let mut y = top + 130.0;
+            ui.button("continue", x, y, bw, 56.0, "▶ Continuar", "continue", obj(vec![]), has_save, "primary");
+            y += 68.0;
+            ui.button("create", x, y, bw, 56.0, "👑 Criar reino", "screen",
+                      obj(vec![("screen", txt("create"))]), true, "primary");
+            y += 68.0;
+            ui.button("load", x, y, bw, 56.0, "💾 Carregar", "load", obj(vec![]), has_save, "glass");
+        }
+        "create" => {
+            let bw = (w - 48.0).min(420.0);
+            let x = (w - bw) / 2.0;
+            let top = (h * 0.12).max(32.0);
+            ui.panel("create-panel", x, top, bw, 430.0);
+            ui.label("create-title", x + 16.0, top + 10.0, bw - 76.0, 40.0, "Criar reino", "title");
+            ui.button("create-close", x + bw - 56.0, top + 6.0, 48.0, 48.0, "✕", "screen",
+                      obj(vec![("screen", txt("home"))]), true, "danger");
+            // Campos de texto são overlay do Pixi (nó label = âncora).
+            ui.label("field-kingdom", x + 16.0, top + 70.0, bw - 32.0, 52.0,
+                     "Nome do reino: (toque p/ digitar)", "glass");
+            ui.label("field-king", x + 16.0, top + 132.0, bw - 32.0, 52.0,
+                     "Nome do rei/rainha: (toque p/ digitar)", "glass");
+            ui.label("field-seed", x + 16.0, top + 194.0, bw - 32.0, 52.0,
+                     "Seed do mundo: (toque p/ digitar)", "glass");
+            ui.button("random-seed", x + 16.0, top + 258.0, bw - 32.0, 52.0,
+                      "🎲 Seed aleatória", "random_seed", obj(vec![]), true, "tab");
+            ui.button("create-confirm", x + 16.0, top + 322.0, bw - 32.0, 60.0,
+                      "👑 Fundar reino", "create_confirm", obj(vec![]), true, "primary");
+        }
+        _ => {
+            if !has_state {
+                // Sem estado, jogo cai p/ home (integrador não quebra).
+                return ui_nodes(&obj(vec![
+                    ("screen", txt("home")),
+                    ("viewport", obj(vec![("w", num(w)), ("h", num(h))])),
+                    ("hasSave", Value::Bool(has_save)),
+                ]));
+            }
+            hud(&mut ui, &st, &screen);
+            match screen.as_str() {
+                "build" => menu(&mut ui, "🔨 Construir", build_rows(&st), page,
+                                Some("Toque numa obra e depois no mapa (chunk seu). Estrada expande.")),
+                "kingdom" => menu(&mut ui, "👑 Reino", kingdom_rows(&st), page, None),
+                "world" => menu(&mut ui, "🗺 Mundo", world_rows(&st), page,
+                                Some("Vizinhos expandem toda semana. Comércio paga pedágio em postos.")),
+                "cards" => menu(&mut ui, "🃏 Cartas e crônica", cards_rows(&st), page, None),
+                "more" => menu(&mut ui, "☰ Mais", vec![
+                    row("💾 Salvar".into(), "save", obj(vec![]), true),
+                    row("📂 Carregar".into(), "load", obj(vec![]), has_save),
+                    row("👑 Novo reino".into(), "screen", obj(vec![("screen", txt("create"))]), true),
+                    row("🏠 Tela inicial".into(), "screen", obj(vec![("screen", txt("home"))]), true),
+                    row(format!("Clima: {} · Rio: {} (nível {:.2})",
+                                st.get("weather").map(|x| gs(x, "label", "Sol")).unwrap_or("Sol"),
+                                st.get("river").map(|x| gs(x, "label", "normal")).unwrap_or("normal"),
+                                st.get("river").map(|x| gf(x, "level", 1.0)).unwrap_or(1.0)),
+                        "noop", obj(vec![]), false),
+                    row(format!("Rebanho: {:.0} cabeças · cercado: {}",
+                                herd_total(&st),
+                                if st.get("herd").and_then(|x| x.boolean("enclosed")).unwrap_or(false) { "fechado" } else { "aberto" }),
+                        "noop", obj(vec![]), false),
+                ], page, None),
+                _ => {}
+            }
+            // Painel de seleção (acima da doca).
+            if let Some(selected) = input.get("selected").filter(|s| !s.is_null()) {
+                let sw = (w - 24.0).min(520.0);
+                let sy = h - 64.0 - 118.0;
+                ui.panel("selection", 12.0, sy, sw, 110.0);
+                ui.label("selection-title", 24.0, sy + 6.0, sw - 76.0, 30.0,
+                         gs(selected, "label", "Selecionado"), "title");
+                ui.button("selection-close", 12.0 + sw - 56.0, sy + 4.0, 48.0, 48.0, "✕",
+                          "deselect", obj(vec![]), true, "danger");
+                ui.label("selection-desc", 24.0, sy + 40.0, sw - 24.0, 28.0,
+                         gs(selected, "desc", ""), "glass");
+                if selected.num("id").is_some() {
+                    ui.button("selection-demolish", 24.0, sy + 62.0, 160.0, 44.0, "🧨 Demolir",
+                              "action",
+                              obj(vec![("kind", txt("demolish")),
+                                       ("args", obj(vec![("id", num(gf(selected, "id", 0.0)))]))]),
+                              true, "danger");
+                }
+            }
+        }
+    }
+    obj(vec![("nodes", Value::Arr(ui.nodes))])
+}
+
+// --------------------------------------------------------------- save/load
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    let mut vals = Vec::new();
+    for c in text.bytes() {
+        if c == b'=' || c.is_ascii_whitespace() {
+            continue;
+        }
+        let v = B64.iter().position(|&b| b == c).ok_or("base64 inválido")? as u32;
+        vals.push(v);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() < 2 {
+            return Err("base64 truncado".into());
+        }
+        let n = (chunk[0] << 18)
+            | (chunk[1] << 12)
+            | (chunk.get(2).copied().unwrap_or(0) << 6)
+            | chunk.get(3).copied().unwrap_or(0);
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ despacho
+
+/// Entrada única do núcleo. Ver protocolo no topo do módulo.
+pub fn game_call(op: u32, input: &Value) -> Result<Value, String> {
+    match op {
+        1 => Ok(obj(vec![("state", new_game(input))])),
+        2 => {
+            let mut st = input.get("state").cloned().ok_or("tick sem state")?;
+            normalize(&mut st)?;
+            let days = clamp(gf(input, "days", 1.0), 0.0, 3650.0) as i64;
+            let mut msgs = Vec::new();
+            for _ in 0..days {
+                tick_day(&mut st, &mut msgs);
+            }
+            if days == 0 {
+                update_layers(&mut st);
+                update_next_step(&mut st);
+            }
+            Ok(obj(vec![
+                ("state", st),
+                ("messages", Value::Arr(msgs.into_iter().map(|m| txt(&m)).collect())),
+            ]))
+        }
+        3 => {
+            let mut st = input.get("state").cloned().ok_or("action sem state")?;
+            normalize(&mut st)?;
+            let action = input.get("action").cloned().unwrap_or_else(|| obj(vec![]));
+            let mut msgs = Vec::new();
+            let (ok, message) = match do_action(&mut st, &action, &mut msgs) {
+                Ok(m) => {
+                    say(&mut st, &mut msgs, m.clone());
+                    (true, m)
+                }
+                Err(e) => (false, e),
+            };
+            check_objectives(&mut st, &mut msgs);
+            update_layers(&mut st);
+            update_next_step(&mut st);
+            Ok(obj(vec![
+                ("state", st),
+                ("message", txt(&message)),
+                ("ok", Value::Bool(ok)),
+                ("messages", Value::Arr(msgs.into_iter().map(|m| txt(&m)).collect())),
+            ]))
+        }
+        4 => Ok(ui_nodes(input)),
+        5 => {
+            let mut st = input.get("state").cloned().ok_or("save sem state")?;
+            normalize(&mut st)?;
+            let bytes = encode_value(&st)?;
+            Ok(obj(vec![("save", txt(&base64_encode(&bytes)))]))
+        }
+        6 => {
+            let save = input.get("save").cloned().ok_or("load sem save")?;
+            let mut st = match save.as_str() {
+                Some(text) => decode_value(&base64_decode(text)?)?,
+                None => save, // tolera state cru (debug do integrador)
+            };
+            normalize(&mut st)?;
+            update_layers(&mut st);
+            update_next_step(&mut st);
+            Ok(obj(vec![("state", st)]))
+        }
+        other => Err(format!("op desconhecida: {other} (1=new 2=tick 3=action 4=ui 5=save 6=load)")),
+    }
+}
+
+// -------------------------------------------------------------------- testes
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_state() -> Value {
+        game_call(1, &obj(vec![
+            ("seed", txt("teste-maloria")),
+            ("kingdom", txt("Reino Teste")),
+            ("king", txt("Rei Teste")),
+        ]))
+        .unwrap()
+        .get("state")
+        .unwrap()
+        .clone()
+    }
+    fn tick(st: Value, days: f64) -> Value {
+        game_call(2, &obj(vec![("state", st), ("days", num(days))]))
+            .unwrap()
+            .get("state")
+            .unwrap()
+            .clone()
+    }
+    fn act(st: Value, kind: &str, args: Value) -> (Value, bool, String) {
+        let out = game_call(3, &obj(vec![
+            ("state", st),
+            ("action", obj(vec![("kind", txt(kind)), ("args", args)])),
+        ]))
+        .unwrap();
+        (
+            out.get("state").unwrap().clone(),
+            out.boolean("ok").unwrap(),
+            out.text("message").unwrap().to_string(),
+        )
+    }
+    fn rich(st: &mut Value) {
+        for k in RESOURCE_IDS {
+            add_res(st, k, 5000.0);
+        }
+    }
+
+    #[test]
+    fn new_tick_120_dias_sem_quebrar() {
+        let st = tick(new_state(), 120.0);
+        assert_eq!(gf(&st, "version", 0.0), 1.0);
+        assert_eq!(gf(&st, "totalDays", 0.0), 120.0);
+        assert_eq!(gf(&st, "year", 0.0), 2.0);
+        assert!(gf(&st, "pop", 0.0) >= 1.0);
+        for k in RESOURCE_IDS {
+            assert!(res(&st, k) >= 0.0 && res(&st, k).is_finite(), "{k}");
+        }
+        assert!(!arr_of(&st, "neighbors").is_empty());
+        assert!(player_claims(&st).len() >= 9);
+    }
+
+    #[test]
+    fn build_e_road_expandem_claim() {
+        let mut st = new_state();
+        rich(&mut st);
+        let claims_before = player_claims(&st).len();
+        let (st, ok, msg) = act(st, "build", obj(vec![
+            ("type", txt("celeiro")), ("x", num(60.0)), ("y", num(60.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert_eq!(count_any_buildings(&st, "celeiro"), 1);
+        // Estrada p/ leste reivindica chunks novos e explora vizinhos.
+        let (st, ok, msg) = act(st, "road", obj(vec![
+            ("points", Value::Arr(vec![
+                Value::Arr(vec![num(0.0), num(0.0)]),
+                Value::Arr(vec![num(1100.0), num(0.0)]),
+            ])),
+        ]));
+        assert!(ok, "{msg}");
+        assert!(player_claims(&st).len() > claims_before, "claims não cresceram");
+        assert!(claim_owner(&st, 3, 0) == Some(PLAYER_ID));
+        assert!(geo_arr(&st, "explored").len() > 25);
+        // Construir fora do território é recusado com motivo.
+        let (_, ok, msg) = act(st, "build", obj(vec![
+            ("type", txt("casa")), ("x", num(9000.0)), ("y", num(9000.0)),
+        ]));
+        assert!(!ok && msg.contains("estrada"), "{msg}");
+    }
+
+    #[test]
+    fn save_load_round_trip() {
+        let st = tick(new_state(), 35.0);
+        let saved = game_call(5, &obj(vec![("state", st.clone())])).unwrap();
+        let save = saved.text("save").unwrap().to_string();
+        assert!(!save.is_empty());
+        let loaded = game_call(6, &obj(vec![("save", txt(&save))])).unwrap();
+        let back = loaded.get("state").unwrap();
+        assert_eq!(gf(back, "totalDays", 0.0), gf(&st, "totalDays", 0.0));
+        assert_eq!(gs(back, "kingdom", ""), "Reino Teste");
+        assert_eq!(player_claims(back), player_claims(&st));
+        // Save antigo (v20) é recusado: save novo limpo.
+        let mut old = st.clone();
+        sf(&mut old, "version", 20.0);
+        assert!(game_call(5, &obj(vec![("state", old)])).is_err());
+        assert!(game_call(6, &obj(vec![("save", txt("!!!"))])).is_err());
+    }
+
+    #[test]
+    fn ui_home_game_e_menus_com_fechar() {
+        let st = new_state();
+        for (screen, w, h) in [
+            ("home", 390.0, 844.0), ("create", 390.0, 844.0),
+            ("game", 390.0, 844.0), ("build", 390.0, 844.0),
+            ("kingdom", 834.0, 1112.0), ("world", 1440.0, 900.0),
+            ("cards", 390.0, 844.0), ("more", 390.0, 844.0),
+        ] {
+            let out = game_call(4, &obj(vec![
+                ("state", st.clone()),
+                ("screen", txt(screen)),
+                ("viewport", obj(vec![("w", num(w)), ("h", num(h))])),
+                ("selected", Value::Null),
+            ]))
+            .unwrap();
+            let nodes = arr_of(&out, "nodes");
+            assert!(!nodes.is_empty(), "{screen} sem nós");
+            for n in &nodes {
+                for k in ["id", "kind", "x", "y", "w", "h", "label", "action", "args", "enabled", "style"] {
+                    assert!(n.get(k).is_some(), "{screen} nó sem {k}");
+                }
+                assert!(gf(n, "x", -1.0) >= -1.0 && gf(n, "x", 0.0) + gf(n, "w", 0.0) <= w + 1.0,
+                        "{screen} nó fora da tela: {:?}", n.text("id"));
+                if gs(n, "kind", "") == "button" {
+                    assert!(gf(n, "h", 0.0) >= 44.0, "{screen} botão <44px: {:?}", n.text("id"));
+                }
+            }
+            if ["build", "kingdom", "world", "cards", "more", "create"].contains(&screen) {
+                assert!(
+                    nodes.iter().any(|n| gs(n, "label", "") == "✕"),
+                    "{screen} sem botão de fechar"
+                );
+            }
+            if screen == "game" {
+                for tab in ["tab-build", "tab-kingdom", "tab-world", "tab-cards", "tab-more"] {
+                    assert!(nodes.iter().any(|n| gs(n, "id", "") == tab), "sem {tab}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn era_requisitos_calculam_e_progride() {
+        let mut st = new_state();
+        let reqs = era_requirements(&st);
+        assert_eq!(reqs.len(), 5);
+        assert!(reqs.iter().any(|r| !r.3));
+        // Força os requisitos da Aldeia e o tick promove a era.
+        rich(&mut st);
+        sf(&mut st, "pop", 60.0);
+        sf(&mut st, "approval", 80.0);
+        add_stat(&mut st, "oreMined", 10.0);
+        let (st, ok, msg) = act(st, "build", obj(vec![
+            ("type", txt("celeiro")), ("x", num(40.0)), ("y", num(40.0)),
+        ]));
+        assert!(ok, "{msg}");
+        let mut st = st;
+        // Celeiro pronto na hora p/ o teste (construção é testada no tick).
+        let mut buildings = arr_of(&st, "buildings");
+        for b in buildings.iter_mut() {
+            sf(b, "progress", 1.0);
+        }
+        set_arr(&mut st, "buildings", buildings);
+        let fog_before = fog_radius(&st);
+        let st = tick(st, 3.0);
+        assert_eq!(gf(&st, "era", 0.0), 1.0, "era não avançou: {:?}", era_requirements(&st));
+        assert!(fog_radius(&st) > fog_before, "névoa não recuou com a era");
+    }
+
+    #[test]
+    fn melhoria2_simulacao_por_camadas() {
+        let st = tick(new_state(), 30.0);
+        let layers = st.get("simLayers").unwrap().clone();
+        assert!(gf(&layers, "nearChunks", 0.0) >= 9.0);
+        assert!(gf(&layers, "farClaims", 0.0) > 0.0, "vizinhos longe contam como far");
+        assert!(gf(&layers, "farPopulation", 0.0) > 500.0);
+        assert!(gf(&layers, "lastFarTickDay", 0.0) >= 28.0, "tick distante semanal rodou");
+        // NPCs são coortes: perto detalhado, longe só número.
+        let cohorts = st.get("people").map(|p| arr_of(p, "cohorts")).unwrap_or_default();
+        assert!(cohorts.iter().any(|c| gs(c, "detail", "") == "near"));
+        assert!(cohorts.iter().any(|c| gs(c, "detail", "") == "far"));
+        let near_sum: f64 = cohorts
+            .iter()
+            .filter(|c| gs(c, "detail", "") == "near")
+            .map(|c| gf(c, "count", 0.0))
+            .sum();
+        assert!((near_sum - gf(&st, "pop", 0.0)).abs() < 1.0, "coortes perto somam a pop");
+    }
+
+    #[test]
+    fn melhoria4_proximo_passo_sempre_claro() {
+        let st = new_state();
+        let next = st.get("nextStep").unwrap().clone();
+        assert!(!gs(&next, "title", "").is_empty());
+        assert!(!gs(&next, "hint", "").is_empty());
+        let p = gf(&next, "progress", -1.0);
+        assert!((0.0..=1.0).contains(&p));
+        // Depois de cumprir a escada inicial, o passo muda.
+        let mut st = st;
+        rich(&mut st);
+        let (st, ok, _) = act(st, "build", obj(vec![
+            ("type", txt("casa")), ("x", num(-40.0)), ("y", num(80.0)),
+        ]));
+        assert!(ok);
+        let (st, ok, _) = act(st, "build", obj(vec![
+            ("type", txt("celeiro")), ("x", num(40.0)), ("y", num(80.0)),
+        ]));
+        assert!(ok);
+        let next2 = st.get("nextStep").unwrap().clone();
+        assert_ne!(gs(&next2, "id", ""), "casas");
+        // Nó do próximo passo existe na HUD.
+        let out = game_call(4, &obj(vec![
+            ("state", st),
+            ("screen", txt("game")),
+            ("viewport", obj(vec![("w", num(390.0)), ("h", num(844.0))])),
+        ]))
+        .unwrap();
+        assert!(arr_of(&out, "nodes").iter().any(|n| gs(n, "id", "") == "next-step"));
+        assert!(arr_of(&out, "nodes").iter().any(|n| gs(n, "id", "") == "next-step-bar"));
+    }
+
+    #[test]
+    fn melhoria5_expandir_recompensa() {
+        let mut st = new_state();
+        rich(&mut st);
+        let biomes_before = arr_of(&st, "discoveredBiomes").len();
+        let discoveries_before = stat(&st, "discoveries");
+        // Estrada longa p/ leste: chunks novos, biomas novos, talvez vizinho.
+        let (st, ok, msg) = act(st, "road", obj(vec![
+            ("points", Value::Arr(vec![
+                Value::Arr(vec![num(0.0), num(0.0)]),
+                Value::Arr(vec![num(4200.0), num(600.0)]),
+            ])),
+        ]));
+        assert!(ok, "{msg}");
+        assert!(stat(&st, "discoveries") > discoveries_before + 10.0);
+        assert!(
+            arr_of(&st, "discoveredBiomes").len() > biomes_before,
+            "nenhum bioma novo numa estrada de 13 chunks"
+        );
+        // Bônus real entrou na crônica/estado.
+        let chron = arr_of(&st, "chronicle");
+        assert!(
+            chron.iter().any(|c| c.as_str().map(|s| s.contains("Novo bioma")).unwrap_or(false)),
+            "bônus de bioma não registrado"
+        );
+        // Batedor também descobre (e pode abrir vizinho/comércio).
+        let (st, ok, msg) = act(st, "scout", obj(vec![]));
+        assert!(ok, "{msg}");
+        assert!(stat(&st, "discoveries") > discoveries_before + 10.0);
+    }
+
+    #[test]
+    fn acoes_ponta_a_ponta() {
+        let mut st = new_state();
+        rich(&mut st);
+        sf(&mut st, "era", 3.0); // destrava quartel/casa-moeda/cidade-filha
+        let steps: Vec<(&str, Value)> = vec![
+            ("field", obj(vec![("crop", txt("milho")), ("x", num(-120.0)), ("y", num(-120.0))])),
+            ("jobs", obj(vec![("job", txt("agricultores")), ("delta", num(2.0))])),
+            ("tax", obj(vec![("level", num(2.0))])),
+            ("ration", obj(vec![("level", num(0.0))])),
+            ("law", obj(vec![("id", txt("sopa"))])),
+            ("research", obj(vec![("id", txt("sementes"))])),
+            ("build", obj(vec![("type", txt("quartel")), ("x", num(100.0)), ("y", num(100.0))])),
+            ("build", obj(vec![("type", txt("casa-moeda")), ("x", num(-100.0)), ("y", num(100.0))])),
+            ("fence", obj(vec![("points", Value::Arr(vec![
+                Value::Arr(vec![num(-200.0), num(200.0)]),
+                Value::Arr(vec![num(-80.0), num(200.0)]),
+                Value::Arr(vec![num(-80.0), num(320.0)]),
+                Value::Arr(vec![num(-200.0), num(320.0)]),
+                Value::Arr(vec![num(-200.0), num(200.0)]),
+            ]))])),
+        ];
+        for (kind, args) in steps {
+            let (next, ok, msg) = act(st, kind, args);
+            assert!(ok, "{kind}: {msg}");
+            st = next;
+        }
+        assert!(st.get("herd").and_then(|h| h.boolean("enclosed")).unwrap_or(false));
+        // Prédios prontos p/ recrutar/cunhar.
+        let mut buildings = arr_of(&st, "buildings");
+        for b in buildings.iter_mut() {
+            sf(b, "progress", 1.0);
+        }
+        set_arr(&mut st, "buildings", buildings);
+        for (kind, args) in [
+            ("recruit", obj(vec![("count", num(5.0))])),
+            ("mint", obj(vec![("gold", num(30.0))])),
+            ("diplomacy", obj(vec![("neighbor", num(2.0)), ("mode", txt("gift"))])),
+            ("trade", obj(vec![("neighbor", num(2.0)), ("resource", txt("comida")), ("amount", num(50.0))])),
+            ("border_post", obj(vec![("cx", num(1.0)), ("cy", num(0.0))])),
+            ("found_daughter", obj(vec![("cx", num(-1.0)), ("cy", num(1.0))])),
+        ] {
+            let (next, ok, msg) = act(st, kind, args);
+            assert!(ok, "{kind}: {msg}");
+            st = next;
+        }
+        assert!(gf(&st, "moedas", 0.0) > 200.0);
+        assert_eq!(geo_arr(&st, "daughterCities").len(), 1);
+        assert_eq!(geo_arr(&st, "borderPosts").len(), 1);
+        // Evento: força carta e resolve.
+        sf(&mut st, "nextEventDay", 0.0);
+        let st = tick(st, 1.0);
+        assert!(!matches!(st.get("pendingEvent"), None | Some(Value::Null)));
+        let (st, ok, msg) = act(st, "event_choice", obj(vec![("choice", num(0.0))]));
+        assert!(ok, "{msg}");
+        assert!(matches!(st.get("pendingEvent"), Some(Value::Null)));
+        // Demolir devolve madeira.
+        let id = arr_of(&st, "buildings")[0].num("id").unwrap();
+        let (_, ok, msg) = act(st, "demolish", obj(vec![("id", num(id))]));
+        assert!(ok, "{msg}");
+    }
+}

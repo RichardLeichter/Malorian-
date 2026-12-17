@@ -29,6 +29,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{HashMap, HashSet};
+
 /// Moedas cunhadas por unidade de ouro depositada como lastro.
 pub const COINS_PER_GOLD: f64 = 10.0;
 /// Limites do câmbio (unidades de `to` por 1 de `from`).
@@ -404,10 +406,12 @@ pub fn expand_kingdom(
             None
         };
     }
+    let occupied: HashSet<(i64, i64)> = geo.claims.iter().map(|c| (c.cx, c.cy)).collect();
+    let mut seen: HashSet<(i64, i64)> = HashSet::new();
     let mut candidates: Vec<(i64, i64)> = Vec::new();
     for &(cx, cy) in &territory {
         for n in chunk_neighbors(cx, cy) {
-            if owner_at(&geo.claims, n.0, n.1).is_none() && !candidates.contains(&n) {
+            if !occupied.contains(&n) && seen.insert(n) {
                 candidates.push(n);
             }
         }
@@ -442,10 +446,14 @@ pub fn frontier_tension(claims: &[ChunkClaim], a: u32, b: u32) -> u64 {
     if a == b {
         return 0;
     }
+    // Índice hash: tensão é O(claims), não O(claims²) — mundo infinito
+    // com milhares de claims longe não pode travar o tick semanal.
+    let owners: HashMap<(i64, i64), u32> =
+        claims.iter().map(|c| ((c.cx, c.cy), c.owner)).collect();
     let mut tension: u64 = 0;
-    for (cx, cy) in territory_of(claims, a) {
-        for (nx, ny) in chunk_neighbors(cx, cy) {
-            if owner_at(claims, nx, ny) == Some(b) {
+    for c in claims.iter().filter(|c| c.owner == a) {
+        for n in chunk_neighbors(c.cx, c.cy) {
+            if owners.get(&n) == Some(&b) {
                 tension += 1;
             }
         }
