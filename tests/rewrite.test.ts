@@ -61,6 +61,7 @@ import {
 import {
   createNodes,
   homeNodes,
+  layerOf,
   placementValidity,
   randomKingName,
   randomKingdomName,
@@ -645,6 +646,39 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
           `${screen} precisa de botão de fechar (✕)`,
         ).toBe(true);
       }
+      if (["build", "kingdom", "world", "cards", "more"].includes(screen)) {
+        // Menu modal (print 2026-12-17): backdrop presente e nada do
+        // HUD superior vazando atrás do painel translúcido.
+        expect(nodes.some((n) => n.id === "modal-backdrop"),
+          `${screen} sem backdrop`).toBe(true);
+        for (const leaked of ["hud-top", "hud-title", "hud-resources",
+          "speed-0", "next-step", "next-step-bar"]) {
+          expect(nodes.some((n) => n.id === leaked),
+            `${screen} vazando ${leaked}`).toBe(false);
+        }
+        const rows = nodes.filter((n) => String(n.id).startsWith("row-"))
+          .sort((a, b) => a.y - b.y);
+        for (let i = 1; i < rows.length; i++) {
+          expect(rows[i - 1].y + rows[i - 1].h,
+            `${screen} linhas sobrepostas`).toBeLessThanOrEqual(rows[i].y + 1);
+        }
+        const menu = nodes.find((n) => n.id === "menu");
+        expect(menu.y + menu.h, `${screen} menu sobre a doca`)
+          .toBeLessThanOrEqual(844 - 64 + 1);
+        const footer = nodes.find((n) => n.id === "menu-footer");
+        const nav = nodes.find((n) => n.id === "page-prev");
+        if (footer) {
+          expect(footer.y + footer.h).toBeLessThanOrEqual(nav.y + 1);
+        }
+        expect(nav.h).toBeGreaterThanOrEqual(48);
+      }
+      if (screen === "game") {
+        const top = nodes.find((n) => n.id === "hud-top");
+        const speed = nodes.find((n) => n.id === "speed-0");
+        expect(speed.y + speed.h).toBeLessThanOrEqual(top.y + top.h + 1);
+        const next = nodes.find((n) => n.id === "next-step");
+        if (next) expect(next.y).toBeGreaterThanOrEqual(top.y + top.h);
+      }
     }
     if (!sawNodes) {
       skipWith(ctx, "op4 (ui) ainda não devolve nodes nas telas de contrato");
@@ -814,6 +848,53 @@ describe("interface Pixi (amanhecer, criação, vidro, ghost, bioma)", () => {
     expect(king.length).toBeGreaterThan(2);
     expect(randomKingName(king, rng)).not.toBe(king);
     expect(randomSeedText(rng)).toMatch(/^maloria-\d{5}$/);
+  });
+
+  it("camadas: backdrop cobre HUD, menu cobre backdrop", () => {
+    const node = (id: string, kind = "button") =>
+      ({ id, kind, x: 0, y: 0, w: 10, h: 10 });
+    expect(layerOf(node("modal-backdrop", "panel"), 0))
+      .toBeGreaterThan(layerOf(node("hud-title", "label"), 5));
+    expect(layerOf(node("menu", "panel"), 1))
+      .toBeGreaterThan(layerOf(node("modal-backdrop", "panel"), 0));
+    expect(layerOf(node("row-0"), 2))
+      .toBeGreaterThan(layerOf(node("modal-backdrop", "panel"), 0));
+    expect(layerOf(node("tab-build"), 3))
+      .toBeLessThan(layerOf(node("modal-backdrop", "panel"), 0));
+  });
+
+  it("home/criação: textos e botões sem sobreposição", () => {
+    const containers = new Set(["home-banner", "home-card", "create-panel"]);
+    const overlaps = (a: any, b: any) =>
+      a.x < b.x + b.w - 1 && a.x + a.w > b.x + 1
+      && a.y < b.y + b.h - 1 && a.y + a.h > b.y + 1;
+    for (const [w, h] of screens) {
+      const sets = [
+        homeNodes(vp(w, h), {
+          hasSave: true, kingdom: "Miramvale",
+          detail: "Acampamento · Primavera, ano 1, dia 3 · 27 habitantes",
+          objective: "Levante 3 casas — famílias novas só ficam com teto.",
+        }),
+        createNodes(vp(w, h),
+          { kingdom: "Miramvale", king: "Aldric", seed: "maloria-12345" }),
+      ];
+      for (const nodes of sets) {
+        const solid = nodes.filter((n) => !containers.has(n.id));
+        for (let i = 0; i < solid.length; i++) {
+          for (let j = i + 1; j < solid.length; j++) {
+            expect(overlaps(solid[i], solid[j]),
+              `${w}x${h}: ${solid[i].id} sobre ${solid[j].id}`).toBe(false);
+          }
+        }
+      }
+      // campo é só âncora: quem mostra o texto é o input HTML
+      // (texto Pixi atrás duplicava a seed na tela).
+      const create = createNodes(vp(w, h),
+        { kingdom: "Miramvale", king: "Aldric", seed: "maloria-12345" });
+      for (const id of ["field-kingdom", "field-king", "field-seed"]) {
+        expect(create.find((n) => n.id === id)?.label).toBe("");
+      }
+    }
   });
 
   it("ghost: válido só em chunk seu, terra firme, sem sobrepor", () => {

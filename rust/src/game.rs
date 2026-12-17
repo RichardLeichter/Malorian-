@@ -120,6 +120,11 @@ fn building_def(id: &str) -> Option<&'static BDef> {
     BUILDINGS.iter().find(|b| b.id == id)
 }
 fn building_name(id: &str) -> String {
+    match id {
+        "campo" => return "Campo".to_string(),
+        "cerca" => return "Cerca".to_string(),
+        _ => {}
+    }
     catalog::BUILDINGS
         .iter()
         .find(|e| e.id == id)
@@ -3260,31 +3265,47 @@ fn row(label: String, action: &str, args: Value, enabled: bool) -> Row {
     Row { label, action: action.into(), args, enabled, style: "glass" }
 }
 
-/// Menu centralizado: título + X fixo no cabeçalho (fora da rolagem),
-/// lista paginada por `page`, alvos >= 44px.
+/// Menu modal centralizado: backdrop escurece HUD/mapa, título + X
+/// fixos no cabeçalho, lista paginada e rodapé com altura própria.
+/// Nada do HUD (título/recursos/velocidade/próximo passo) é emitido
+/// atrás do menu — só a doca, sob o backdrop, p/ trocar de aba.
 fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
     let (vw, vh) = (ui.w, ui.h);
-    let mw = (vw - 24.0).min(if vw < 600.0 { vw - 16.0 } else { 560.0 });
-    let mh = (vh - 150.0).clamp(280.0, 640.0).min(vh - 24.0);
+    let phone = vw < 600.0;
+    // Backdrop primeiro: escurece tudo que está atrás (HUD/mapa/doca).
+    ui.node("modal-backdrop", "panel", 0.0, 0.0, vw, vh, "", None,
+            obj(vec![]), true, "modal-backdrop");
+    let mw = if phone { vw - 16.0 } else { (vw - 48.0).min(600.0) };
+    // Celular: ocupa entre o topo e a doca (64px), sem vazar p/ baixo.
+    // Tablet/PC: cartão centrado com teto de altura.
+    let mh = if phone {
+        (vh - 84.0).clamp(300.0, vh - 20.0)
+    } else {
+        (vh - 112.0).clamp(320.0, 700.0)
+    };
     let x = (vw - mw) / 2.0;
-    let y = ((vh - mh) / 2.0 - 20.0).max(8.0);
+    let y = if phone { 10.0 } else { ((vh - mh) / 2.0 - 12.0).max(12.0) };
     ui.panel("menu", x, y, mw, mh);
-    ui.label("menu-title", x + 16.0, y + 8.0, mw - 76.0, 36.0, title, "title");
-    ui.button("menu-close", x + mw - 56.0, y + 6.0, 48.0, 48.0, "✕", "close", obj(vec![]), true, "danger");
-    let list_y = y + 60.0;
-    let footer_h = if footer.is_some() { 34.0 } else { 0.0 };
-    let list_h = mh - 60.0 - 52.0 - footer_h;
-    let row_h = 52.0;
+    ui.label("menu-title", x + 18.0, y + 10.0, mw - 92.0, 44.0, title, "menu-title");
+    ui.button("menu-close", x + mw - 64.0, y + 8.0, 52.0, 52.0, "✕", "close", obj(vec![]), true, "danger");
+    // Linha divisória sob o cabeçalho (nó bar fino, sem texto).
+    ui.node("menu-rule", "bar", x + 16.0, y + 64.0, mw - 32.0, 3.0, "",
+            None, obj(vec![("progress", num(1.0))]), true, "menu-rule");
+    let list_y = y + 76.0;
+    let footer_h = if footer.is_some() { 48.0 } else { 0.0 };
+    let nav_h = 64.0;
+    let list_h = (mh - 76.0 - nav_h - footer_h).max(56.0);
+    let row_h = 58.0;
     let per_page = ((list_h / row_h).floor() as usize).max(1);
     let pages = ((rows.len() + per_page - 1) / per_page).max(1);
     let page = page.min(pages - 1);
     for (i, r) in rows.iter().skip(page * per_page).take(per_page).enumerate() {
         ui.button(
             &format!("row-{i}"),
-            x + 12.0,
+            x + 14.0,
             list_y + i as f64 * row_h,
-            mw - 24.0,
-            48.0,
+            mw - 28.0,
+            52.0,
             &r.label,
             &r.action,
             r.args.clone(),
@@ -3293,39 +3314,44 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
         );
     }
     if let Some(text) = footer {
-        ui.label("menu-footer", x + 16.0, y + mh - 52.0 - footer_h + 4.0, mw - 32.0, 30.0, text, "glass");
+        ui.label("menu-footer", x + 18.0, y + mh - nav_h - footer_h + 4.0,
+                 mw - 36.0, footer_h - 8.0, text, "menu-footer");
     }
-    let nav_y = y + mh - 52.0;
-    ui.button("page-prev", x + 12.0, nav_y, 96.0, 44.0, "◀ Antes", "page",
+    let nav_y = y + mh - nav_h + 6.0;
+    let nav_w = if phone { 112.0 } else { 124.0 };
+    ui.button("page-prev", x + 14.0, nav_y, nav_w, 50.0, "◀ Antes", "page",
               obj(vec![("page", num(page.saturating_sub(1) as f64))]), page > 0, "tab");
-    ui.label("page-info", x + mw / 2.0 - 50.0, nav_y + 8.0, 100.0, 28.0,
-             &format!("{}/{}", page + 1, pages), "glass");
-    ui.button("page-next", x + mw - 108.0, nav_y, 96.0, 44.0, "Depois ▶", "page",
+    ui.label("page-info", x + mw / 2.0 - 44.0, nav_y + 7.0, 88.0, 36.0,
+             &format!("{}/{pages}", page + 1), "page-info");
+    ui.button("page-next", x + mw - nav_w - 14.0, nav_y, nav_w, 50.0, "Depois ▶", "page",
               obj(vec![("page", num((page + 1).min(pages - 1) as f64))]), page + 1 < pages, "tab");
 }
 
 fn hud(ui: &mut Ui, st: &Value, screen: &str) {
+    let modal = screen != "game";
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
-    // Barra superior: reino/data + recursos (2 linhas no celular).
-    ui.panel("hud-top", 0.0, 0.0, vw, if phone { 92.0 } else { 56.0 });
+    // Barra superior: reino/data + recursos. Com menu aberto ela NÃO
+    // é emitida (o menu é modal sobre backdrop) — nada vaza atrás.
+    if !modal {
+    ui.panel("hud-top", 0.0, 0.0, vw, if phone { 116.0 } else { 64.0 });
     ui.label(
-        "hud-title", 12.0, 4.0, vw * 0.55, 26.0,
+        "hud-title", 14.0, 5.0, if phone { vw - 28.0 } else { (vw - 360.0).max(220.0) }, 28.0,
         &format!("{} · {} · {}", gs(st, "kingdom", "Reino"),
                  ERA_NAMES[(gf(st, "era", 0.0) as usize).min(5)], date_label(st)),
-        "title",
+        "hud-title",
     );
     let res_line = format!(
         "🪙{:.0}  🍞{:.0}  🪵{:.0}  🪨{:.0}  ⛏{:.0}  🌱{:.0}  👥{:.0}  ❤{:.0}%",
         res(st, "ouro"), res(st, "comida"), res(st, "madeira"), res(st, "pedra"),
         res(st, "ferro"), res(st, "sementes"), gf(st, "pop", 0.0), gf(st, "hope", 0.0)
     );
-    ui.label("hud-resources", 12.0, if phone { 32.0 } else { 28.0 }, vw - 24.0, 26.0, &res_line, "glass");
+    ui.label("hud-resources", 14.0, if phone { 34.0 } else { 34.0 }, vw - 28.0, 26.0, &res_line, "hud-resources");
     // Velocidade/pausa: apresentação (speed não é estado) — Pixi guarda.
     let speeds = [("⏸", 0.0), ("▶", 1.0), ("x4", 4.0), ("x12", 12.0), ("x30", 30.0)];
     let bw = 52.0;
     let start_x = if phone { 12.0 } else { vw - speeds.len() as f64 * (bw + 6.0) - 12.0 };
-    let sy = if phone { 60.0 } else { 6.0 };
+    let sy = if phone { 62.0 } else { 8.0 };
     for (i, (label, value)) in speeds.iter().enumerate() {
         ui.button(&format!("speed-{i}"), start_x + i as f64 * (bw + 6.0), sy, bw, 44.0,
                   label, "speed", obj(vec![("value", num(*value))]), true, "tab");
@@ -3334,16 +3360,17 @@ fn hud(ui: &mut Ui, st: &Value, screen: &str) {
     let next = st.get("nextStep").cloned().unwrap_or(Value::Null);
     if !next.is_null() {
         let nw = (vw - 24.0).min(520.0);
-        let ny = if phone { 98.0 } else { 62.0 };
+        let ny = if phone { 124.0 } else { 72.0 };
         ui.button(
-            "next-step", 12.0, ny, nw, 48.0,
+            "next-step", 12.0, ny, nw, 52.0,
             &format!("➜ {} — {}", gs(&next, "title", ""), gs(&next, "hint", "")),
             "next_step",
             obj(vec![("target", txt(gs(&next, "action", "build")))]),
             true, "primary",
         );
-        ui.bar("next-step-bar", 12.0, ny + 50.0, nw, gf(&next, "progress", 0.0), "progresso");
+        ui.bar("next-step-bar", 12.0, ny + 54.0, nw, gf(&next, "progress", 0.0), "progresso");
     }
+    } // fim do HUD superior (suprimido com menu modal)
     // Doca inferior: Construir / Reino / Mundo / Cartas / Mais.
     let tabs = [
         ("build", "🔨 Construir"), ("kingdom", "👑 Reino"), ("world", "🗺 Mundo"),
@@ -3369,11 +3396,11 @@ fn hud(ui: &mut Ui, st: &Value, screen: &str) {
 
 fn build_rows(st: &Value) -> Vec<Row> {
     let mut rows = vec![
-        row("🛤 Estrada — reivindica chunk, recua névoa (2 madeira/trecho)".into(),
+        row("🛤 Estrada · reivindica chunk e recua a névoa · 2 madeira/trecho".into(),
             "tool", obj(vec![("tool", txt("road"))]), true),
-        row("🚧 Cerca — feche o cercado p/ rebanho (3 madeira/trecho)".into(),
+        row("🚧 Cerca · feche o cercado do rebanho · 3 madeira/trecho".into(),
             "tool", obj(vec![("tool", txt("fence"))]), true),
-        row("🚪 Portão de cerca".into(),
+        row("🚪 Portão de cerca · fecha p/ animal, abre p/ aldeão".into(),
             "tool", obj(vec![("tool", txt("fence-gate"))]), true),
     ];
     for def in BUILDINGS {
@@ -3600,6 +3627,7 @@ fn ui_nodes(input: &Value) -> Value {
                 _ => {}
             }
             // Painel de seleção (acima da doca).
+            if screen == "game" {
             if let Some(selected) = input.get("selected").filter(|s| !s.is_null()) {
                 let sw = (w - 24.0).min(520.0);
                 let sy = h - 64.0 - 118.0;
@@ -3617,6 +3645,7 @@ fn ui_nodes(input: &Value) -> Value {
                                        ("args", obj(vec![("id", num(gf(selected, "id", 0.0)))]))]),
                               true, "danger");
                 }
+            }
             }
         }
     }
@@ -3938,6 +3967,47 @@ mod tests {
             if screen == "game" {
                 for tab in ["tab-build", "tab-kingdom", "tab-world", "tab-cards", "tab-more"] {
                     assert!(nodes.iter().any(|n| gs(n, "id", "") == tab), "sem {tab}");
+                }
+                // HUD sem sobreposição: velocidades dentro do painel e
+                // próximo passo abaixo dele (print 2026-12-17).
+                let get = |id: &str| nodes.iter().find(|n| gs(n, "id", "") == id).unwrap();
+                let top = get("hud-top");
+                let speed = get("speed-0");
+                assert!(gf(speed, "y", 0.0) + gf(speed, "h", 0.0)
+                        <= gf(top, "y", 0.0) + gf(top, "h", 0.0) + 1.0,
+                        "velocidade vazando do painel do HUD");
+                if let Some(next) = nodes.iter().find(|n| gs(n, "id", "") == "next-step") {
+                    assert!(gf(next, "y", 0.0) >= gf(top, "y", 0.0) + gf(top, "h", 0.0),
+                            "próximo passo sobre o HUD");
+                }
+            }
+            if ["build", "kingdom", "world", "cards", "more"].contains(&screen) {
+                // Menu modal: backdrop presente e NADA do HUD superior
+                // atrás vazando (título/recursos/velocidade/próximo passo).
+                assert!(nodes.iter().any(|n| gs(n, "id", "") == "modal-backdrop"),
+                        "{screen} sem backdrop modal");
+                for leaked in ["hud-top", "hud-title", "hud-resources",
+                               "speed-0", "next-step", "next-step-bar"] {
+                    assert!(!nodes.iter().any(|n| gs(n, "id", "") == leaked),
+                            "{screen} vazando {leaked} atrás do menu");
+                }
+                // Linhas do menu não se sobrepõem e cabem acima da doca.
+                let mut rows: Vec<&Value> = nodes.iter()
+                    .filter(|n| gs(n, "id", "").starts_with("row-")).collect();
+                rows.sort_by(|a, b| gf(a, "y", 0.0).partial_cmp(&gf(b, "y", 0.0)).unwrap());
+                for pair in rows.windows(2) {
+                    assert!(gf(pair[0], "y", 0.0) + gf(pair[0], "h", 0.0)
+                            <= gf(pair[1], "y", 0.0) + 1.0,
+                            "{screen} linhas sobrepostas");
+                }
+                let menu = nodes.iter().find(|n| gs(n, "id", "") == "menu").unwrap();
+                assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= h - 64.0 + 1.0,
+                        "{screen} menu sobre a doca");
+                let footer = nodes.iter().find(|n| gs(n, "id", "") == "menu-footer");
+                let nav = nodes.iter().find(|n| gs(n, "id", "") == "page-prev").unwrap();
+                if let Some(f) = footer {
+                    assert!(gf(f, "y", 0.0) + gf(f, "h", 0.0) <= gf(nav, "y", 0.0) + 1.0,
+                            "{screen} rodapé sobre a paginação");
                 }
             }
         }

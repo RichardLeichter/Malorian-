@@ -207,19 +207,31 @@ function fitText(
   let size = baseSize;
   t.text = label;
   t.style.fontSize = size;
-  // mede de verdade: encolhe em passos até caber (mín. legível 11)
-  while (size > 11 && (t.width > maxW + 1 || t.height > maxH + 1)) {
-    size -= size > 18 ? 2 : 1;
+  t.style.lineHeight = Math.round(size * 1.18);
+  // mede de verdade: encolhe em passos até caber. Sem reticências:
+  // texto de menu quebra/encolhe, nunca corta nem vaza do botão.
+  while (size > 10.5 && (t.width > maxW + 1 || t.height > maxH + 1)) {
+    size -= size > 18 ? 2 : 0.5;
     t.style.fontSize = size;
+    t.style.lineHeight = Math.round(size * 1.18);
   }
-  if (t.height > maxH + 2 && label.length > 4) {
-    // último recurso: corta com reticências (nunca vaza do botão)
-    let s = label;
-    while (s.length > 4 && t.height > maxH + 2) {
-      s = s.slice(0, Math.max(4, Math.floor(s.length * 0.85)));
-      t.text = `${s.trimEnd()}…`;
-    }
-  }
+}
+
+/**
+ * Camadas de desenho (z): HUD embaixo, doca, backdrop modal por cima
+ * do HUD/mapa, menu e seus filhos por cima do backdrop. Sem isso o
+ * título/próximo passo vazavam através do painel translúcido do menu
+ * (print do Richard, 2026-12-17).
+ */
+export function layerOf(node: UiNode, index: number): number {
+  const id = String(node.id ?? "");
+  if (id === "modal-backdrop") return 400;
+  if (id === "menu" || id.startsWith("menu-") || id.startsWith("row-")
+    || id.startsWith("page-")) return 500 + index;
+  if (id === "dock" || id.startsWith("tab-")) return 300 + index;
+  if (id === "selection" || id.startsWith("selection-")) return 350 + index;
+  if (node.kind === "panel") return 10 + index;
+  return 100 + index;
 }
 
 // -------------------------------------------------------------- UI
@@ -394,7 +406,7 @@ export class RewriteUi {
     ]);
     item.root.position.set(x, y);
     item.root.visible = true;
-    item.root.zIndex = node.kind === "panel" ? 10 + index : 100 + index;
+    item.root.zIndex = layerOf(node, index);
     item.root.alpha = enabled ? 1 : 0.45;
 
     // Área tocável >= 48, centrada no desenho.
@@ -418,9 +430,22 @@ export class RewriteUi {
     const radius = num(obj.radius, isButton ? 14 : 18);
 
     if (node.kind === "panel") {
+      if (String(node.id) === "modal-backdrop") {
+        // Véu modal: escurece HUD/mapa/doca atrás do menu (1 retângulo).
+        item.bg.clear();
+        item.bg.rect(0, 0, w, h).fill({ color: 0x120d08, alpha: 0.58 });
+        item.text.visible = false;
+        return;
+      }
+      const id = String(node.id);
+      const alpha = num(obj.alpha,
+        id === "menu" ? 0.92
+          : id === "hud-top" || id === "dock" ? 0.84
+            : id === "home-card" || id === "create-panel" ? 0.78
+              : 0.72);
       drawGlass(item.bg, w, h, {
         fill: parseColor(obj.bg, 0x2a1f16),
-        alpha: num(obj.alpha, 0.64),
+        alpha,
         radius,
         border: GOLD, borderAlpha: 0.45,
       });
@@ -449,6 +474,13 @@ export class RewriteUi {
           value = parseFloat(m[1]!.replace(",", "."));
           max = parseFloat(m[2]!.replace(",", "."));
         }
+      }
+      if (String(node.id).endsWith("-rule")) {
+        item.bg.clear();
+        item.bg.roundRect(0, 0, w, Math.max(2, h), 1)
+          .fill({ color: GOLD, alpha: 0.55 });
+        item.text.visible = false;
+        return;
       }
       const frac = Number.isFinite(value) && Number.isFinite(max) && max > 0
         ? clamp(value / max, 0, 1) : 0;
@@ -491,8 +523,10 @@ export class RewriteUi {
       } else {
         item.bg.clear();
       }
-      item.text.visible = label.length > 0;
-      if (label) {
+      const isFieldAnchor = String(node.id).startsWith("field-")
+        && !String(node.id).endsWith("-dice");
+      item.text.visible = label.length > 0 && !isFieldAnchor;
+      if (label && !isFieldAnchor) {
         const title = name.includes("title");
         item.text.style.fill = parseColor(
           obj.color, title ? 0xf3d9a0 : name.includes("muted") ? 0xd8c9ae : CREAM,
@@ -501,20 +535,43 @@ export class RewriteUi {
           ? "Cinzel, Georgia, serif"
           : "Nunito, system-ui, sans-serif";
         item.text.style.fontWeight = title || name.includes("bold") ? "800" : "700";
-        item.text.style.align = (obj.align === "left" ? "left"
-          : obj.align === "right" ? "right" : "center") as "center";
+        const leftIds = ["hud-title", "hud-resources", "menu-title",
+          "menu-footer", "selection-title", "selection-desc"];
+        const align = obj.align
+          ?? (leftIds.includes(String(node.id)) ? "left" : "center");
+        item.text.style.align = (align === "left" ? "left"
+          : align === "right" ? "right" : "center") as "center";
         item.text.anchor.set(
-          obj.align === "left" ? 0 : obj.align === "right" ? 1 : 0.5, 0.5,
+          align === "left" ? 0 : align === "right" ? 1 : 0.5, 0.5,
         );
-        const base = num(obj.fontSize, title ? 30 : name.includes("small") ? 13 : 15);
+        const idBase = node.id === "hud-title" ? 17
+          : node.id === "hud-resources" ? 14
+            : node.id === "menu-title" ? 24
+              : node.id === "selection-title" ? 19
+                : node.id === "menu-footer" ? 13.5
+                  : node.id === "page-info" ? 15
+                    : null;
+        const base = num(obj.fontSize,
+          idBase ?? (title ? 30 : name.includes("small") ? 13 : 15));
         fitText(item.text, label, w, h, base);
         item.text.position.set(
-          obj.align === "left" ? 8 : obj.align === "right" ? w - 8 : w / 2,
+          align === "left" ? 2 : align === "right" ? w - 2 : w / 2,
           h / 2,
         );
-        if (!hasBg) {
+        if (node.id === "title") {
+          // MALORIA dourado com relevo: contorno escuro + sombra macia.
+          item.text.style.stroke = { color: 0x3a2408, width: 5, alpha: 0.85 };
+          item.text.style.dropShadow = {
+            color: 0x140e08, alpha: 0.55, blur: 3, distance: 3, angle: Math.PI / 2,
+          };
+          item.text.style.letterSpacing = 3;
+        } else if (!hasBg) {
+          item.text.style.dropShadow = false;
+          item.text.style.letterSpacing = 0;
           item.text.style.stroke = { color: INK, width: 3, alpha: 0.55 };
         } else {
+          item.text.style.dropShadow = false;
+          item.text.style.letterSpacing = 0;
           item.text.style.stroke = { color: INK, width: 0, alpha: 0 };
         }
       }
@@ -559,7 +616,7 @@ export class RewriteUi {
 
   private layoutNextStep(nextStep: unknown): void {
     const text = nextStepText(nextStep);
-    const show = text.length > 0 && !HOME_SCREENS.has(this.screen);
+    const show = text.length > 0 && GAME_SCREENS.has(this.screen);
     this.nextStepBox.visible = show;
     if (!show) return;
     const vp = this.viewport;
@@ -581,7 +638,7 @@ export class RewriteUi {
     this.nextStepText.position.set(w / 2 + 8, h / 2);
     this.nextStepBox.position.set(
       vp.safe.left + (vp.w - vp.safe.left - vp.safe.right - w) / 2,
-      vp.safe.top + 58,
+      vp.safe.top + (vp.w < 600 ? 124 : 72),
     );
   }
 
@@ -790,6 +847,12 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       x: cx - bannerW / 2, y: titleY - 14, w: bannerW, h: 132, label: "",
     });
   }
+  nodes.push({
+    id: "home-rule", kind: "bar",
+    x: cx - Math.min(bw * 0.42, 170), y: titleY + titleSize + 16,
+    w: Math.min(bw * 0.84, 340), h: 3, label: "",
+    style: { name: "menu-rule" },
+  });
   nodes.push(
     {
       id: "title", kind: "label",
@@ -802,7 +865,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
     },
     {
       id: "subtitle", kind: "label",
-      x, y: titleY + titleSize + 16, w: bw, h: 28,
+      x, y: titleY + titleSize + 26, w: bw, h: 30,
       label: "Governe um reino. A névoa guarda o mundo.",
       style: { name: "pill", fontSize: 14 },
     },
@@ -810,7 +873,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
   // Menu centralizado embaixo: card do salvo + objetivo + botões.
   const btnH = compact ? 50 : 58;
   const gap = compact ? 8 : 12;
-  const cardH = compact ? 64 : 86;
+  const cardH = compact ? 96 : 104;
   const buttons = info.hasSave ? 3 : 1;
   const menuH = cardH + gap + buttons * btnH + (buttons - 1) * gap;
   let y = h - safe.bottom - (compact ? 12 : 28) - menuH;
@@ -827,19 +890,19 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
   nodes.push(
     {
       id: "home-card-title", kind: "label",
-      x: x + 16, y: y + 6, w: bw - 32, h: 30,
+      x: x + 18, y: y + 7, w: bw - 36, h: 28,
       label: cardTitle,
       style: { name: "bold", fontSize: 17, align: "left", color: "#fff2cf" },
     },
     {
       id: "home-card-detail", kind: "label",
-      x: x + 16, y: y + 34, w: bw - 32, h: 24,
+      x: x + 18, y: y + 37, w: bw - 36, h: 24,
       label: cardDetail,
       style: { name: "small", fontSize: 13, align: "left" },
     },
     {
       id: "home-objective", kind: "label",
-      x: x + 16, y: y + cardH - 28, w: bw - 32, h: 24,
+      x: x + 18, y: y + cardH - 32, w: bw - 36, h: 28,
       label: `🎯 ${info.objective || "Funde seu reino para começar."}`,
       style: { name: "small", fontSize: 13, align: "left", color: "#f3d9a0" },
     },
@@ -888,7 +951,7 @@ export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
   const diceW = 56;
   const nodes: UiNode[] = [];
   const field = (
-    id: string, caption: string, value: string,
+    id: string, caption: string, _value: string,
     fx: number, fy: number, fw: number, diceAction: string,
   ) => {
     nodes.push({
@@ -899,7 +962,7 @@ export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
     nodes.push({
       id, kind: "label",
       x: fx, y: fy + 26, w: fw - diceW - 8, h: fieldH,
-      label: value, style: "glass",
+      label: "", style: "glass",
     });
     nodes.push({
       id: `${id}-dice`, kind: "button",
@@ -924,14 +987,14 @@ export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
       label: "✕", action: "screen:home", style: "danger",
     });
     field("field-kingdom", "👑 Nome do reino", draft.kingdom,
-      x + 16, top + 56, colW, "random_name:kingdom");
+      x + 16, top + 68, colW, "random_name:kingdom");
     field("field-king", "🤴 Nome do rei/rainha", draft.king,
-      x + 32 + colW, top + 56, colW, "random_name:king");
+      x + 32 + colW, top + 68, colW, "random_name:king");
     field("field-seed", "🌍 Seed do mundo", draft.seed,
-      x + 16, top + 150, colW, "random_seed");
+      x + 16, top + 160, colW, "random_seed");
     nodes.push({
       id: "create-confirm", kind: "button",
-      x: x + 32 + colW, y: top + 176, w: colW, h: 56,
+      x: x + 32 + colW, y: top + 186, w: colW, h: 56,
       label: "👑 Fundar reino", action: "create_confirm", style: "primary",
     });
     return nodes;
@@ -955,12 +1018,12 @@ export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
     x + 16, top + 70, fw, "random_name:kingdom");
   field("field-king", "🤴 Nome do rei/rainha", draft.king,
     x + 16, top + 162, fw, "random_name:king");
-  field("field-seed", "🌍 Seed do mundo (mesma seed, mesmo mundo)", draft.seed,
+  field("field-seed", "🌍 Seed do mundo", draft.seed,
     x + 16, top + 254, fw, "random_seed");
   nodes.push({
     id: "create-hint", kind: "label",
     x: x + 16, y: top + 344, w: fw, h: 26,
-    label: "Toque num campo para digitar · 🎲 sorteia",
+    label: "Mesma seed, mesmo mundo · toque p/ digitar · 🎲 sorteia",
     style: { name: "small muted", fontSize: 13 },
   });
   nodes.push({

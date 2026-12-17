@@ -1619,8 +1619,8 @@ class DawnScene {
     const cx = w / 2;
     const u = clamp(Math.min(w, h) / 420, 0.72, 1.6); // unidade da cena
 
-    // céu em degradê (faixas) + estrelas sumindo no topo
-    const bands = 26;
+    // céu em degradê (faixas finas) + estrelas sumindo no topo
+    const bands = 48;
     for (let i = 0; i < bands; i++) {
       g.rect(0, (horizon * i) / bands, w, horizon / bands + 1)
         .fill({ color: skyColor(i / (bands - 1)) });
@@ -1632,9 +1632,43 @@ class DawnScene {
         color: 0xfff6e0, alpha: 0.5 * (1 - sy / (horizon * 0.34)),
       });
     }
+    // nuvens sutis em degradê: elipses translúcidas em camadas,
+    // tingidas pelo amanhecer (sem textura, sem custo por quadro).
+    for (let i = 0; i < 9; i++) {
+      const nx = tileHash(i, 31, 67) * w;
+      const ny = horizon * (0.1 + tileHash(i, 37, 67) * 0.42);
+      const nw = (90 + tileHash(i, 41, 67) * 170) * u;
+      const warm = i % 3 === 0;
+      for (const [dy, alpha, grow] of [[10, 0.1, 1.12], [4, 0.14, 1], [0, 0.18, 0.82]] as const) {
+        g.ellipse(nx, ny + dy * u, (nw / 2) * grow, 11 * u * grow)
+          .fill({ color: warm ? 0xf7b98a : 0xd8c8d8, alpha });
+      }
+      g.ellipse(nx - nw * 0.22, ny - 7 * u, nw * 0.24, 13 * u)
+        .fill({ color: 0xffe0b8, alpha: 0.16 });
+      g.ellipse(nx + nw * 0.2, ny - 5 * u, nw * 0.2, 11 * u)
+        .fill({ color: 0xffe0b8, alpha: 0.13 });
+    }
+    // montanhas distantes com neve, atrás das colinas
+    for (let i = 0; i < 6; i++) {
+      const mx = (i / 5) * w + (tileHash(i, 43, 71) - 0.5) * 90 * u;
+      const mh = (86 + tileHash(i, 47, 71) * 74) * u;
+      const mw = (150 + tileHash(i, 53, 71) * 110) * u;
+      g.poly([mx - mw / 2, horizon + 2, mx, horizon - mh, mx + mw / 2, horizon + 2])
+        .fill({ color: 0x5a5570, alpha: 0.82 });
+      g.poly([mx, horizon - mh, mx + mw / 2, horizon + 2, mx + mw * 0.12, horizon + 2])
+        .fill({ color: 0x4a4662, alpha: 0.82 });
+      const snow = mh * 0.24;
+      g.poly([
+        mx - snow * 0.62, horizon - mh + snow, mx, horizon - mh,
+        mx + snow * 0.62, horizon - mh + snow,
+        mx + snow * 0.24, horizon - mh + snow * 0.78,
+        mx, horizon - mh + snow * 1.08,
+        mx - snow * 0.28, horizon - mh + snow * 0.8,
+      ]).fill({ color: 0xf6e8dc, alpha: 0.92 });
+    }
     // sol nascendo: halo + disco atrás do castelo
     const sunY = horizon - 26 * u;
-    for (const [r, a] of [[190, 0.10], [140, 0.14], [96, 0.18]] as const) {
+    for (const [r, a] of [[260, 0.06], [200, 0.09], [150, 0.13], [104, 0.18]] as const) {
       g.circle(cx, sunY, r * u).fill({ color: 0xffd97a, alpha: a });
     }
     g.circle(cx, sunY, 52 * u).fill({ color: 0xffe9a8, alpha: 0.95 });
@@ -1652,8 +1686,9 @@ class DawnScene {
       pts.push(w, horizon + 4);
       g.poly(pts).fill({ color });
     };
-    hill(horizon - 34 * u, 30 * u, 0x4a4258, 3);
-    hill(horizon - 8 * u, 20 * u, 0x33402e, 9);
+    hill(horizon - 52 * u, 36 * u, 0x554e66, 5);
+    hill(horizon - 30 * u, 28 * u, 0x42503c, 3);
+    hill(horizon - 6 * u, 18 * u, 0x2c3d2a, 9);
 
     // chão + caminho de terra até o portão
     g.rect(0, horizon, w, h - horizon).fill({ color: 0x22301f });
@@ -1667,6 +1702,29 @@ class DawnScene {
       cx + 58 * u, h, cx - 58 * u, h,
     ]).fill({ color: 0x8a6a45, alpha: 0.85 });
 
+    // pedras do caminho + tufos/flores no primeiro plano
+    for (let i = 0; i < 26; i++) {
+      const t = tileHash(i, 59, 73);
+      const py = horizon + 8 + t * (h - horizon - 16);
+      const spread = (18 + t * 62) * u;
+      const px = cx + (tileHash(i, 61, 73) - 0.5) * 2 * spread;
+      g.ellipse(px, py, (5 + t * 9) * u, (2.5 + t * 4) * u)
+        .fill({ color: 0x9a8468, alpha: 0.55 });
+    }
+    for (let i = 0; i < 70; i++) {
+      const gx = tileHash(i, 67, 79) * w;
+      const gy = horizon + 6 + tileHash(i, 71, 79) * (h - horizon - 10);
+      if (Math.abs(gx - cx) < 34 * u) continue;
+      const gh = (6 + tileHash(i, 73, 79) * 10) * u;
+      g.moveTo(gx, gy).lineTo(gx - 2 * u, gy - gh)
+        .stroke({ width: 1.6, color: 0x4a6a3c, alpha: 0.8 });
+      g.moveTo(gx + 3 * u, gy).lineTo(gx + 5 * u, gy - gh * 0.8)
+        .stroke({ width: 1.6, color: 0x5d7d46, alpha: 0.8 });
+      if (i % 6 === 0) {
+        g.circle(gx, gy - gh, 2.2 * u)
+          .fill({ color: i % 12 === 0 ? 0xf2c14e : 0xe8a8bf, alpha: 0.9 });
+      }
+    }
     // castelo blocado em silhueta (torres, ameias, janelas acesas)
     const sil = 0x2c2a3e;
     const silLight = 0x3a3650;
@@ -1684,9 +1742,19 @@ class DawnScene {
         tx, base - th - 8 * u - roof,
         tx + tw * 0.62, base - th - 8 * u,
       ]).fill({ color: 0x54383e });
-      // janela acesa
-      g.rect(tx - 4 * u, base - th + 26 * u, 8 * u, 12 * u)
-        .fill({ color: 0xffd97a, alpha: 0.95 });
+      // fiadas de pedra na torre (textura barata, só linhas)
+      for (let ry = base - th + 16 * u; ry < base - 10 * u; ry += 15 * u) {
+        g.rect(tx - tw / 2 + 3, ry, tw - 6, 1.6)
+          .fill({ color: 0xffffff, alpha: 0.05 });
+      }
+      // janelas acesas com arco e peitoril
+      for (const wy of [26, 58]) {
+        if (wy * u > th - 24 * u) continue;
+        g.roundRect(tx - 4.5 * u, base - th + wy * u, 9 * u, 13 * u, 4 * u)
+          .fill({ color: 0xffd97a, alpha: 0.95 });
+        g.rect(tx - 6 * u, base - th + (wy + 13) * u, 12 * u, 2.4 * u)
+          .fill({ color: silLight });
+      }
     };
     // muralha lateral + torres dos cantos
     g.rect(cx - 215 * u, base - 62 * u, 430 * u, 62 * u).fill({ color: sil });
@@ -1713,9 +1781,29 @@ class DawnScene {
       cx + 38 * u, base - keepH - 48 * u,
       cx + 2 * u, base - keepH - 38 * u,
     ]).fill({ color: 0xe8b84a });
-    for (const [wx, wy] of [[-44, -112], [36, -112], [-14, -76], [20, -44]] as const) {
-      g.rect(cx + wx * u, base + wy * u, 9 * u, 13 * u)
+    // fiadas de pedra do keep + janelas em arco variadas
+    for (let ry = base - keepH + 18 * u; ry < base - 12 * u; ry += 16 * u) {
+      g.rect(cx - keepW / 2 + 4, ry, keepW - 8, 1.8)
+        .fill({ color: 0xffffff, alpha: 0.05 });
+      for (let bx = cx - keepW / 2 + ((ry / u) % 32 < 16 ? 18 : 38) * u;
+        bx < cx + keepW / 2 - 8 * u; bx += 40 * u) {
+        g.rect(bx, ry, 1.8, 16 * u).fill({ color: 0x000000, alpha: 0.14 });
+      }
+    }
+    for (const [wx, wy] of [[-52, -118], [-18, -124], [24, -118], [52, -104],
+      [-38, -82], [8, -88], [44, -66], [-56, -52]] as const) {
+      g.roundRect(cx + wx * u, base + wy * u, 9 * u, 14 * u, 4.5 * u)
         .fill({ color: 0xffd97a, alpha: 0.95 });
+      g.rect(cx + (wx - 1.5) * u, base + (wy + 14) * u, 12 * u, 2.4 * u)
+        .fill({ color: silLight });
+    }
+    // bandeirinhas nas torres laterais
+    for (const fx of [-96, 96] as const) {
+      const tx = cx + fx * u;
+      const topY = base - 168 * u - 64 * u;
+      g.rect(tx - 1.5 * u, topY, 3 * u, 26 * u).fill({ color: 0x1d1b2c });
+      g.poly([tx + 1.5 * u, topY, tx + 24 * u, topY + 6 * u, tx + 1.5 * u, topY + 12 * u])
+        .fill({ color: fx < 0 ? 0xb5502e : 0x5d7d42, alpha: 0.95 });
     }
     // portão em arco (escuro, com luz dentro)
     g.roundRect(cx - 24 * u, base - 58 * u, 48 * u, 58 * u, 20 * u)
@@ -1725,7 +1813,7 @@ class DawnScene {
 
     // árvores blocadas do atlas em silhueta (fileiras + cantos)
     for (const t of this.trees) t.visible = false;
-    const kinds = ["pinheiro", "carvalho", "pinheiro", "carvalho"] as const;
+    const kinds = ["pinheiro", "carvalho", "frutifera", "salgueiro", "outono", "pinheiro", "carvalho"] as const;
     let ti = 0;
     const tree = (x: number, y: number, scale: number, tint: number) => {
       let sp = this.trees[ti];
@@ -1741,7 +1829,7 @@ class DawnScene {
       sp.width = 44 * u * scale;
       sp.height = 88 * u * scale;
       sp.tint = tint;
-      sp.alpha = 0.96;
+      sp.alpha = 0.98;
       sp.visible = true;
     };
     for (let i = 0; i < 14; i++) {
@@ -1785,7 +1873,7 @@ class DawnScene {
         .fill({ color: 0xffd97a });
     });
     // passarinhos ao longe (dois arcos por ave, deriva lenta)
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 7; i++) {
       const bx = ((tileHash(i, 3, 61) * this.w + time * (9 + i * 2))
         % (this.w + 80)) - 40;
       const by = this.h * (0.16 + i * 0.045) + Math.sin(time * 1.4 + i * 2) * 5;
