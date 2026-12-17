@@ -50,7 +50,7 @@ describe("init, diagnósticos e fallback", () => {
     expect(wasmReady()).toBe(true);
     const diag = wasmDiagnostics();
     expect(diag.ready).toBe(true);
-    expect(diag.version).toBe(1);
+    expect(diag.version).toBe(2);
     expect(diag.wasmBytes).toBe(WASM_BYTE_LENGTH);
     expect(diag.wasmBytes).toBeGreaterThan(0);
     expect(diag.base64Chars).toBe(WASM_BASE64.length);
@@ -78,7 +78,7 @@ describe("init, diagnósticos e fallback", () => {
     expect(await instantiateWasmCore(garbage!)).toBeNull();
     // Bytes válidos instanciam (handle puro, sem tocar no global).
     const handle = await instantiateWasmCore(decodeWasmBase64(WASM_BASE64)!);
-    expect(handle?.version).toBe(1);
+    expect(handle?.version).toBe(2);
     expect(handle?.byteLength).toBe(WASM_BYTE_LENGTH);
     expect(wasmReady()).toBe(true);
   });

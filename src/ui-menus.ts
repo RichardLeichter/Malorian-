@@ -1,3 +1,4 @@
+import { wasmNumericBatch } from "./game/wasm-core";
 // Padrão único de menus flutuantes do Maloria (rodada UI/menus).
 //
 // Todo popover ancorado num botão (Ritmo do reino, menu do mapa/camadas,
@@ -64,6 +65,11 @@ export function popoverWidth(
   margin = 8,
   insets: SafeInsets = NO_INSETS,
 ): number {
+  const rust = wasmNumericBatch(4, [
+    preferred, 0, 0, 0, 0, viewportWidth, 0, 0, margin, 8,
+    insets.top, insets.right, insets.bottom, insets.left,
+  ], 3);
+  if (rust) return rust[0]!;
   return Math.max(0, Math.min(preferred, viewportWidth - margin * 2 - insets.left - insets.right));
 }
 
@@ -85,6 +91,12 @@ export function clampPopoverPosition(
   gap = 8,
   insets: SafeInsets = NO_INSETS,
 ): PopoverPosition {
+  const rust = wasmNumericBatch(4, [
+    size.width, anchor.left, anchor.right, anchor.top, anchor.bottom,
+    viewport.width, viewport.height, size.height, margin, gap,
+    insets.top, insets.right, insets.bottom, insets.left,
+  ], 3);
+  if (rust) return { left: rust[1]!, top: rust[2]! };
   // bordas úteis: margem + safe-area de cada lado (notch em paisagem,
   // home indicator embaixo) — o popover nunca nasce embaixo deles
   const minLeft = margin + insets.left;

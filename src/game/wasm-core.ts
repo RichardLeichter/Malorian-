@@ -17,7 +17,7 @@
 
 import { WASM_BASE64, WASM_BYTE_LENGTH } from "./wasm-bytes";
 
-export const WASM_ABI_VERSION = 1;
+export const WASM_ABI_VERSION = 2;
 
 // ---- worldgen: layout da linha de saída (14 f64 por chunk) ----
 export const WORLDGEN_STRIDE = 14;
@@ -96,6 +96,10 @@ interface WasmExports {
     x: number, y: number, tx: number, ty: number, speed: number,
     n: number, dt: number, arriveRadius: number, arrived: number,
   ): number;
+  maloria_numeric_batch(op: number, input: number, inputLen: number, out: number, outCap: number): number;
+  maloria_weather_river(seed: number, seedLen: number, startDay: bigint, season: bigint, crisis: number, day: number, seasonDays: number, weatherCode: number, dryDays: number, totalDays: bigint, out: number): number;
+  maloria_fog_alpha_batch(points: number, pointCount: number, sources: number, sourceCount: number, out: number): number;
+  maloria_frontier_tension(claims: number, claimCount: number, a: number, b: number): bigint;
 }
 
 type TypedArrayCtor =
@@ -244,7 +248,9 @@ async function instantiate(bytes: Uint8Array): Promise<WasmCore | null> {
       "maloria_scene_collect", "maloria_scene_active_ptr",
       "maloria_scene_active_len", "maloria_scene_active_index",
       "maloria_scene_count_for_kind", "maloria_particles_update",
-      "maloria_agents_step",
+      "maloria_agents_step", "maloria_numeric_batch",
+      "maloria_weather_river", "maloria_fog_alpha_batch",
+      "maloria_frontier_tension",
     ];
     for (const name of required) {
       if (name === "memory") {
@@ -637,6 +643,88 @@ export function wasmAgentsStep(
     y.set(core.slot("agent-y").view<Float32Array>(core, Float32Array, count));
     arrived.set(arrivedSlot.view<Uint8Array>(core, Uint8Array, count));
     return arrivedCount;
+  } catch {
+    return broken();
+  }
+}
+
+
+/** Batch numérico ABI v2. Retorna cópia pequena ou null para fallback TS. */
+export function wasmNumericBatch(op: number, input: ArrayLike<number>, outLen: number): Float64Array | null {
+  if (!core || outLen <= 0) return null;
+  try {
+    const inSlot = core.slot(`numeric-${op}-in`);
+    const outSlot = core.slot(`numeric-${op}-out`);
+    if (inSlot.ensure(core, Math.max(input.length, 1) * 8, 8) === 0) return null;
+    if (outSlot.ensure(core, outLen * 8, 8) === 0) return null;
+    inSlot.view<Float64Array>(core, Float64Array, input.length).set(input as ArrayLike<number>);
+    const rc = core.exports.maloria_numeric_batch(op, inSlot.ptr, input.length, outSlot.ptr, outLen);
+    if (rc !== outLen) return null;
+    return Float64Array.from(outSlot.view<Float64Array>(core, Float64Array, outLen));
+  } catch {
+    return broken();
+  }
+}
+
+export function wasmWeatherRiver(
+  seed: string, startDay: number, season: number, crisis: number,
+  day: number, seasonDays: number, weatherCode: number, dryDays: number,
+  totalDays: number,
+): Float64Array | null {
+  if (!core) return null;
+  try {
+    const seedSlot = core.slot("weather-seed");
+    const outSlot = core.slot("weather-out");
+    if (seedSlot.ensure(core, Math.max(seed.length, 1) * 2, 2) === 0) return null;
+    if (outSlot.ensure(core, 48, 8) === 0) return null;
+    const units = seedSlot.view<Uint16Array>(core, Uint16Array, seed.length);
+    for (let i = 0; i < seed.length; i++) units[i] = seed.charCodeAt(i);
+    const rc = core.exports.maloria_weather_river(
+      seedSlot.ptr, seed.length, BigInt(Math.trunc(startDay)), BigInt(Math.trunc(season)),
+      crisis, day, seasonDays, weatherCode, dryDays, BigInt(Math.trunc(totalDays)), outSlot.ptr,
+    );
+    if (rc !== 6) return null;
+    return Float64Array.from(outSlot.view<Float64Array>(core, Float64Array, 6));
+  } catch {
+    return broken();
+  }
+}
+
+export function wasmFogAlphaBatch(
+  points: ArrayLike<number>, sources: ArrayLike<number>,
+): Float64Array | null {
+  if (!core || points.length % 2 !== 0 || sources.length % 3 !== 0) return null;
+  try {
+    const pointCount = points.length / 2;
+    const sourceCount = sources.length / 3;
+    const pSlot = core.slot("fog-points");
+    const sSlot = core.slot("fog-sources");
+    const oSlot = core.slot("fog-out");
+    if (pSlot.ensure(core, Math.max(points.length, 1) * 8, 8) === 0) return null;
+    if (sSlot.ensure(core, Math.max(sources.length, 1) * 8, 8) === 0) return null;
+    if (oSlot.ensure(core, Math.max(pointCount, 1) * 8, 8) === 0) return null;
+    pSlot.view<Float64Array>(core, Float64Array, points.length).set(points as ArrayLike<number>);
+    sSlot.view<Float64Array>(core, Float64Array, sources.length).set(sources as ArrayLike<number>);
+    const rc = core.exports.maloria_fog_alpha_batch(
+      pSlot.ptr, pointCount, sSlot.ptr, sourceCount, oSlot.ptr,
+    );
+    if (rc !== pointCount) return null;
+    return Float64Array.from(oSlot.view<Float64Array>(core, Float64Array, pointCount));
+  } catch {
+    return broken();
+  }
+}
+
+export function wasmFrontierTension(
+  claims: ArrayLike<number>, a: number, b: number,
+): number | null {
+  if (!core || claims.length % 3 !== 0) return null;
+  try {
+    const slot = core.slot("geo-claims");
+    if (slot.ensure(core, Math.max(claims.length, 1) * 8, 8) === 0) return null;
+    slot.view<Float64Array>(core, Float64Array, claims.length).set(claims as ArrayLike<number>);
+    const rc = core.exports.maloria_frontier_tension(slot.ptr, claims.length / 3, a >>> 0, b >>> 0);
+    return rc < 0n ? null : Number(rc);
   } catch {
     return broken();
   }

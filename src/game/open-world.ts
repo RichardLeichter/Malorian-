@@ -23,6 +23,7 @@ import {
   type Biome as GeneratedBiome, type GeneratedChunk,
 } from "./worldgen";
 import type { GeoState } from "./geopolitics";
+import { wasmFogAlphaBatch, wasmNumericBatch } from "./wasm-core";
 
 export { chunkKey, parseChunkKey };
 export const OPEN_CHUNK = WORLD_CHUNK;
@@ -240,6 +241,8 @@ export const FOG_BUILDING_RADIUS = 270;
 export const FOG_BAND = 340; // largura da transição (claro -> denso)
 
 export function fogRadiusForTier(tier: number, territoryChunks = 0): number {
+  const rust = wasmNumericBatch(7, [tier, territoryChunks], 1);
+  if (rust) return rust[0]!;
   const base = FOG_RADIUS_BY_TIER[
     Math.max(0, Math.min(FOG_RADIUS_BY_TIER.length - 1, Math.floor(tier) || 0))
   ]!;
@@ -313,6 +316,10 @@ const smooth01 = (t: number) => {
 // Alfa da névoa num ponto: 0 dentro do conhecido, 1 além da faixa de
 // transição. É a função que o desenho (gradiente) e os testes leem.
 export function fogAlphaAt(x: number, y: number, sources: FogSource[]): number {
+  const rust = wasmFogAlphaBatch(
+    [x, y], sources.flatMap((src) => [src.x, src.y, src.r]),
+  );
+  if (rust) return rust[0]!;
   let alpha = 1;
   for (const src of sources) {
     const d = Math.hypot(x - src.x, y - src.y);

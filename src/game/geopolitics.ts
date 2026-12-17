@@ -15,6 +15,7 @@
 //   do reino a expandir — quem chama decide a frequência (ex.: a cada
 //   estação, se rng() < expansion, chama expandKingdom).
 
+import { wasmFrontierTension, wasmNumericBatch } from "./wasm-core";
 export type Rng = () => number;
 
 export interface ChunkClaim {
@@ -291,6 +292,15 @@ export function expandKingdom(
  */
 export function frontierTension(geo: GeoState, a: string, b: string): number {
   if (a === b) return 0;
+  const owners = new Map<string, number>([[a, 1], [b, 2]]);
+  const packed: number[] = [];
+  for (const [key, claim] of Object.entries(geo.claims)) {
+    const owner = owners.get(claim.owner);
+    const parsed = owner ? parseChunkKey(key) : null;
+    if (owner && parsed) packed.push(parsed.cx, parsed.cy, owner);
+  }
+  const rust = wasmFrontierTension(packed, 1, 2);
+  if (rust !== null) return rust;
   let tension = 0;
   for (const key of territoryOf(geo, a)) {
     for (const n of chunkNeighbors(key)) {
@@ -305,6 +315,8 @@ export function frontierTension(geo: GeoState, a: string, b: string): number {
 /** Valor de 1 moeda em ouro: backing/supply, clampado. Sem circulação,
  *  vale o par nominal (1/COINS_PER_GOLD); sem lastro, cai ao piso. */
 export function currencyValue(currency: Currency): number {
+  const rust = wasmNumericBatch(5, [currency.supply, currency.backing, 0, 0], 3);
+  if (rust) return rust[0]!;
   if (currency.supply <= 0) return 1 / COINS_PER_GOLD;
   return clamp(currency.backing / currency.supply, 0.0001, 100);
 }
@@ -319,6 +331,8 @@ export function exchangeRate(geo: GeoState, from: string, to: string): number {
   const a = geo.currencies[from];
   const b = geo.currencies[to];
   if (!a || !b) return 1;
+  const rust = wasmNumericBatch(5, [a.supply, a.backing, b.supply, b.backing], 3);
+  if (rust) return rust[1]!;
   return clamp(currencyValue(a) / currencyValue(b), EXCHANGE_MIN, EXCHANGE_MAX);
 }
 

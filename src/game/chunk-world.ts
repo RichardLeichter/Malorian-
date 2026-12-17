@@ -1,6 +1,7 @@
 // Arquitetura de chunks estilo Minecraft + atlas blocado (puro, testável).
 // Regra central: custo por quadro é função da TELA, não do tamanho do
 // mundo. Chunk longe = 1 textura assada; entidade individual só perto.
+import { wasmNumericBatch } from "./wasm-core";
 
 export const WORLD_CHUNK = 320;
 
@@ -67,6 +68,12 @@ export interface ZoomOutPolicy {
   waterPasses: number;
 }
 export function zoomOutPolicy(scale: number, detail = 2): ZoomOutPolicy {
+  const rust = wasmNumericBatch(3, [scale, detail], 9);
+  if (rust) return {
+    lod: rust[0] as 0 | 1 | 2, treeKeep: rust[1]!, agentCap: rust[2]!,
+    animalCap: rust[3]!, labelCap: rust[4]!, particleCap: rust[5]!,
+    shadows: rust[6] !== 0, scenes: rust[7] !== 0, waterPasses: rust[8]!,
+  };
   if (scale < 0.45) return { lod: 0, treeKeep: 0.34, agentCap: 90, animalCap: 40, labelCap: 8, particleCap: 40, shadows: false, scenes: false, waterPasses: 1 };
   if (scale < 0.62) return { lod: 0, treeKeep: 0.5, agentCap: 140, animalCap: 64, labelCap: 14, particleCap: 80, shadows: false, scenes: false, waterPasses: 1 };
   if (scale < 1.08) return { lod: 1, treeKeep: 0.82, agentCap: 240, animalCap: 120, labelCap: 28, particleCap: 180, shadows: detail > 0, scenes: true, waterPasses: 2 };

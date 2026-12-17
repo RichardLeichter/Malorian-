@@ -15,14 +15,18 @@
 //! partículas SoA (ParticlePool.update) e agentes (waypoint em lote).
 
 pub mod astar;
+pub mod engine_core;
+pub mod geopolitics;
+pub mod rules;
 pub mod scene;
 pub mod sim;
+pub mod ui_world;
 pub mod worldgen;
 
 use std::alloc::{alloc, dealloc, Layout};
 
 /// Versão da ABI (o bridge confere e expõe em diagnósticos).
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 #[no_mangle]
 pub extern "C" fn maloria_version() -> u32 {
@@ -340,13 +344,235 @@ pub extern "C" fn maloria_agents_step(
     sim::agents_step(x, y, tx, ty, speed, dt, arrive_radius, arrived) as i32
 }
 
+/// Batch numérico genérico (ABI v2): regras/políticas puras sem strings.
+/// `op` define entrada/saída f64; retorno = nº de saídas ou -1.
+/// 1 aprovação (25→1), 2 progressão (14→15), 3 zoom-out (2→9),
+/// 4 popover (14→3: largura,left,top), 5 moeda (4→3: valor,câmbio, cunhagem),
+/// 6 utilidade/snap/lod/hash/rebanho (12→7), 7 névoa (tier,chunks→raio).
+#[no_mangle]
+pub extern "C" fn maloria_numeric_batch(
+    op: u32,
+    input: *const f64,
+    input_len: u32,
+    out: *mut f64,
+    out_cap: u32,
+) -> i32 {
+    if input.is_null() || out.is_null() {
+        return -1;
+    }
+    let input = unsafe { std::slice::from_raw_parts(input, input_len as usize) };
+    let out = unsafe { std::slice::from_raw_parts_mut(out, out_cap as usize) };
+    let need = |n: usize, m: usize| input.len() >= n && out.len() >= m;
+    match op {
+        1 if need(25, 1) => {
+            let v = |i: usize| input[i];
+            let b = |i: usize| input[i] != 0.0;
+            out[0] = rules::approval_total(rules::ApprovalInput {
+                food: v(0), pop: v(1), variety_goods: v(2) as i64,
+                bakeries: v(3) as i64, taverns: v(4) as i64, fountains: v(5) as i64,
+                schools: v(6) as i64, training_centers: v(7) as i64,
+                jewelers: v(8) as i64, has_gem: b(9), water: v(10),
+                water_cap: v(11), housing_cap: v(12), homes: v(13) as i64,
+                well_share: v(14), market_share: v(15), temple_share: v(16),
+                road_share: v(17), markets: v(18) as i64, temples: v(19) as i64,
+                tier: v(20) as i64, tax: v(21) as i64, ration: v(22) as i64,
+                hope: v(23), discontent: v(24),
+                // festival/threat/friendship viajam nos índices opcionais 25..28
+                festival_days: input.get(25).copied().unwrap_or(0.0) as i64,
+                threat: input.get(26).copied().unwrap_or(0.0) != 0.0,
+                friendship: input.get(27).copied().unwrap_or(20.0),
+            }) as f64;
+            1
+        }
+        2 if need(14, 15) => {
+            let p = rules::ProgressionInput {
+                pop: input[1], houses: input[2], approval: input[3], barns: input[4],
+                copper_coal: input[5], markets: input[6], goods_sold_gold: input[7],
+                tier3_buildings: input[8], bars_forged: input[9],
+                tier4_buildings: input[10], research_prestige: input[11],
+                villages: input[12], frontier_discovery: input[13],
+            };
+            for (i, (current, target, done)) in
+                rules::progression_requirements(input[0] as i64, p).iter().enumerate()
+            {
+                out[i * 3] = *current as f64;
+                out[i * 3 + 1] = *target as f64;
+                out[i * 3 + 2] = if *done { 1.0 } else { 0.0 };
+            }
+            15
+        }
+        3 if need(2, 9) => {
+            let p = engine_core::zoom_out_policy(input[0], input[1] as u8);
+            out[..9].copy_from_slice(&[
+                p.lod.as_u8() as f64, p.tree_keep, p.agent_cap as f64,
+                p.animal_cap as f64, p.label_cap as f64, p.particle_cap as f64,
+                if p.shadows { 1.0 } else { 0.0 },
+                if p.scenes { 1.0 } else { 0.0 }, p.water_passes as f64,
+            ]);
+            9
+        }
+        4 if need(14, 3) => {
+            let insets = ui_world::SafeInsets {
+                top: input[10], right: input[11], bottom: input[12], left: input[13],
+            };
+            out[0] = ui_world::popover_width(input[0], input[5], input[8], insets);
+            let pos = ui_world::clamp_popover_position(
+                ui_world::PopoverAnchor {
+                    left: input[1], right: input[2], top: input[3], bottom: input[4],
+                },
+                ui_world::PopoverSize { width: out[0], height: input[7] },
+                ui_world::PopoverViewport { width: input[5], height: input[6] },
+                input[8], input[9], insets,
+            );
+            out[1] = pos.left;
+            out[2] = pos.top;
+            3
+        }
+        5 if need(4, 3) => {
+            // supply, backing, supply2, backing2 -> valor, câmbio, valor2
+            out[0] = geopolitics::currency_value(input[0], input[1]);
+            out[2] = geopolitics::currency_value(input[2], input[3]);
+            out[1] = if out[0] == 0.0 { 1.0 } else {
+                (out[0] / out[2]).clamp(geopolitics::EXCHANGE_MIN, geopolitics::EXCHANGE_MAX)
+            };
+            3
+        }
+        6 if need(12, 7) => {
+            out[0] = engine_core::utility_score(&engine_core::UtilityInput {
+                urgency: input[0], distance: input[1], crew: input[2],
+                capacity: input[3], skill: input[4], same_as_before: input[5] != 0.0,
+                jitter: input[6],
+            });
+            let (x, y) = engine_core::snap_to_build_grid(input[7], input[8], input[9], input[10]);
+            out[1] = x;
+            out[2] = y;
+            out[3] = engine_core::lod_for_scale(
+                input[11],
+                engine_core::LodTier::from_u8(input.get(12).copied().unwrap_or(255.0) as u8),
+            ).as_u8() as f64;
+            out[4] = engine_core::hash01(input[7]);
+            out[5] = engine_core::visual_herd_count(input[8], input[9]);
+            out[6] = engine_core::tile_level_for_scale(input[11], input[10]) as f64;
+            7
+        }
+        7 if need(2, 1) => {
+            out[0] = ui_world::fog_radius_for_tier(input[0], input[1]);
+            1
+        }
+        _ => -1,
+    }
+}
+
+/// Clima/rio com seed UTF-16. Saída: [frenteDias, climaCódigo, nível,
+/// fluxo, cheia, rótuloCódigo].
+#[no_mangle]
+pub extern "C" fn maloria_weather_river(
+    seed: *const u16,
+    seed_len: u32,
+    start_day: i64,
+    season: i64,
+    crisis: f64,
+    day: f64,
+    season_days: f64,
+    weather_code: i32,
+    dry_days: f64,
+    total_days: i64,
+    out: *mut f64,
+) -> i32 {
+    if out.is_null() || (seed.is_null() && seed_len > 0) {
+        return -1;
+    }
+    let seed = if seed_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(seed, seed_len as usize) }
+    };
+    let river = rules::river_state(
+        seed, season, day, season_days, weather_code, dry_days, total_days,
+    );
+    let out = unsafe { std::slice::from_raw_parts_mut(out, 6) };
+    out[0] = rules::weather_front_length(seed, start_day) as f64;
+    out[1] = rules::weather_for_front(seed, start_day, season, crisis) as f64;
+    out[2] = river.level;
+    out[3] = river.flow;
+    out[4] = if river.flood { 1.0 } else { 0.0 };
+    out[5] = river.label_code as f64;
+    6
+}
+
+/// Alfa de névoa em lote: pontos [x,y]*n, fontes [x,y,r]*m.
+#[no_mangle]
+pub extern "C" fn maloria_fog_alpha_batch(
+    points: *const f64,
+    point_count: u32,
+    sources: *const f64,
+    source_count: u32,
+    out: *mut f64,
+) -> i32 {
+    if out.is_null()
+        || (point_count > 0 && points.is_null())
+        || (source_count > 0 && sources.is_null())
+    {
+        return -1;
+    }
+    let points = if point_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(points, point_count as usize * 2) }
+    };
+    let raw_sources = if source_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(sources, source_count as usize * 3) }
+    };
+    let sources: Vec<ui_world::FogSource> = raw_sources
+        .chunks_exact(3)
+        .map(|c| ui_world::FogSource { x: c[0], y: c[1], r: c[2] })
+        .collect();
+    let out = unsafe { std::slice::from_raw_parts_mut(out, point_count as usize) };
+    for (i, point) in points.chunks_exact(2).enumerate() {
+        out[i] = ui_world::fog_alpha_at(point[0], point[1], &sources);
+    }
+    point_count as i32
+}
+
+/// Tensão de fronteira: claims [cx,cy,owner]*n (coords dentro de i64).
+#[no_mangle]
+pub extern "C" fn maloria_frontier_tension(
+    claims: *const f64,
+    claim_count: u32,
+    a: u32,
+    b: u32,
+) -> i64 {
+    if claim_count > 0 && claims.is_null() {
+        return -1;
+    }
+    let raw = if claim_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(claims, claim_count as usize * 3) }
+    };
+    let claims: Vec<geopolitics::ChunkClaim> = raw
+        .chunks_exact(3)
+        .map(|c| geopolitics::ChunkClaim {
+            cx: c[0] as i64,
+            cy: c[1] as i64,
+            owner: c[2] as u32,
+            day: 0,
+            biome: None,
+        })
+        .collect();
+    geopolitics::frontier_tension(&claims, a, b) as i64
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn abi_alloc_worldgen_e_astar() {
-        assert_eq!(maloria_version(), 1);
+        assert_eq!(maloria_version(), 2);
         // alloc/dealloc com alinhamento.
         let ptr = maloria_alloc(64, 8);
         assert!(!ptr.is_null());

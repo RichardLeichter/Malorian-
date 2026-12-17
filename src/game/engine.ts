@@ -26,6 +26,7 @@ import {
   type GeoState,
 } from "./geopolitics";
 import { chunkOf, chunkKey } from "./chunk-world";
+import { wasmNumericBatch, wasmWeatherRiver } from "./wasm-core";
 export type { GeoState };
 
 // Contrato progressão/minérios: a UI e o render importam daqui ou de
@@ -1892,7 +1893,21 @@ export function approval(s: GameState): { total: number; parts: ApprovalPart[] }
   if (s.festivalDays > 0) total += add("Festa na praça", 4);
   if (s.threat) total += add("Inimigo marchando", -5);
   total += add("Amizade do povo (corações)", clamp(((s.friendship ?? 20) - 25) * 0.09, -3, 7));
-  return { total: Math.round(clamp(total, 2, 98)), parts };
+  const shareOf = (kind: "poco" | "mercado" | "templo") => homes.length
+    ? homes.filter((b) => coverageAt(s, b.x, b.y)[kind]).length / homes.length : 0;
+  const rust = wasmNumericBatch(1, [
+    s.food, s.pop, variety, buildingCount(s, "padaria"), buildingCount(s, "taverna"),
+    buildingCount(s, "praca-fonte"), buildingCount(s, "escola"),
+    buildingCount(s, "centro-treinamento"), buildingCount(s, "joalheria"),
+    GEM_ORES.some((id) => (s.oreStock?.[id] ?? 0) >= 1) ? 1 : 0,
+    s.water, waterCap(s), cap, homes.length, shareOf("poco"), shareOf("mercado"),
+    shareOf("templo"), homes.length
+      ? homes.filter((b) => buildingNearRoad(s, b.x, b.y)).length / homes.length : 0,
+    buildingCount(s, "mercado"), buildingCount(s, "templo"), s.tier ?? 0,
+    s.tax, s.ration, s.hope, s.discontent, s.festivalDays, s.threat ? 1 : 0,
+    s.friendship ?? 20,
+  ], 1);
+  return { total: rust ? rust[0]! : Math.round(clamp(total, 2, 98)), parts };
 }
 export const approvalLabel = (total: number) =>
   total >= 70 ? "o povo recomenda o lugar" : total >= 55 ? "vida boa, famílias vêm"
@@ -1928,47 +1943,63 @@ function progressionReqsFor(s: GameState, targetTier: number): ProgressionReq[] 
     id: "aprovacao", label: `Aprovação do povo ${need}% (atual ${aprov}%)`,
     current: aprov, target: need, done: aprov >= need,
   });
+  const rustReqs = wasmNumericBatch(2, [
+    targetTier, s.pop, casas, aprov, buildingCount(s, "celeiro"),
+    s.oreStock.cobre + s.oreStock.carvao, buildingCount(s, "mercado"),
+    s.stats.goodsSoldGold ?? 0,
+    buildingCount(s, "templo") + buildingCount(s, "quartel") + buildingCount(s, "centro-treinamento"),
+    s.stats.barsForged ?? 0,
+    buildingCount(s, "muralha") + buildingCount(s, "biblioteca"),
+    s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0),
+    s.villages.length,
+    (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 || s.oreStock.esmeralda >= 1 ? 1 : 0),
+  ], 15);
+  const withRust = (reqs: ProgressionReq[]): ProgressionReq[] => rustReqs
+    ? reqs.map((r, i) => ({
+      ...r, current: rustReqs[i * 3]!, target: rustReqs[i * 3 + 1]!,
+      done: rustReqs[i * 3 + 2] !== 0,
+    })) : reqs;
   switch (targetTier) {
-    case 1: return [
+    case 1: return withRust([
       req("pop", `45 aldeões (${s.pop}/45)`, s.pop, 45),
       req("casas", `2 casas de família (${casas}/2)`, casas, 2),
       req("obra", "1 celeiro", buildingCount(s, "celeiro"), 1),
       aprovReq(45),
       req("tema-minerio", `Cobre ou carvão no estoque (${Math.floor(s.oreStock.cobre + s.oreStock.carvao)}/4) — mineiros nos veios comuns`,
         s.oreStock.cobre + s.oreStock.carvao, 4),
-    ];
-    case 2: return [
+    ]);
+    case 2: return withRust([
       req("pop", `110 aldeões (${s.pop}/110)`, s.pop, 110),
       req("casas", `5 casas de família (${casas}/5)`, casas, 5),
       req("obra", "1 mercado", buildingCount(s, "mercado"), 1),
       aprovReq(50),
       req("tema-comercio", `150 ouro vendido em mercadorias e minérios (${Math.floor(s.stats.goodsSoldGold ?? 0)}/150)`,
         s.stats.goodsSoldGold ?? 0, 150),
-    ];
-    case 3: return [
+    ]);
+    case 3: return withRust([
       req("pop", `220 aldeões (${s.pop}/220)`, s.pop, 220),
       req("casas", `9 casas de família (${casas}/9)`, casas, 9),
       req("obra", "Templo, quartel ou centro de treinamento", buildingCount(s, "templo") + buildingCount(s, "quartel") + buildingCount(s, "centro-treinamento"), 1),
       aprovReq(55),
       req("tema-metal", `6 barras fundidas na forja (${Math.floor(s.stats.barsForged ?? 0)}/6) — ferro, cobre, bronze…`,
         s.stats.barsForged ?? 0, 6),
-    ];
-    case 4: return [
+    ]);
+    case 4: return withRust([
       req("pop", `340 aldeões (${s.pop}/340)`, s.pop, 340),
       req("casas", `12 casas de família (${casas}/12)`, casas, 12),
       req("obra", "Muralha ou biblioteca", buildingCount(s, "muralha") + buildingCount(s, "biblioteca"), 1),
       aprovReq(56),
       req("tema-pesquisa", `2 pesquisas concluídas (tesouro de prestígio conta como uma) (${Math.min(2, s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0))}/2)`,
         s.techs.length + ((s.orePrestige ?? []).length > 0 ? 1 : 0), 2),
-    ];
-    case 5: return [
+    ]);
+    case 5: return withRust([
       req("pop", `540 aldeões (${s.pop}/540)`, s.pop, 540),
       req("casas", `18 casas de família (${casas}/18)`, casas, 18),
       req("obra", `2 aldeias fundadas (${s.villages.length}/2)`, s.villages.length, 2),
       aprovReq(60),
       req("tema-fronteira", `Descobrir 1 caverna ou guardar 1 esmeralda/diamante (${Math.min(1, (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 || s.oreStock.esmeralda >= 1 ? 1 : 0))}/1)`,
         (s.cavesFound ?? []).length + (s.oreStock.diamante >= 1 || s.oreStock.esmeralda >= 1 ? 1 : 0), 1),
-    ];
+    ]);
     default: return [];
   }
 }
@@ -3124,10 +3155,15 @@ function frontHash(s: GameState, startDay: number, salt: number): number {
   h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13;
   return (h >>> 0) / 4294967296;
 }
+const WEATHER_CODES = ["sol", "chuva", "calor", "vento", "geada", "nevasca", "neblina", "tempestade-areia"];
 export function weatherFrontLength(s: GameState, startDay: number): number {
+  const rust = wasmWeatherRiver(s.worldSeed ?? "", startDay, s.season, s.crisis, s.day, SEASON_DAYS, 0, s.dryDays ?? 0, s.totalDays);
+  if (rust) return rust[0]!;
   return 3 + Math.floor(frontHash(s, startDay, 7) * 4); // 3..6 dias
 }
 function weatherForFront(s: GameState, startDay: number, season: number, crisis: number): string {
+  const rust = wasmWeatherRiver(s.worldSeed ?? "", startDay, season, crisis, s.day, SEASON_DAYS, 0, s.dryDays ?? 0, s.totalDays);
+  if (rust) return WEATHER_CODES[rust[1]!] ?? "sol";
   const r = frontHash(s, startDay, 13);
   if (season === 0) return r < 0.36 ? "chuva" : r < 0.5 ? "neblina" : r < 0.82 ? "sol" : "vento";
   if (season === 1) {
@@ -3197,6 +3233,12 @@ export function weatherForecast(
 // Primavera derrete e enche (cheia inunda campo baixo, mas deixa solo
 // fértil); verão/seca baixam o rio e o moinho/pesca rendem menos.
 export function riverState(s: GameState): { level: number; label: string; flood: boolean; flow: number } {
+  const weatherCode = Math.max(0, WEATHER_CODES.indexOf(s.weather));
+  const rust = wasmWeatherRiver(s.worldSeed ?? "", s.totalDays, s.season, s.crisis, s.day, SEASON_DAYS, weatherCode, s.dryDays ?? 0, s.totalDays);
+  if (rust) return {
+    level: rust[2]!, flow: rust[3]!, flood: rust[4] !== 0,
+    label: ["cheia do rio", "rio cheio", "rio normal", "rio baixo", "rio quase seco"][rust[5]!] ?? "rio normal",
+  };
   const base = [1.05, 0.62, 0.8, 0.72][s.season] ?? 0.8;
   let level = base;
   if (s.season === 0) level += 0.2 * (1 - s.day / SEASON_DAYS); // degelo do começo da primavera
