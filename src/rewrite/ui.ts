@@ -1,6 +1,8 @@
 // UI Pixi da reescrita do Maloria: desenha os nós que o Rust manda
-// (op4) como vidro fosco — painel translúcido + brilho diagonal +
-// borda clara, sem backdrop-filter (custo zero de GPU extra).
+// (op4) — e os nós locais da tela inicial "Amanhecer no reino" e da
+// criação de reino — como vidro levemente fosco: fundo translúcido
+// em degradê + brilho diagonal + borda clara, sem blur/backdrop-
+// filter por botão (custo controlado: só Graphics em lote).
 //
 // Contrato dos nós (bridge/Rust -> cliente):
 //   { id, kind: "panel"|"button"|"label"|"bar", x, y, w, h,
@@ -116,9 +118,11 @@ export function isMenuScreen(screen: string): boolean {
 
 // ------------------------------------------------------------ vidro
 /**
- * Vidro fosco desenhado: fundo translúcido escuro-quente, brilho
- * diagonal claro, linha de luz no topo e borda dourada fina.
- * Sem backdrop-filter: o "fosco" vem do alpha + brilho.
+ * Vidro levemente fosco desenhado (sem blur caro por botão):
+ * degradê vertical simulado em 3 faixas translúcidas (claro no
+ * topo, cor no meio, sombra embaixo), brilho diagonal, linha de
+ * luz no topo, borda clara e grão fosco esparso determinístico.
+ * Só muda a textura: tamanho/função/alvo de toque intactos.
  */
 function drawGlass(
   g: Graphics, w: number, h: number,
@@ -127,8 +131,15 @@ function drawGlass(
   g.clear();
   const r = Math.min(opts.radius, w / 2, h / 2);
   // sombra suave deslocada
-  g.roundRect(0, 3, w, h, r).fill({ color: 0x140e08, alpha: 0.35 });
+  g.roundRect(0, 3, w, h, r).fill({ color: 0x140e08, alpha: 0.32 });
+  // corpo translúcido + degradê (faixas com alpha, sem gradiente GPU)
   g.roundRect(0, 0, w, h, r).fill({ color: opts.fill, alpha: opts.alpha });
+  g.roundRect(1, 1, w - 2, Math.max(6, h * 0.46), Math.max(4, r - 1))
+    .fill({ color: 0xffffff, alpha: 0.13 });
+  g.roundRect(1, h * 0.34, w - 2, Math.max(6, h * 0.34), 6)
+    .fill({ color: 0xffffff, alpha: 0.05 });
+  g.roundRect(1, h - Math.max(8, h * 0.3), w - 2, Math.max(7, h * 0.3 - 1),
+    Math.max(4, r - 1)).fill({ color: 0x140e08, alpha: 0.16 });
   // brilho diagonal (clipe aproximado por polígono interno)
   const inset = 2;
   g.poly([
@@ -142,11 +153,20 @@ function drawGlass(
     w * 0.66, inset, w - inset - r * 0.4, inset,
     w - inset, inset + r * 0.4, w * 0.46, h - inset, w * 0.38, h - inset,
   ]).fill({ color: 0xffffff, alpha: 0.05 });
-  // luz no topo
+  // grão fosco: pontinhos fixos (hash da posição, sem alocação)
+  const grains = Math.min(18, Math.max(6, Math.floor(w / 26)));
+  for (let i = 0; i < grains; i++) {
+    const gx = 6 + ((i * 67 + Math.floor(w) * 13) % Math.max(12, w - 12));
+    const gy = 5 + ((i * 41 + Math.floor(h) * 7) % Math.max(10, h - 10));
+    g.circle(gx, gy, 1.1).fill({ color: 0xffffff, alpha: 0.07 });
+  }
+  // luz no topo + borda clara de vidro
   g.roundRect(inset + r * 0.5, inset, w - inset * 2 - r, 2, 1)
-    .fill({ color: 0xffffff, alpha: 0.28 });
+    .fill({ color: 0xffffff, alpha: 0.34 });
   g.roundRect(0, 0, w, h, r)
     .stroke({ width: 1.4, color: opts.border, alpha: opts.borderAlpha });
+  g.roundRect(1.5, 1.5, w - 3, h - 3, Math.max(4, r - 1.5))
+    .stroke({ width: 1, color: 0xffffff, alpha: 0.16 });
 }
 
 // ------------------------------------------------------------- item
@@ -400,7 +420,7 @@ export class RewriteUi {
     if (node.kind === "panel") {
       drawGlass(item.bg, w, h, {
         fill: parseColor(obj.bg, 0x2a1f16),
-        alpha: num(obj.alpha, 0.78),
+        alpha: num(obj.alpha, 0.64),
         radius,
         border: GOLD, borderAlpha: 0.45,
       });
@@ -435,7 +455,9 @@ export class RewriteUi {
       const g = item.bg;
       g.clear();
       g.roundRect(0, 0, w, h, Math.min(10, h / 2))
-        .fill({ color: 0x1c140e, alpha: 0.72 });
+        .fill({ color: 0x1c140e, alpha: 0.52 });
+      g.roundRect(1, 1, w - 2, Math.max(4, h * 0.45), 8)
+        .fill({ color: 0xffffff, alpha: 0.10 });
       if (frac > 0) {
         const color = frac < 0.22 ? 0xe05a3c : frac < 0.5 ? 0xe8b84a : 0x8cc868;
         g.roundRect(2, 2, Math.max(6, (w - 4) * frac), h - 4, Math.min(8, h / 2))
@@ -444,7 +466,7 @@ export class RewriteUi {
           .fill({ color: 0xffffff, alpha: 0.18 });
       }
       g.roundRect(0, 0, w, h, Math.min(10, h / 2))
-        .stroke({ width: 1.2, color: 0xffffff, alpha: 0.3 });
+        .stroke({ width: 1.2, color: 0xffffff, alpha: 0.45 });
       item.text.visible = label.length > 0;
       if (label) {
         item.text.style.fill = parseColor(obj.color, CREAM);
@@ -462,7 +484,7 @@ export class RewriteUi {
       if (hasBg) {
         drawGlass(item.bg, w, h, {
           fill: parseColor(obj.bg, 0x241a12),
-          alpha: num(obj.alpha, 0.62),
+          alpha: num(obj.alpha, 0.54),
           radius: Math.min(radius, h / 2),
           border: 0xffffff, borderAlpha: 0.22,
         });
@@ -506,17 +528,17 @@ export class RewriteUi {
     const danger = name.includes("danger") || name.includes("red");
     const wood = name.includes("wood") || name.includes("tab");
     const fill = parseColor(obj.bg,
-      danger ? 0x7a3226
-        : primary ? 0x8a6420
-          : wood ? 0x6e5233
-            : active ? 0x4e6a38
-              : 0x2e3a34);
+      danger ? 0x8a4030
+        : primary ? 0xa87c2a
+          : wood ? 0x7d5f3c
+            : active ? 0x5d7d42
+              : 0x3d4a44);
     drawGlass(item.bg, w, h, {
       fill,
-      alpha: num(obj.alpha, primary || active ? 0.92 : 0.82),
+      alpha: num(obj.alpha, primary || active ? 0.76 : 0.60),
       radius,
       border: active || primary ? GOLD : 0xffffff,
-      borderAlpha: active || primary ? 0.9 : 0.32,
+      borderAlpha: active || primary ? 0.9 : 0.48,
     });
     if (active) {
       item.bg.roundRect(3, 3, w - 6, h - 6, Math.max(6, radius - 3))
@@ -529,7 +551,7 @@ export class RewriteUi {
       item.text.style.fill = parseColor(obj.color, primary ? 0xfff2cf : CREAM);
       item.text.style.fontFamily = "Nunito, system-ui, sans-serif";
       item.text.style.fontWeight = "800";
-      item.text.style.stroke = { color: INK, width: 0, alpha: 0 };
+      item.text.style.stroke = { color: INK, width: 3, alpha: 0.32 };
       fitText(item.text, label, w, h, num(obj.fontSize, h >= 56 ? 17 : 15));
       item.text.position.set(w / 2, h / 2);
     }
@@ -551,7 +573,7 @@ export class RewriteUi {
     fitText(this.nextStepText, label, w, 56, 14.5);
     const h = clamp(this.nextStepText.height + 16, 40, 64);
     drawGlass(this.nextStepBg, w, h, {
-      fill: 0x3a2c14, alpha: 0.82, radius: h / 2,
+      fill: 0x3a2c14, alpha: 0.70, radius: h / 2,
       border: GOLD, borderAlpha: 0.65,
     });
     // marcador dourado à esquerda
@@ -583,7 +605,7 @@ export class RewriteUi {
     fitText(this.toastText, msg, w, 64, 14.5);
     const h = clamp(this.toastText.height + 18, 44, 76);
     drawGlass(this.toastBg, w, h, {
-      fill: 0x241a12, alpha: 0.88, radius: 16,
+      fill: 0x241a12, alpha: 0.78, radius: 16,
       border: GOLD, borderAlpha: 0.4,
     });
     this.toastText.position.set(w / 2, h / 2);
@@ -626,6 +648,329 @@ export class RewriteUi {
   }
 }
 
+// ------------------------------------------- nomes sorteados (dado)
+// Sorteio local de nomes p/ a tela de criação (sem prompt nativo).
+// rng injetável p/ teste; nunca repete o nome atual do campo.
+
+const KINGDOM_START = [
+  "Al", "Bran", "Cor", "Dun", "El", "Fer", "Gal", "Har", "Kel", "Lor",
+  "Mar", "Nor", "Ost", "Pel", "Rav", "Sel", "Tor", "Ver", "Wil", "Yar",
+  "Bel", "Cas", "Dor", "Fal", "Gra", "Hel", "Mir", "Aur", "Fen", "Sol",
+];
+const KINGDOM_MID = ["a", "e", "i", "o", "an", "ar", "en", "er", "ia", "il", "on", "or", "ur", "al", "am"];
+const KINGDOM_END = [
+  "burgo", "campo", "fonte", "porto", "serra", "vale", "ford", "gard",
+  "helm", "mar", "mont", "ria", "stad", "terra", "vik", "lândia",
+];
+const KING_NAMES = [
+  "Aldric", "Beatriz", "Cedric", "Dália", "Eduardo", "Frederico",
+  "Guiomar", "Henrique", "Isabela", "João", "Leonor", "Martim",
+  "Odete", "Ramiro", "Sancha", "Tomás", "Urraca", "Vasco",
+  "Afonso", "Branca", "Dinamene", "Estêvão", "Fernanda", "Gonçalo",
+];
+const KING_EPITHETS = [
+  "o Fundador", "a Sábia", "o Justo", "a Corajosa", "o Sereno",
+  "a Generosa", "o Construtor", "a Paciente", "o Vigilante", "a Justa",
+];
+
+function pick<T>(list: readonly T[], rng: () => number): T {
+  return list[Math.min(list.length - 1, Math.floor(rng() * list.length))]!;
+}
+
+export function randomKingdomName(
+  current = "", rng: () => number = Math.random,
+): string {
+  for (let i = 0; i < 24; i++) {
+    const name = pick(KINGDOM_START, rng) + pick(KINGDOM_MID, rng)
+      + pick(KINGDOM_END, rng);
+    if (name.toLowerCase() !== current.trim().toLowerCase()) return name;
+  }
+  return "Aurora Vale";
+}
+
+export function randomKingName(
+  current = "", rng: () => number = Math.random,
+): string {
+  for (let i = 0; i < 24; i++) {
+    const base = pick(KING_NAMES, rng);
+    const name = rng() < 0.45 ? `${base} ${pick(KING_EPITHETS, rng)}` : base;
+    if (name.toLowerCase() !== current.trim().toLowerCase()) return name;
+  }
+  return "Aldric";
+}
+
+export function randomSeedText(rng: () => number = Math.random): string {
+  return `maloria-${Math.floor(rng() * 90000 + 10000)}`;
+}
+
+// ------------------------------------------ validação local do ghost
+// Espelha as regras óbvias (o Rust continua sendo a autoridade no
+// toque): chunk reivindicado p/ obra/campo, sem sobrepor construção
+// ou campo, sem água (oceano/rio do worldgen). Estrada/cerca podem
+// cruzar o mapa — só o traço curto demais é inválido.
+
+export interface PlacementCheck {
+  kind: "build" | "field" | "road" | "fence" | "demolish";
+  /** Retângulo do ghost (mundo): x,y = canto superior-esquerdo. */
+  x: number; y: number; w: number; h: number;
+  /** Chunk do centro é do jogador? null = desconhecido (não bloqueia). */
+  claimed: boolean | null;
+  /** Água no local (bioma oceano ou rio do worldgen fino). */
+  water: boolean;
+  /** Pegadas existentes (construções/campos) p/ sobreposição. */
+  obstacles: { x: number; y: number; w: number; h: number }[];
+  /** Demolir: há construção ao alcance? */
+  hasTarget?: boolean;
+}
+
+export interface PlacementValidity { ok: boolean; reason: string }
+
+export function placementValidity(c: PlacementCheck): PlacementValidity {
+  if (c.kind === "demolish") {
+    return c.hasTarget
+      ? { ok: true, reason: "" }
+      : { ok: false, reason: "Nada para demolir aqui." };
+  }
+  if (c.kind === "road" || c.kind === "fence") {
+    return Math.max(c.w, c.h) >= 24
+      ? { ok: true, reason: "" }
+      : { ok: false, reason: "Arraste um trecho maior." };
+  }
+  if (c.kind === "field" && (c.w < 36 || c.h < 36)) {
+    return { ok: false, reason: "Campo pequeno demais — arraste mais." };
+  }
+  if (c.claimed === false) {
+    return {
+      ok: false,
+      reason: "Só constrói em chunk reivindicado — abra estrada até lá.",
+    };
+  }
+  if (c.water) {
+    return { ok: false, reason: "Água aqui — escolha terra firme." };
+  }
+  const overlap = c.obstacles.some((o) =>
+    c.x < o.x + o.w && c.x + c.w > o.x && c.y < o.y + o.h && c.y + c.h > o.y);
+  if (overlap) {
+    return { ok: false, reason: "Já há uma construção ou campo aí." };
+  }
+  return { ok: true, reason: "" };
+}
+
+// --------------------------------- tela inicial "Amanhecer no reino"
+// Nós locais (o fundo — céu/castelo/árvores/tochas — é Pixi no
+// renderer): nome dourado, card do mundo salvo, próximo objetivo e
+// menu limpo de vidro fosco. Tela grande: banner do nome no topo e
+// menu centralizado embaixo; celular: título no topo, menu embaixo.
+
+export interface HomeInfo {
+  hasSave: boolean;
+  /** Reino salvo/carregado (card); vazio se ainda não sabemos. */
+  kingdom: string;
+  /** Linha de detalhe do card (era/estação/dia/população). */
+  detail: string;
+  /** Próximo objetivo (state.nextStep) já em texto. */
+  objective: string;
+}
+
+export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
+  const { w, h, safe } = vp;
+  const large = w >= 760;
+  const compact = h < 560;
+  const cx = w / 2;
+  const bw = Math.min(w - safe.left - safe.right - 40, large ? 430 : 360);
+  const x = cx - bw / 2;
+  const titleSize = compact ? 40 : large ? 72 : 56;
+  const titleY = safe.top + (compact ? 10 : large ? h * 0.07 : h * 0.1);
+  const nodes: UiNode[] = [];
+  if (large && !compact) {
+    // banner de vidro atrás do nome, no topo da tela grande
+    const bannerW = Math.min(w - safe.left - safe.right - 80, 680);
+    nodes.push({
+      id: "home-banner", kind: "panel",
+      x: cx - bannerW / 2, y: titleY - 14, w: bannerW, h: 132, label: "",
+    });
+  }
+  nodes.push(
+    {
+      id: "title", kind: "label",
+      x: cx - Math.min(w - safe.left - safe.right - 16, bw + 120) / 2,
+      y: titleY,
+      w: Math.min(w - safe.left - safe.right - 16, bw + 120),
+      h: titleSize + 14,
+      label: "MALORIA",
+      style: { name: "title", fontSize: titleSize, color: "#f2c14e" },
+    },
+    {
+      id: "subtitle", kind: "label",
+      x, y: titleY + titleSize + 16, w: bw, h: 28,
+      label: "Governe um reino. A névoa guarda o mundo.",
+      style: { name: "pill", fontSize: 14 },
+    },
+  );
+  // Menu centralizado embaixo: card do salvo + objetivo + botões.
+  const btnH = compact ? 50 : 58;
+  const gap = compact ? 8 : 12;
+  const cardH = compact ? 64 : 86;
+  const buttons = info.hasSave ? 3 : 1;
+  const menuH = cardH + gap + buttons * btnH + (buttons - 1) * gap;
+  let y = h - safe.bottom - (compact ? 12 : 28) - menuH;
+  nodes.push({
+    id: "home-card", kind: "panel", x, y, w: bw, h: cardH, label: "",
+  });
+  const cardTitle = info.kingdom
+    ? `👑 ${info.kingdom}`
+    : info.hasSave ? "👑 Reino salvo neste aparelho" : "🌅 Nenhum reino fundado ainda";
+  const cardDetail = info.detail
+    || (info.hasSave
+      ? "Continue de onde parou."
+      : "Funde o primeiro reino e abra caminho na névoa.");
+  nodes.push(
+    {
+      id: "home-card-title", kind: "label",
+      x: x + 16, y: y + 6, w: bw - 32, h: 30,
+      label: cardTitle,
+      style: { name: "bold", fontSize: 17, align: "left", color: "#fff2cf" },
+    },
+    {
+      id: "home-card-detail", kind: "label",
+      x: x + 16, y: y + 34, w: bw - 32, h: 24,
+      label: cardDetail,
+      style: { name: "small", fontSize: 13, align: "left" },
+    },
+    {
+      id: "home-objective", kind: "label",
+      x: x + 16, y: y + cardH - 28, w: bw - 32, h: 24,
+      label: `🎯 ${info.objective || "Funde seu reino para começar."}`,
+      style: { name: "small", fontSize: 13, align: "left", color: "#f3d9a0" },
+    },
+  );
+  y += cardH + gap;
+  if (info.hasSave) {
+    nodes.push({
+      id: "continue", kind: "button", x, y, w: bw, h: btnH,
+      label: "▶  Continuar reino", action: "continue", style: "primary",
+    });
+    y += btnH + gap;
+    nodes.push({
+      id: "create", kind: "button", x, y, w: bw, h: btnH,
+      label: "👑  Criar novo reino", action: "screen:create", style: "wood",
+    });
+    y += btnH + gap;
+    nodes.push({
+      id: "load", kind: "button", x, y, w: bw, h: btnH,
+      label: "💾  Carregar save", action: "load", style: "glass",
+    });
+  } else {
+    nodes.push({
+      id: "create", kind: "button", x, y, w: bw, h: btnH,
+      label: "👑  Criar reino", action: "screen:create", style: "primary",
+    });
+  }
+  return nodes;
+}
+
+// ------------------------------------------- tela de criação própria
+// Painel Pixi de vidro fosco; os campos field-* são âncoras p/ os
+// inputs HTML sobrepostos do renderer (teclado virtual do celular,
+// sem window.prompt). Dado 🎲 ao lado de cada nome e da seed.
+// O Rust (op1) só aceita seed/kingdom/king — sem tamanho/dificuldade.
+
+export interface CreateDraft { kingdom: string; king: string; seed: string }
+
+export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
+  const { w, h, safe } = vp;
+  const compact = h < 560;
+  const bw = Math.min(
+    w - safe.left - safe.right - 24, compact ? 760 : 460,
+  );
+  const x = (w - bw) / 2;
+  const fieldH = 52;
+  const diceW = 56;
+  const nodes: UiNode[] = [];
+  const field = (
+    id: string, caption: string, value: string,
+    fx: number, fy: number, fw: number, diceAction: string,
+  ) => {
+    nodes.push({
+      id: `caption-${id.replace("field-", "")}`, kind: "label",
+      x: fx, y: fy, w: fw, h: 24, label: caption,
+      style: { name: "small bold", fontSize: 13, align: "left", color: "#f3d9a0" },
+    });
+    nodes.push({
+      id, kind: "label",
+      x: fx, y: fy + 26, w: fw - diceW - 8, h: fieldH,
+      label: value, style: "glass",
+    });
+    nodes.push({
+      id: `${id}-dice`, kind: "button",
+      x: fx + fw - diceW, y: fy + 26, w: diceW, h: fieldH,
+      label: "🎲", action: diceAction, style: "wood",
+    });
+  };
+  if (compact) {
+    // paisagem/celular deitado: duas colunas, tudo tocável >= 48
+    const panelH = 252;
+    const top = Math.max(safe.top + 8, (h - panelH) / 2);
+    const colW = (bw - 48) / 2;
+    nodes.push({ id: "create-panel", kind: "panel", x, y: top, w: bw, h: panelH, label: "" });
+    nodes.push({
+      id: "create-title", kind: "label",
+      x: x + 16, y: top + 8, w: bw - 90, h: 38, label: "Criar reino",
+      style: { name: "title", fontSize: 26, align: "left" },
+    });
+    nodes.push({
+      id: "create-close", kind: "button",
+      x: x + bw - 64, y: top + 8, w: 52, h: 52,
+      label: "✕", action: "screen:home", style: "danger",
+    });
+    field("field-kingdom", "👑 Nome do reino", draft.kingdom,
+      x + 16, top + 56, colW, "random_name:kingdom");
+    field("field-king", "🤴 Nome do rei/rainha", draft.king,
+      x + 32 + colW, top + 56, colW, "random_name:king");
+    field("field-seed", "🌍 Seed do mundo", draft.seed,
+      x + 16, top + 150, colW, "random_seed");
+    nodes.push({
+      id: "create-confirm", kind: "button",
+      x: x + 32 + colW, y: top + 176, w: colW, h: 56,
+      label: "👑 Fundar reino", action: "create_confirm", style: "primary",
+    });
+    return nodes;
+  }
+  const panelH = 472;
+  const top = clamp(safe.top + h * 0.06, safe.top + 10,
+    Math.max(safe.top + 10, h - safe.bottom - panelH - 10));
+  nodes.push({ id: "create-panel", kind: "panel", x, y: top, w: bw, h: panelH, label: "" });
+  nodes.push({
+    id: "create-title", kind: "label",
+    x: x + 16, y: top + 12, w: bw - 90, h: 42, label: "Criar reino",
+    style: { name: "title", fontSize: 30, align: "left" },
+  });
+  nodes.push({
+    id: "create-close", kind: "button",
+    x: x + bw - 64, y: top + 10, w: 52, h: 52,
+    label: "✕", action: "screen:home", style: "danger",
+  });
+  const fw = bw - 32;
+  field("field-kingdom", "👑 Nome do reino", draft.kingdom,
+    x + 16, top + 70, fw, "random_name:kingdom");
+  field("field-king", "🤴 Nome do rei/rainha", draft.king,
+    x + 16, top + 162, fw, "random_name:king");
+  field("field-seed", "🌍 Seed do mundo (mesma seed, mesmo mundo)", draft.seed,
+    x + 16, top + 254, fw, "random_seed");
+  nodes.push({
+    id: "create-hint", kind: "label",
+    x: x + 16, y: top + 344, w: fw, h: 26,
+    label: "Toque num campo para digitar · 🎲 sorteia",
+    style: { name: "small muted", fontSize: 13 },
+  });
+  nodes.push({
+    id: "create-confirm", kind: "button",
+    x: x + 16, y: top + 382, w: fw, h: 62,
+    label: "👑 Fundar reino", action: "create_confirm", style: "primary",
+  });
+  return nodes;
+}
+
 // -------------------------------------------------- UI de emergência
 // Se op4 falhar (Rust ainda subindo, tela desconhecida), nunca tela
 // preta: home jogável e HUD mínimo locais, mesmos contratos de ação.
@@ -633,37 +978,12 @@ export class RewriteUi {
 export function emergencyHomeNodes(
   vp: ViewportInfo, hasSave: boolean,
 ): UiNode[] {
-  const cx = vp.w / 2;
-  const bw = Math.min(vp.w - 48, 340);
-  const nodes: UiNode[] = [
-    {
-      id: "title", kind: "label",
-      x: cx - bw / 2, y: vp.safe.top + vp.h * 0.16, w: bw, h: 64,
-      label: "MALORIA", style: { name: "title", fontSize: 44 },
-    },
-    {
-      id: "subtitle", kind: "label",
-      x: cx - bw / 2, y: vp.safe.top + vp.h * 0.16 + 66, w: bw, h: 30,
-      label: "Governe seu reino, estação após estação",
-      style: "muted",
-    },
-  ];
-  let y = vp.safe.top + vp.h * 0.16 + 130;
-  if (hasSave) {
-    nodes.push({
-      id: "continue", kind: "button",
-      x: cx - bw / 2, y, w: bw, h: 58,
-      label: "▶  Continuar reino", action: "load", style: "primary",
-    });
-    y += 72;
-  }
-  nodes.push({
-    id: "new", kind: "button",
-    x: cx - bw / 2, y, w: bw, h: 58,
-    label: hasSave ? "Novo reino" : "▶  Jogar — fundar reino",
-    action: "new_game", style: hasSave ? "wood" : "primary",
+  return homeNodes(vp, {
+    hasSave, kingdom: "", detail: "",
+    objective: hasSave
+      ? "Continue o reino salvo."
+      : "Funde seu primeiro reino.",
   });
-  return nodes;
 }
 
 export function emergencyHudNodes(

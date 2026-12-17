@@ -6,9 +6,11 @@
 //     teto de pixels p/ tela grande, resize sem piscar;
 //   - câmera pan/pinça/roda com limites, zoom out liso;
 //   - mundo por chunk (320 un.) assado em textura a partir do atlas
-//     único (textures.ts), bioma determinístico local + campos do
-//     state (geo/exploredChunks/claims), névoa Silent Hill em
-//     camada única que recua perto de capital/estradas/claims;
+//     único (textures.ts); bioma/rio vêm do worldgen fino
+//     (climateAt/biomeAt/riverAt de src/game/worldgen.ts — a mesma
+//     fonte que o Rust porta — com o seedHash do state), nunca de
+//     fórmula local divergente; névoa Silent Hill em camada única
+//     que recua perto de capital/estradas/claims;
 //   - rio animado, construções blocadas com telhado, NPC quadrado
 //     andando, animais menores que humanos, estradas/cercas/muros
 //     com portão, território/fronteira, noite/tochas, partículas —
@@ -20,7 +22,11 @@
 //     toast discreto, autosave periódico;
 //   - UI dos nós Rust (ui.ts) com X fixo, alvos >= 48px, safe-area
 //     e state.nextStep no HUD; se op4 falhar, UI local de emergência
-//     (nunca tela preta).
+//     (nunca tela preta);
+//   - tela inicial "Amanhecer no reino" e criação de reino próprias
+//     em Pixi (céu/castelo/árvores/tochas desenhados, sem imagem;
+//     card do salvo + próximo objetivo; campos com input HTML
+//     sobreposto p/ o teclado virtual, sem window.prompt).
 //
 // Contrato com o integrador/bridge:
 //   startRewrite(root, host) — host.call(op, input) chama o Rust:
@@ -40,13 +46,21 @@ import {
   ParticleContainer, Rectangle, Sprite, Text, Texture,
 } from "pixi.js";
 import {
-  createTileAtlas, tileHash,
+  createTileAtlas, tileForBiome, tileHash,
   type TileAtlas, type TileKind,
 } from "./textures";
 import {
-  RewriteUi, emergencyHomeNodes, emergencyHudNodes, isMenuScreen,
-  type UiNode, type ViewportInfo,
+  RewriteUi, createNodes, emergencyHudNodes, homeNodes, isMenuScreen,
+  nextStepText, placementValidity, randomKingName, randomKingdomName,
+  randomSeedText,
+  type CreateDraft, type UiNode, type ViewportInfo,
 } from "./ui";
+import {
+  biomeAt as worldgenBiomeAt, biomeFromClimate as worldgenBiomeFromClimate,
+  climateAt as worldgenClimateAt,
+  riverAt as worldgenRiverAt, seedHash as worldgenSeedHash,
+  type Biome as WorldgenBiome,
+} from "../game/worldgen";
 
 export interface RewriteHost {
   call(op: number, input: unknown): Promise<any>;
@@ -74,24 +88,6 @@ function hashString(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return (h >>> 0) / 4294967296;
-}
-
-/** Ruído de valor suave (lattice + smoothstep), determinístico. */
-function valueNoise(x: number, y: number, salt: number): number {
-  const xi = Math.floor(x), yi = Math.floor(y);
-  const xf = x - xi, yf = y - yi;
-  const sx = xf * xf * (3 - 2 * xf);
-  const sy = yf * yf * (3 - 2 * yf);
-  const a = tileHash(xi, yi, salt);
-  const b = tileHash(xi + 1, yi, salt);
-  const c = tileHash(xi, yi + 1, salt);
-  const d = tileHash(xi + 1, yi + 1, salt);
-  return lerp(lerp(a, b, sx), lerp(c, d, sx), sy);
-}
-function fbm(x: number, y: number, salt: number): number {
-  return valueNoise(x, y, salt) * 0.55
-    + valueNoise(x * 2.1, y * 2.1, salt + 11) * 0.3
-    + valueNoise(x * 4.3, y * 4.3, salt + 23) * 0.15;
 }
 
 // ------------------------------------------------------- constantes
@@ -125,6 +121,8 @@ class StateView {
   raw: Rec = {};
   homeX = 700; homeY = 470;
   seedNum = 1;
+  /** Hash da seed do worldgen (state.seedHash do Rust): fonte do bioma. */
+  seedHashNum = worldgenSeedHash("maloria");
   season = 0; day = 0; year = 1; totalDays = 0;
   pop = 0; weather = "";
   buildings: BuildingView[] = [];
@@ -138,6 +136,9 @@ class StateView {
   chunkOffsetX = 0; chunkOffsetY = 0; // origem dos índices de chunk
   nextStep: unknown = null;
   kingdomName = "";
+  navRoutes: { role: string; path: [number, number][]; length: number; count: number }[] = [];
+  penPoints: [number, number][] = [];
+  penEnclosed = false;
 
   update(state: unknown): void {
     const s = rec(state);
@@ -155,6 +156,13 @@ class StateView {
     this.seedNum = typeof seedRaw === "number"
       ? Math.abs(Math.floor(seedRaw)) % 100000
       : Math.floor(hashString(String(seedRaw ?? "maloria")) * 100000);
+    // Bioma/rio: seedHash que o Rust gravou no state (mesmo hash do
+    // generate_chunk dele); sem ele, hasheia a seed textual igual.
+    this.seedHashNum = typeof s.seedHash === "number"
+      ? s.seedHash >>> 0
+      : typeof seedRaw === "string" && seedRaw
+        ? worldgenSeedHash(seedRaw)
+        : worldgenSeedHash("maloria");
     this.season = clamp(Math.floor(num(s.season, 0)), 0, 3);
     this.day = Math.floor(num(s.day, 0));
     this.year = Math.floor(num(s.year, 1));
@@ -235,14 +243,14 @@ class StateView {
     this.drawings = drawings;
 
     const herdObj = rec(s.herds ?? s.herd);
-    const enclosed = herdObj.enclosed !== false;
+    const enclosed = rec(herdObj.pen).enclosed !== undefined ? rec(herdObj.pen).enclosed === true : herdObj.enclosed !== false;
     const plural: Record<string, string> = {
       vacas: "vaca", ovelhas: "ovelha", cabras: "cabra",
       porcos: "porco", galinhas: "galinha", cavalos: "cavalo",
     };
     this.herds = enclosed
       ? Object.entries(herdObj)
-        .filter(([k]) => k !== "enclosed")
+        .filter(([k]) => k !== "enclosed" && k !== "pen")
         .map(([k, v]) => [plural[k] ?? k,
           Math.max(0, Math.floor(num(v, 0)))] as [string, number])
         .filter(([, n]) => n > 0)
@@ -251,6 +259,22 @@ class StateView {
     this.jobs = Object.entries(jobs)
       .map(([k, v]) => [k, Math.max(0, Math.floor(num(v, 0)))] as [string, number])
       .filter(([, n]) => n > 0);
+    // Navegação real do Rust: rotas A* por função + pontos do cercado.
+    const nav = rec(s.nav);
+    this.navRoutes = arr(nav.routes).map((r) => {
+      const o = rec(r);
+      const path: [number, number][] = [];
+      for (const pt of arr(o.path)) {
+        if (Array.isArray(pt) && pt.length >= 2) path.push([num(pt[0], 0), num(pt[1], 0)]);
+      }
+      return { role: str(o.role), path, length: num(o.length, 0), count: Math.max(0, Math.floor(num(o.count, 0))) };
+    }).filter((r) => r.path.length >= 2);
+    const pen = rec(herdObj.pen);
+    this.penEnclosed = pen.enclosed === true;
+    this.penPoints = [];
+    for (const pt of arr(pen.points)) {
+      if (Array.isArray(pt) && pt.length >= 2) this.penPoints.push([num(pt[0], 0), num(pt[1], 0)]);
+    }
 
     // Chunks explorados/reivindicados: aceita record ou array,
     // em state.exploredChunks, state.geo.claims ou state.claims.
@@ -373,10 +397,11 @@ class StateView {
 }
 
 // --------------------------------------------------------- mundo
-// Geração local determinística (apresentação): a simulação é do
-// Rust; aqui o bioma nasce da seed + posição, com override do
-// bioma que o Rust mandar em exploredChunks/claims. Rio/lago/mar
-// ancorados na capital para a fundação sempre cair num vale bonito.
+// Apresentação lê o MESMO worldgen que decide a regra: bioma e rio
+// de climateAt/biomeAt/riverAt (src/game/worldgen.ts, port fiel do
+// Rust) com o seedHash do state, no espaço de coordenadas dos
+// chunks do Rust (ponto + offset de chunk). Explored/claims do
+// state mandam em névoa/território, não em inventar bioma.
 
 interface TileInfo { kind: TileKind; tree: import("./textures").TreeKind | null }
 
@@ -524,90 +549,58 @@ class WorldRenderer {
   }
 
   // ------------------------------------------------------ bioma
-  private riverX(y: number, side: number): number {
+  // Fonte única: worldgen fino (climateAt/biomeAt/riverAt) com o
+  // seedHash do state — o mesmo que o Rust usa no generate_chunk.
+  // Coordenadas do worldgen = ponto do renderer + offset de chunk
+  // (na reescrita o offset é 0 e a capital fica na origem).
+
+  /** Bioma que o worldgen decide neste ponto do mapa. */
+  biomeAtPoint(x: number, y: number): WorldgenBiome {
     const s = this.state;
-    const base = side > 0 ? s.homeX + 205 : s.homeX - 305;
-    return base + Math.sin((y - s.homeY) * 0.004 + s.seedNum * 0.01 + side) * 64
-      + (fbm(y * 0.0016, side * 7.3, s.seedNum) - 0.5) * 90;
-  }
-  private waterKindAt(x: number, y: number): TileKind | null {
-    const s = this.state;
-    const seaY = s.homeY + 575 + (fbm(x * 0.0012, 3.7, s.seedNum) - 0.5) * 150;
-    if (y > seaY) return "agua";
-    const lx = (x - (s.homeX - 375)) / 96;
-    const ly = (y - (s.homeY - 220)) / 64;
-    if (lx * lx + ly * ly < 1) return "agua";
-    if (Math.abs(x - this.riverX(y, 1)) < 21) return "agua";
-    if (Math.abs(x - this.riverX(y, -1)) < 18) return "agua";
-    return null;
-  }
-  private nearWater(x: number, y: number): boolean {
-    return Math.abs(x - this.riverX(y, 1)) < 46
-      || Math.abs(x - this.riverX(y, -1)) < 42
-      || y > this.state.homeY + 520;
+    return worldgenBiomeAt(
+      s.seedHashNum, x + s.chunkOffsetX, y + s.chunkOffsetY,
+    );
   }
 
-  tileAt(x: number, y: number, biomeOverride: string): TileInfo {
+  /** Água de regra neste ponto: oceano do bioma ou rio do worldgen. */
+  isWaterAt(x: number, y: number): boolean {
+    const s = this.state;
+    const wx = x + s.chunkOffsetX;
+    const wy = y + s.chunkOffsetY;
+    if (worldgenBiomeAt(s.seedHashNum, wx, wy) === "oceano") return true;
+    return worldgenRiverAt(s.seedHashNum, wx, wy);
+  }
+
+  tileAt(x: number, y: number): TileInfo {
     const s = this.state;
     const h = tileHash(Math.floor(x / TILE), Math.floor(y / TILE), s.seedNum);
     const distHome = Math.hypot(x - s.homeX, y - s.homeY);
-    const water = this.waterKindAt(x, y);
-    if (water) {
-      return { kind: s.season === 3 && h > 0.72 ? "neve" : water, tree: null };
+    const wx = x + s.chunkOffsetX;
+    const wy = y + s.chunkOffsetY;
+    const climate = worldgenClimateAt(s.seedHashNum, wx, wy);
+    const biome = worldgenBiomeFromClimate(climate);
+    // Rio do worldgen (crista fina): amostra 2x2 no tile p/ a linha
+    // não sumir entre centros; oceano/montanha não têm rio (regra).
+    if (biome !== "oceano" && biome !== "montanha") {
+      const r = TILE / 4;
+      if (worldgenRiverAt(s.seedHashNum, wx - r, wy - r)
+        || worldgenRiverAt(s.seedHashNum, wx + r, wy - r)
+        || worldgenRiverAt(s.seedHashNum, wx - r, wy + r)
+        || worldgenRiverAt(s.seedHashNum, wx + r, wy + r)) {
+        return { kind: s.season === 3 && h > 0.8 ? "neve" : "agua", tree: null };
+      }
     }
-    if (distHome < 52) {
-      // praça da fundação: tábuas em xadrez suave
+    if (distHome < 52 && biome !== "oceano") {
+      // praça da fundação: tábuas em xadrez suave (só apresentação)
       const check = (Math.floor(x / TILE) + Math.floor(y / TILE)) % 2 === 0;
       return { kind: check ? "tabuas" : "terra", tree: null };
     }
-    const elev = fbm(x * 0.0011, y * 0.0011, s.seedNum + 101)
-      + clamp((distHome - 950) / 2600, 0, 0.34);
-    const moist = fbm(x * 0.0014 + 40, y * 0.0014, s.seedNum + 202);
-    const temp = 0.52 - (y - s.homeY) / 2600 - elev * 0.42
-      + (fbm(x * 0.002, y * 0.002, s.seedNum + 303) - 0.5) * 0.3;
-    const forest = fbm(x * 0.0022 + 90, y * 0.0022, s.seedNum + 404);
-
-    let kind: TileKind = "grama";
-    const ov = biomeOverride.toLowerCase()
-      .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    if (ov.includes("desert")) kind = "deserto";
-    else if (ov.includes("neve") || ov.includes("tundra") || ov.includes("gel")) kind = "neve";
-    else if (ov.includes("pantano") || ov.includes("brejo")) kind = "pantano";
-    else if (ov.includes("montanh") || ov.includes("pedra")) kind = "pedra";
-    else if (ov.includes("oceano") || ov.includes("mar")) kind = "agua";
-    else if (ov.includes("praia") || ov.includes("areia") || ov.includes("costa")) kind = "areia";
-    else if (ov.includes("floresta")) kind = "grama";
-    else if (elev > 0.86) kind = temp < 0.34 ? "neve" : "pedregulho";
-    else if (elev > 0.74) kind = h > 0.93 ? (h > 0.965 ? "ouro" : "esmeralda") : "pedra";
-    else if (temp < 0.16) kind = "neve";
-    else if (temp > 0.66 && moist < 0.42) kind = "deserto";
-    else if (moist > 0.68 && elev < 0.46) kind = "pantano";
-    else if (this.nearWater(x, y) && elev < 0.5) kind = h > 0.45 ? "areia" : "grama";
-    else if (s.season === 3 && h > 0.55) kind = "neve"; // inverno salpica
-    else if (s.season === 2 && h > 0.8) kind = "terra"; // outono
-
-    // Árvore por bioma/estação (detalhada, do atlas único).
-    let tree: TileInfo["tree"] = null;
-    const clearing = distHome < 185;
-    if (!clearing) {
-      if (kind === "deserto") tree = h < 0.055 ? "cacto" : null;
-      else if (kind === "pantano") tree = h < 0.3 ? "salgueiro" : null;
-      else if (kind === "neve") tree = h < 0.34 ? "pinheiro-neve" : null;
-      else if (kind === "grama" || kind === "terra") {
-        const density = ov.includes("floresta") ? 0.58
-          : forest > 0.56 ? 0.52 : forest > 0.46 ? 0.26 : 0.07;
-        if (h < density) {
-          if (s.season === 2) tree = h < density * 0.75 ? "outono" : "pinheiro";
-          else if (s.season === 3) tree = h < density * 0.55 ? "pinheiro-neve" : "seca";
-          else if (distHome < 460 && h < density * 0.3) tree = "frutifera";
-          else tree = h < density * 0.38 ? "pinheiro" : "carvalho";
-        } else if (s.season !== 3 && distHome >= 185 && distHome < 430
-          && h > 0.965) {
-          tree = "frutifera"; // pomar espontâneo perto da capital
-        }
-      }
-    }
-    return { kind, tree };
+    const info = tileForBiome(
+      biome, climate, s.season, h, distHome >= 185 && distHome < 460,
+    );
+    // Clareira da capital: sem árvore colada nas casas iniciais.
+    if (distHome < 185) info.tree = null;
+    return info;
   }
 
   // ------------------------------------------------------- névoa
@@ -780,7 +773,7 @@ class WorldRenderer {
     return s;
   }
 
-  private bakeChunk(entry: ChunkEntry, biomeOverride: string): void {
+  private bakeChunk(entry: ChunkEntry): void {
     const s = this.state;
     const [ox, oy] = s.chunkOrigin(entry.cx, entry.cy);
     const canvas = document.createElement("canvas");
@@ -794,7 +787,7 @@ class WorldRenderer {
       for (let tx = 0; tx < CHUNK / TILE; tx++) {
         const wx = ox + tx * TILE + TILE / 2;
         const wy = oy + ty * TILE + TILE / 2;
-        const info = this.tileAt(wx, wy, biomeOverride);
+        const info = this.tileAt(wx, wy);
         const f = this.atlas.tiles[info.kind].frame;
         ctx.drawImage(
           atlasCanvas, f.x, f.y, f.width, f.height,
@@ -863,12 +856,13 @@ class WorldRenderer {
     });
     entry.sprite.texture = entry.texture;
     entry.sprite.tint = 0xffffff;
-    entry.bakedSig = this.chunkSig(biomeOverride);
+    entry.bakedSig = this.chunkSig();
   }
 
-  private chunkSig(biomeOverride: string): string {
+  private chunkSig(): string {
     const s = this.state;
-    return `${s.seedNum}|${s.season}|${Math.round(s.homeX)},${Math.round(s.homeY)}|${biomeOverride}`;
+    // Assinatura do terreno assado: seed do worldgen + estação + casa.
+    return `${s.seedHashNum}|${s.season}|${Math.round(s.homeX)},${Math.round(s.homeY)}|${s.chunkOffsetX},${s.chunkOffsetY}`;
   }
 
   /**
@@ -888,7 +882,7 @@ class WorldRenderer {
     const cy1 = Math.floor((viewY + viewH + s.chunkOffsetY) / CHUNK) + 1;
     const centerX = viewX + viewW / 2;
     const centerY = viewY + viewH / 2;
-    const pending: { entry: ChunkEntry; dist: number; biome: string }[] = [];
+    const pending: { entry: ChunkEntry; dist: number }[] = [];
 
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
@@ -914,11 +908,10 @@ class WorldRenderer {
         entry.fogSprite.position.set(ox - 1, oy - 1);
         entry.fogSprite.width = CHUNK + 2;
         entry.fogSprite.height = CHUNK + 2;
-        const biome = s.explored.get(key) ?? "";
         const dist = Math.hypot(ox + CHUNK / 2 - centerX, oy + CHUNK / 2 - centerY);
         const fogStale = entry.fogSig !== String(this.unlockVersion);
-        const terrainStale = entry.bakedSig !== this.chunkSig(biome);
-        if (fogStale || terrainStale) pending.push({ entry, dist, biome });
+        const terrainStale = entry.bakedSig !== this.chunkSig();
+        if (fogStale || terrainStale) pending.push({ entry, dist });
         if (!entry.texture) {
           // placeholder: cor do bioma/névoa, nunca buraco preto
           entry.sprite.texture = this.atlas.util.white;
@@ -938,7 +931,7 @@ class WorldRenderer {
 
     pending.sort((a, b) => a.dist - b.dist);
     let baked = 0;
-    for (const { entry, biome } of pending) {
+    for (const { entry } of pending) {
       if (baked >= BAKE_PER_FRAME) break;
       const [ox, oy] = s.chunkOrigin(entry.cx, entry.cy);
       const fogCenter = this.fogAlphaAt(ox + CHUNK / 2, oy + CHUNK / 2);
@@ -947,18 +940,18 @@ class WorldRenderer {
         baked++;
         if (baked >= BAKE_PER_FRAME) break;
       }
-      if (entry.bakedSig !== this.chunkSig(biome)) {
+      if (entry.bakedSig !== this.chunkSig()) {
         if (fogCenter > 0.92 && !s.explored.has(entry.key)) {
           // sob névoa densa: não assa detalhe (desempenho + mistério);
           // marca como pronto p/ esta assinatura e reassará ao recuar
           // porque unlockVersion muda -> fogStale -> volta à fila.
-          entry.bakedSig = this.chunkSig(biome);
+          entry.bakedSig = this.chunkSig();
           entry.sprite.texture = this.atlas.util.white;
           entry.sprite.tint = 0xaebbc0;
           entry.texture?.destroy(true);
           entry.texture = null;
         } else {
-          this.bakeChunk(entry, biome);
+          this.bakeChunk(entry);
           baked++;
         }
       }
@@ -1366,10 +1359,10 @@ class WorldRenderer {
   /** State novo do Rust: recalcula desbloqueio, chão, obras. */
   onState(state: unknown): void {
     const prevSeason = this.state.season;
-    const prevSeed = this.state.seedNum;
+    const prevSeed = this.state.seedHashNum;
     this.state.update(state);
     this.rebuildUnlock();
-    if (this.state.season !== prevSeason || this.state.seedNum !== prevSeed) {
+    if (this.state.season !== prevSeason || this.state.seedHashNum !== prevSeed) {
       this.invalidateTerrain();
     }
     this.redrawGround();
@@ -1419,10 +1412,33 @@ class WorldRenderer {
       const anchor = anchors[Math.floor(h1 * anchors.length) % anchors.length]!;
       const speed = 0.14 + h2 * 0.12;
       const t = time * speed + h1 * 40;
-      const rx = 46 + h2 * 130;
-      const ry = 26 + h1 * 62;
-      const x = anchor[0] + Math.sin(t) * rx + Math.sin(t * 2.7 + i) * 9;
-      const y = anchor[1] + Math.cos(t * 0.83 + h2 * 6) * ry;
+      let x: number, y: number;
+      const routes = s.navRoutes;
+      if (routes.length > 0) {
+        // Anda ida/volta ao longo da rota A* real da função.
+        const route = routes[i % routes.length]!;
+        const path = route.path;
+        const total = Math.max(1, route.length);
+        const phase = ((time * 26 + h1 * total * 2) % (total * 2));
+        const dist = phase < total ? phase : total * 2 - phase;
+        let acc = 0; x = path[0]![0]; y = path[0]![1];
+        for (let k = 1; k < path.length; k++) {
+          const [ax, ay] = path[k - 1]!; const [bx, by] = path[k]!;
+          const seg = Math.hypot(bx - ax, by - ay);
+          if (acc + seg >= dist) {
+            const f = seg > 0 ? (dist - acc) / seg : 0;
+            x = ax + (bx - ax) * f + (h2 - 0.5) * 10;
+            y = ay + (by - ay) * f + (h1 - 0.5) * 8;
+            break;
+          }
+          acc += seg; x = bx; y = by;
+        }
+      } else {
+        const rx = 46 + h2 * 130;
+        const ry = 26 + h1 * 62;
+        x = anchor[0] + Math.sin(t) * rx + Math.sin(t * 2.7 + i) * 9;
+        y = anchor[1] + Math.cos(t * 0.83 + h2 * 6) * ry;
+      }
       if (!inView(x, y) || this.fogAlphaAt(x, y) > 0.85) continue;
       const moving = Math.abs(Math.cos(t)) > 0.18;
       const swing = moving ? Math.sin(time * 7 + i * 1.7) * 3.2 : 0;
@@ -1457,8 +1473,19 @@ class WorldRenderer {
         const h1 = tileHash(i * 3 + drawn, 41, s.seedNum);
         const h2 = tileHash(i * 5 + drawn, 53, s.seedNum);
         const t = time * (0.05 + h2 * 0.05) + h1 * 30;
-        const x = ax0 + Math.sin(t) * (34 + h1 * 66) + (h2 - 0.5) * 30;
-        const y = ay0 + Math.cos(t * 0.9) * (18 + h2 * 34);
+        let x: number, y: number;
+        if (s.penPoints.length > 0) {
+          // Só dentro do cercado fechado: passeia entre pontos internos.
+          const pts = s.penPoints;
+          const a = pts[Math.floor(h1 * pts.length) % pts.length]!;
+          const b = pts[Math.floor(h2 * pts.length) % pts.length]!;
+          const f = 0.5 + 0.5 * Math.sin(t);
+          x = a[0] + (b[0] - a[0]) * f;
+          y = a[1] + (b[1] - a[1]) * f;
+        } else {
+          x = ax0 + Math.sin(t) * (34 + h1 * 66) + (h2 - 0.5) * 30;
+          y = ay0 + Math.cos(t * 0.9) * (18 + h2 * 34);
+        }
         if (!inView(x, y) || this.fogAlphaAt(x, y) > 0.85) continue;
         const graze = Math.sin(time * 0.6 + i * 2.1) > 0.45;
         const flip = Math.cos(t) < 0 ? -1 : 1;
@@ -1503,27 +1530,273 @@ class WorldRenderer {
     this.redrawLabels(scale);
   }
 
-  /** Correnteza leve do rio (traços andando, teto por zoom). */
-  updateWater(time: number, scale: number, viewY: number, viewH: number): void {
+  /**
+   * Correnteza leve: brilhos andando sobre a água do worldgen
+   * (oceano/rio de isWaterAt), grade com teto de amostras por
+   * quadro — nunca sobre rio inventado pela apresentação.
+   */
+  updateWater(
+    time: number, scale: number,
+    viewX: number, viewY: number, viewW: number, viewH: number,
+  ): void {
     if (time - this.waterAt < 1 / 14) return; // ~14fps basta p/ água
     this.waterAt = time;
     const g = this.waterGfx;
     g.clear();
     if (scale < 0.42) return;
-    const step = scale < 0.8 ? 64 : 44;
-    for (const side of [1, -1]) {
-      for (let y = viewY - 40; y < viewY + viewH + 40; y += step) {
-        const yy = y + ((time * 26) % step);
-        const x = this.riverX(yy, side);
-        if (this.fogAlphaAt(x, yy) > 0.8) continue;
-        const drift = Math.sin(time * 1.4 + yy * 0.02) * 4;
-        g.moveTo(x - 9 + drift, yy).lineTo(x + 3 + drift, yy + 5)
-          .stroke({ width: 2.6, color: 0xffffff, alpha: 0.42 });
-        g.moveTo(x + 2 - drift, yy + step * 0.45)
-          .lineTo(x + 12 - drift, yy + step * 0.45 + 4)
-          .stroke({ width: 2.2, color: 0xbdeaf7, alpha: 0.36 });
+    // passo cresce com a vista: no máximo ~22x16 amostras
+    const step = Math.max(56, viewW / 22, viewH / 16);
+    const x0 = Math.floor(viewX / step) * step;
+    const y0 = Math.floor(viewY / step) * step;
+    for (let y = y0; y < viewY + viewH + step; y += step) {
+      for (let x = x0; x < viewX + viewW + step; x += step) {
+        const h = tileHash(
+          Math.floor(x / step), Math.floor(y / step), this.state.seedNum + 77,
+        );
+        const px = x + h * step * 0.6 + Math.sin(time * 1.3 + h * 9) * 5;
+        const py = y + ((h * 7) % 1) * step * 0.6
+          + ((time * 22 + h * step) % (step * 0.5));
+        if (!this.isWaterAt(px, py)) continue;
+        if (this.fogAlphaAt(px, py) > 0.8) continue;
+        const alpha = 0.22 + 0.2 * Math.abs(Math.sin(time * 1.6 + h * 12));
+        g.moveTo(px - 8, py).lineTo(px + 5, py + 4)
+          .stroke({ width: 2.6, color: 0xffffff, alpha });
+        g.moveTo(px + 1, py + 9).lineTo(px + 11, py + 12)
+          .stroke({ width: 2.2, color: 0xbdeaf7, alpha: alpha * 0.8 });
       }
     }
+  }
+}
+
+// ------------------------------------- tela inicial: Amanhecer no reino
+// Opção 3 do Richard, desenhada em Pixi (sem imagem colocada por
+// cima): céu em degradê de amanhecer, sol nascendo atrás do castelo
+// blocado em silhueta, árvores blocadas do atlas, caminho com
+// tochas acesas (halo tremulante) e chão escuro p/ o menu de vidro
+// fosco respirar. Estático redesenha só no resize; por quadro só a
+// chama/halo das tochas e passarinhos (Graphics único, barato).
+
+const DAWN_SKY: [number, number, number][] = [
+  [0x2e, 0x3a, 0x5c], [0x5c, 0x4a, 0x6e], [0xa8, 0x62, 0x6a],
+  [0xe8, 0x8a, 0x5a], [0xf7, 0xc8, 0x73],
+];
+function skyColor(t: number): number {
+  const seg = clamp(t, 0, 1) * (DAWN_SKY.length - 1);
+  const i = Math.min(DAWN_SKY.length - 2, Math.floor(seg));
+  const f = seg - i;
+  const a = DAWN_SKY[i]!, b = DAWN_SKY[i + 1]!;
+  const r = Math.round(lerp(a[0], b[0], f));
+  const g = Math.round(lerp(a[1], b[1], f));
+  const bl = Math.round(lerp(a[2], b[2], f));
+  return (r << 16) | (g << 8) | bl;
+}
+
+class DawnScene {
+  readonly container = new Container();
+  private gfx = new Graphics();
+  private flameGfx = new Graphics();
+  private trees: Sprite[] = [];
+  private torches: [number, number][] = [];
+  private sig = "";
+  private w = 0;
+  private h = 0;
+
+  constructor(private atlas: TileAtlas) {
+    this.container.addChild(this.gfx, this.flameGfx);
+    this.container.eventMode = "none";
+    this.container.visible = false;
+  }
+
+  draw(w: number, h: number): void {
+    const sig = `${Math.round(w)}x${Math.round(h)}`;
+    if (sig === this.sig) return;
+    this.sig = sig;
+    this.w = w;
+    this.h = h;
+    const g = this.gfx;
+    g.clear();
+    const horizon = h * 0.7;
+    const cx = w / 2;
+    const u = clamp(Math.min(w, h) / 420, 0.72, 1.6); // unidade da cena
+
+    // céu em degradê (faixas) + estrelas sumindo no topo
+    const bands = 26;
+    for (let i = 0; i < bands; i++) {
+      g.rect(0, (horizon * i) / bands, w, horizon / bands + 1)
+        .fill({ color: skyColor(i / (bands - 1)) });
+    }
+    for (let i = 0; i < 42; i++) {
+      const sx = tileHash(i, 7, 31) * w;
+      const sy = tileHash(i, 13, 31) * horizon * 0.34;
+      g.circle(sx, sy, 1.4).fill({
+        color: 0xfff6e0, alpha: 0.5 * (1 - sy / (horizon * 0.34)),
+      });
+    }
+    // sol nascendo: halo + disco atrás do castelo
+    const sunY = horizon - 26 * u;
+    for (const [r, a] of [[190, 0.10], [140, 0.14], [96, 0.18]] as const) {
+      g.circle(cx, sunY, r * u).fill({ color: 0xffd97a, alpha: a });
+    }
+    g.circle(cx, sunY, 52 * u).fill({ color: 0xffe9a8, alpha: 0.95 });
+    g.circle(cx, sunY, 44 * u).fill({ color: 0xfff6d8 });
+
+    // colinas em silhueta (duas camadas)
+    const hill = (base: number, amp: number, color: number, salt: number) => {
+      const pts: number[] = [0, horizon + 4];
+      for (let x = 0; x <= w; x += Math.max(24, w / 18)) {
+        const t = x / w;
+        const y = base - Math.sin(t * Math.PI * 2 + salt) * amp
+          - tileHash(Math.floor(x / 60), salt, 47) * amp * 0.7;
+        pts.push(x, y);
+      }
+      pts.push(w, horizon + 4);
+      g.poly(pts).fill({ color });
+    };
+    hill(horizon - 34 * u, 30 * u, 0x4a4258, 3);
+    hill(horizon - 8 * u, 20 * u, 0x33402e, 9);
+
+    // chão + caminho de terra até o portão
+    g.rect(0, horizon, w, h - horizon).fill({ color: 0x22301f });
+    g.rect(0, horizon, w, 5).fill({ color: 0x3d5230 });
+    g.poly([
+      cx - 26 * u, horizon + 2, cx + 26 * u, horizon + 2,
+      cx + 92 * u, h, cx - 92 * u, h,
+    ]).fill({ color: 0x6e5233, alpha: 0.9 });
+    g.poly([
+      cx - 16 * u, horizon + 2, cx + 16 * u, horizon + 2,
+      cx + 58 * u, h, cx - 58 * u, h,
+    ]).fill({ color: 0x8a6a45, alpha: 0.85 });
+
+    // castelo blocado em silhueta (torres, ameias, janelas acesas)
+    const sil = 0x2c2a3e;
+    const silLight = 0x3a3650;
+    const base = horizon + 6;
+    const keepW = 150 * u, keepH = 150 * u;
+    const tower = (tx: number, tw: number, th: number, roof: number) => {
+      g.rect(tx - tw / 2, base - th, tw, th).fill({ color: sil });
+      g.rect(tx - tw / 2, base - th, tw * 0.32, th).fill({ color: silLight });
+      for (let i = 0; i < 4; i++) {
+        g.rect(tx - tw / 2 + i * (tw / 4) + 2, base - th - 9 * u,
+          tw / 4 - 4, 10 * u).fill({ color: sil });
+      }
+      g.poly([
+        tx - tw * 0.62, base - th - 8 * u,
+        tx, base - th - 8 * u - roof,
+        tx + tw * 0.62, base - th - 8 * u,
+      ]).fill({ color: 0x54383e });
+      // janela acesa
+      g.rect(tx - 4 * u, base - th + 26 * u, 8 * u, 12 * u)
+        .fill({ color: 0xffd97a, alpha: 0.95 });
+    };
+    // muralha lateral + torres dos cantos
+    g.rect(cx - 215 * u, base - 62 * u, 430 * u, 62 * u).fill({ color: sil });
+    for (let i = 0; i < 16; i++) {
+      g.rect(cx - 215 * u + i * 27 * u + 3, base - 72 * u, 14 * u, 11 * u)
+        .fill({ color: sil });
+    }
+    tower(cx - 205 * u, 52 * u, 118 * u, 44 * u);
+    tower(cx + 205 * u, 52 * u, 118 * u, 44 * u);
+    tower(cx - 96 * u, 62 * u, 168 * u, 56 * u);
+    tower(cx + 96 * u, 62 * u, 168 * u, 56 * u);
+    // torre central (keep) + bandeira dourada
+    g.rect(cx - keepW / 2, base - keepH, keepW, keepH).fill({ color: sil });
+    g.rect(cx - keepW / 2, base - keepH, keepW * 0.3, keepH)
+      .fill({ color: silLight });
+    for (let i = 0; i < 6; i++) {
+      g.rect(cx - keepW / 2 + i * (keepW / 6) + 3, base - keepH - 11 * u,
+        keepW / 6 - 6, 12 * u).fill({ color: sil });
+    }
+    g.rect(cx - 2 * u, base - keepH - 58 * u, 4 * u, 50 * u)
+      .fill({ color: 0x1d1b2c });
+    g.poly([
+      cx + 2 * u, base - keepH - 58 * u,
+      cx + 38 * u, base - keepH - 48 * u,
+      cx + 2 * u, base - keepH - 38 * u,
+    ]).fill({ color: 0xe8b84a });
+    for (const [wx, wy] of [[-44, -112], [36, -112], [-14, -76], [20, -44]] as const) {
+      g.rect(cx + wx * u, base + wy * u, 9 * u, 13 * u)
+        .fill({ color: 0xffd97a, alpha: 0.95 });
+    }
+    // portão em arco (escuro, com luz dentro)
+    g.roundRect(cx - 24 * u, base - 58 * u, 48 * u, 58 * u, 20 * u)
+      .fill({ color: 0x17141f });
+    g.roundRect(cx - 15 * u, base - 48 * u, 30 * u, 48 * u, 13 * u)
+      .fill({ color: 0x8a5a2a, alpha: 0.85 });
+
+    // árvores blocadas do atlas em silhueta (fileiras + cantos)
+    for (const t of this.trees) t.visible = false;
+    const kinds = ["pinheiro", "carvalho", "pinheiro", "carvalho"] as const;
+    let ti = 0;
+    const tree = (x: number, y: number, scale: number, tint: number) => {
+      let sp = this.trees[ti];
+      if (!sp) {
+        sp = new Sprite(this.atlas.trees.pinheiro);
+        sp.anchor.set(0.5, 1);
+        this.container.addChildAt(sp, 1);
+        this.trees.push(sp);
+      }
+      ti++;
+      sp.texture = this.atlas.trees[kinds[ti % kinds.length]!];
+      sp.position.set(x, y);
+      sp.width = 44 * u * scale;
+      sp.height = 88 * u * scale;
+      sp.tint = tint;
+      sp.alpha = 0.96;
+      sp.visible = true;
+    };
+    for (let i = 0; i < 14; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const dist = 250 + tileHash(i, 21, 53) * Math.max(120, w * 0.34);
+      tree(cx + side * dist * u * 0.9, horizon + 10 + tileHash(i, 23, 53) * 16,
+        0.75 + tileHash(i, 29, 53) * 0.5, 0x2a3a30);
+    }
+    tree(36 * u, h - 6, 1.7, 0x1d2c22);
+    tree(w - 36 * u, h - 6, 1.7, 0x1d2c22);
+    tree(96 * u, h - 2, 1.25, 0x24382a);
+    tree(w - 96 * u, h - 2, 1.25, 0x24382a);
+
+    // Tochas acesas na muralha e no portão — acima do menu de vidro
+    // (o caminho embaixo fica atrás do card/botões). Chama dinâmica.
+    this.torches = [];
+    for (const [fx, fy] of [[-150, -118], [150, -118], [-42, -88], [42, -88]] as const) {
+      const tx = cx + fx * u;
+      const flameY = base + fy * u;
+      g.rect(tx - 3 * u, flameY + 6 * u, 6 * u, 34 * u).fill({ color: 0x3a2c1e });
+      g.rect(tx - 6 * u, flameY + 2 * u, 12 * u, 8 * u).fill({ color: 0x54383e });
+      this.torches.push([tx, flameY]);
+    }
+    this.flameGfx.clear();
+  }
+
+  /** Chama/halo das tochas + passarinhos — barato, 1 Graphics. */
+  update(time: number): void {
+    if (!this.container.visible) return;
+    const g = this.flameGfx;
+    g.clear();
+    this.torches.forEach(([x, y], i) => {
+      const flicker = 0.88 + Math.sin(time * 9 + i * 2.4) * 0.1
+        + Math.sin(time * 23 + i * 5) * 0.05;
+      g.circle(x, y, 34 * flicker).fill({ color: 0xffb45e, alpha: 0.16 });
+      g.circle(x, y, 19 * flicker).fill({ color: 0xffc873, alpha: 0.22 });
+      const sway = Math.sin(time * 6 + i * 1.9) * 2;
+      g.poly([x - 6, y + 4, x + sway, y - 15 * flicker, x + 6, y + 4])
+        .fill({ color: 0xf28a3c, alpha: 0.95 });
+      g.poly([x - 3, y + 3, x + sway * 0.6, y - 9 * flicker, x + 3, y + 3])
+        .fill({ color: 0xffd97a });
+    });
+    // passarinhos ao longe (dois arcos por ave, deriva lenta)
+    for (let i = 0; i < 4; i++) {
+      const bx = ((tileHash(i, 3, 61) * this.w + time * (9 + i * 2))
+        % (this.w + 80)) - 40;
+      const by = this.h * (0.16 + i * 0.045) + Math.sin(time * 1.4 + i * 2) * 5;
+      const flap = Math.sin(time * 7 + i * 1.7) * 3;
+      g.moveTo(bx - 8, by + flap).lineTo(bx, by).lineTo(bx + 8, by + flap)
+        .stroke({ width: 2, color: 0x2c2a3e, alpha: 0.65 });
+    }
+  }
+
+  destroy(): void {
+    this.container.destroy({ children: true });
   }
 }
 
@@ -1601,16 +1874,112 @@ export async function startRewrite(
   let tool = "select";
   let selected: unknown = null;
   let page = 0;
-  const draft = {
-    kingdom: "Reino Novo", king: "Rei",
-    seed: `maloria-${Math.floor(Math.random() * 90000 + 10000)}`,
+  const draft: CreateDraft = {
+    kingdom: randomKingdomName(),
+    king: randomKingName(),
+    seed: randomSeedText(),
   };
   let destroyed = false;
 
   const ui = new RewriteUi((action, args) => {
     void handleUiAction(action, args);
   });
-  app.stage.addChild(world.world, nightGfx, world.glowWorld, weatherLayer, ui.container);
+  const dawn = new DawnScene(atlas);
+  dawn.draw(viewW(), viewH());
+  app.stage.addChild(
+    world.world, nightGfx, world.glowWorld, dawn.container,
+    weatherLayer, ui.container,
+  );
+
+  // ---- inputs da criação: HTML sobreposto aos campos Pixi, vidro
+  // fosco no mesmo visual; é o teclado virtual do celular que digita
+  // (nunca window.prompt). Fonte 16px evita o zoom automático do iOS.
+  const inputLayer = document.createElement("div");
+  inputLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5";
+  root.appendChild(inputLayer);
+  const fieldInputs = new Map<keyof CreateDraft, HTMLInputElement>();
+  const fieldMeta: [keyof CreateDraft, string, string, number][] = [
+    ["kingdom", "Nome do reino", "words", 32],
+    ["king", "Nome do rei/rainha", "words", 32],
+    ["seed", "Seed do mundo", "none", 48],
+  ];
+  for (const [key, label, capitalize, maxLength] of fieldMeta) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = draft[key];
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
+    input.autocomplete = "off";
+    input.autocapitalize = capitalize;
+    input.spellcheck = false;
+    input.maxLength = maxLength;
+    input.enterKeyHint = key === "seed" ? "go" : "next";
+    input.style.cssText = [
+      "position:absolute", "display:none", "pointer-events:auto",
+      "box-sizing:border-box", "margin:0", "padding:0 14px",
+      "border:1px solid rgba(255,246,224,0.55)", "border-radius:14px",
+      "background:linear-gradient(180deg,rgba(255,255,255,0.20),"
+        + "rgba(255,255,255,0.06) 45%,rgba(20,14,8,0.30))",
+      "box-shadow:inset 0 1px 0 rgba(255,255,255,0.35),"
+        + "0 3px 10px rgba(20,14,8,0.35)",
+      "color:#fff6e0", "font:700 16px Nunito,system-ui,sans-serif",
+      "outline:none", "-webkit-tap-highlight-color:transparent",
+    ].join(";");
+    input.addEventListener("input", () => { draft[key] = input.value; });
+    input.addEventListener("focus", () => {
+      input.style.borderColor = "#e8b84a";
+      input.style.boxShadow = "inset 0 1px 0 rgba(255,255,255,0.4),"
+        + "0 0 0 2px rgba(232,184,74,0.45),0 3px 10px rgba(20,14,8,0.35)";
+    });
+    input.addEventListener("blur", () => {
+      input.style.borderColor = "rgba(255,246,224,0.55)";
+      draft[key] = input.value.trim() || draft[key];
+      input.value = draft[key];
+    });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // espaço/setas são do campo, não do jogo
+      if (e.key === "Enter") {
+        e.preventDefault();
+        draft[key] = input.value.trim() || draft[key];
+        const order: (keyof CreateDraft)[] = ["kingdom", "king", "seed"];
+        const next = order[order.indexOf(key) + 1];
+        if (next) fieldInputs.get(next)?.focus();
+        else void handleUiAction("create_confirm", null);
+      } else if (e.key === "Escape") {
+        input.blur();
+      }
+    });
+    inputLayer.appendChild(input);
+    fieldInputs.set(key, input);
+  }
+  function hideCreateInputs(): void {
+    for (const input of fieldInputs.values()) input.style.display = "none";
+  }
+  /** Posiciona os inputs exatamente sobre os campos field-* Pixi. */
+  function syncCreateInputs(nodes: UiNode[]): void {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    for (const [key] of fieldMeta) {
+      const input = fieldInputs.get(key)!;
+      const node = byId.get(`field-${key}`);
+      if (!node) { input.style.display = "none"; continue; }
+      input.style.display = "block";
+      input.style.left = `${node.x}px`;
+      input.style.top = `${node.y}px`;
+      input.style.width = `${node.w}px`;
+      input.style.height = `${node.h}px`;
+      if (document.activeElement !== input && input.value !== draft[key]) {
+        input.value = draft[key];
+      }
+    }
+  }
+  const isDawnScreen = () => screen === "home" || screen === "create";
+  function syncDawn(): void {
+    const show = isDawnScreen();
+    dawn.container.visible = show;
+    world.world.visible = !show;
+    world.glowWorld.visible = !show;
+    if (show) dawn.draw(viewW(), viewH());
+  }
 
   // Fundo vivo da tela inicial (substituído pelo state real).
   world.onState({
@@ -1704,9 +2073,31 @@ export async function startRewrite(
     }
   }
 
+  const ERA_NAMES = ["Acampamento", "Aldeia", "Vila", "Cidade", "Capital", "Reino"];
+  const SEASON_NAMES = ["Primavera", "Verão", "Outono", "Inverno"];
+  function homeInfo() {
+    const hasSave = safeLoadSave() !== null;
+    const raw = rec(state);
+    const kingdom = state ? str(raw.kingdom ?? raw.kingdomName) : "";
+    let detail = "";
+    if (state && kingdom) {
+      const era = ERA_NAMES[clamp(Math.floor(num(raw.era ?? raw.tier, 0)), 0, 5)];
+      const season = SEASON_NAMES[world.state.season] ?? "";
+      detail = `${era} · ${season}, ano ${world.state.year}, `
+        + `dia ${world.state.day} · ${world.state.pop} habitantes`;
+    }
+    const objective = state
+      ? nextStepText(world.state.nextStep)
+      : hasSave
+        ? "Continue o reino salvo de onde parou."
+        : "Funde seu primeiro reino e abra caminho na névoa.";
+    return { hasSave, kingdom, detail, objective };
+  }
+
   let uiSeq = 0;
   let lastUiAt = 0;
   async function refreshUi(force = false): Promise<void> {
+    if (destroyed) return;
     const now = performance.now();
     if (!force && now - lastUiAt < 650) return;
     lastUiAt = now;
@@ -1717,6 +2108,22 @@ export async function startRewrite(
       nextStep: state ? world.state.nextStep : null,
       hasSave: safeLoadSave() !== null,
     };
+    syncDawn();
+    // Tela inicial e criação são próprias (Pixi local): amanhecer,
+    // card do salvo, objetivo e campos com input sobreposto. O Rust
+    // segue dono de HUD/menus do jogo (op4) e da simulação.
+    if (screen === "home") {
+      hideCreateInputs();
+      ui.setNodes(homeNodes(vp, homeInfo()), vp, meta);
+      return;
+    }
+    if (screen === "create") {
+      const nodes = createNodes(vp, draft);
+      ui.setNodes(nodes, vp, meta);
+      syncCreateInputs(nodes);
+      return;
+    }
+    hideCreateInputs();
     try {
       const result = await withTimeout(host.call(4, {
         state,
@@ -1735,23 +2142,14 @@ export async function startRewrite(
         (n) => n && typeof n === "object",
       ) as UiNode[];
       if (nodes.length === 0) throw new Error("ui vazia");
-      for (const n of nodes) {
-        if (n.id === "field-kingdom") n.label = `Nome do reino: ${draft.kingdom}`;
-        if (n.id === "field-king") n.label = `Nome do rei/rainha: ${draft.king}`;
-        if (n.id === "field-seed") n.label = `Seed do mundo: ${draft.seed}`;
-      }
       ui.setNodes(nodes, vp, meta);
     } catch {
       if (destroyed || seq !== uiSeq) return;
-      // Emergência local: home jogável / HUD mínimo, nunca tela preta.
-      if (screen === "home" || !state) {
-        screen = state ? screen : "home";
-        ui.setNodes(
-          screen === "home"
-            ? emergencyHomeNodes(vp, meta.hasSave)
-            : emergencyHudNodes(vp, speed, tool),
-          vp, { ...meta, screen },
-        );
+      // Emergência local: HUD mínimo jogável, nunca tela preta.
+      if (!state) {
+        screen = "home";
+        syncDawn();
+        ui.setNodes(homeNodes(vp, homeInfo()), vp, { ...meta, screen });
       } else {
         if (isMenuScreen(screen)) screen = "game";
         ui.setNodes(emergencyHudNodes(vp, speed, tool), vp,
@@ -1780,12 +2178,14 @@ export async function startRewrite(
 
   async function doNewGame(args: unknown): Promise<void> {
     const a = rec(args);
+    // Campo vazio não trava a fundação: sorteia um nome/seed.
+    const kingdom = str(a.kingdom ?? a.kingdomName).trim()
+      || randomKingdomName();
+    const king = str(a.king ?? a.kingName).trim() || randomKingName();
+    const seed = str(a.seed).trim() || randomSeedText();
+    hideCreateInputs();
     await enqueue(async () => {
-      const result = await host.call(1, {
-        seed: a.seed ?? String(Date.now()),
-        kingdom: str(a.kingdom ?? a.kingdomName, "Reino Novo"),
-        king: str(a.king ?? a.kingName, "Rei"),
-      });
+      const result = await host.call(1, { seed, kingdom, king });
       adoptState(rec(result).state ?? result);
     });
     screen = "game";
@@ -1796,6 +2196,26 @@ export async function startRewrite(
     ui.toast("Reino fundado. Boa sorte, majestade!");
     await refreshUi(true);
     void doSave(true);
+  }
+
+  /**
+   * Espia o save no boot (op6 em silêncio) p/ o card da tela inicial
+   * mostrar reino/objetivo reais. Não avança o tempo nem salva por
+   * cima; se o save não abrir, a home mostra o card genérico.
+   */
+  async function peekSavedWorld(): Promise<void> {
+    if (state) return;
+    const save = safeLoadSave();
+    if (!save) return;
+    try {
+      await withTimeout(enqueue(async () => {
+        const result = await host.call(6, { save });
+        adoptState(rec(result).state ?? result);
+      }), 3500);
+      centerHome(viewW() < 600 ? 0.78 : 0.95);
+    } catch {
+      state = null; // save ilegível: home genérica, Continuar avisa
+    }
   }
 
   async function doLoad(): Promise<void> {
@@ -1878,13 +2298,19 @@ export async function startRewrite(
       return;
     }
     if (action.startsWith("field:")) {
+      // Toque no campo Pixi foca o input HTML sobreposto (teclado
+      // virtual do celular) — sem window.prompt.
       const id = action.slice("field:".length);
-      const key = id === "field-kingdom" ? "kingdom"
+      const key: keyof CreateDraft = id === "field-kingdom" ? "kingdom"
         : id === "field-king" ? "king" : "seed";
-      const label = key === "kingdom" ? "Nome do reino"
-        : key === "king" ? "Nome do rei/rainha" : "Seed do mundo";
-      const value = window.prompt(label, draft[key]);
-      if (value && value.trim()) draft[key] = value.trim();
+      if (screen !== "create") await setScreen("create");
+      fieldInputs.get(key)?.focus();
+      return;
+    }
+    if (action.startsWith("random_name:")) {
+      const key = action.slice("random_name:".length);
+      if (key === "kingdom") draft.kingdom = randomKingdomName(draft.kingdom);
+      else if (key === "king") draft.king = randomKingName(draft.king);
       await refreshUi(true);
       return;
     }
@@ -1946,16 +2372,24 @@ export async function startRewrite(
         await doLoad().catch(() => ui.toast("Save não abriu."));
         return;
       case "new_game":
-        await doNewGame(args).catch(() => ui.toast("Não consegui fundar o reino."));
+        // Sem nomes/seed explícitos, abre a tela de criação própria.
+        if (a.kingdom || a.kingdomName || a.seed) {
+          await doNewGame(args).catch(() => ui.toast("Não consegui fundar o reino."));
+        } else {
+          await setScreen("create");
+        }
         return;
       case "random_seed":
-        draft.seed = `maloria-${Math.floor(Math.random() * 90000 + 10000)}`;
-        ui.toast(`Seed: ${draft.seed}`);
+        draft.seed = randomSeedText();
         await refreshUi(true);
         return;
-      case "create_confirm":
+      case "create_confirm": {
+        for (const [key, input] of fieldInputs) {
+          draft[key] = input.value.trim() || draft[key];
+        }
         await doNewGame(draft).catch(() => ui.toast("Não consegui fundar o reino."));
         return;
+      }
       case "noop":
         return;
       default:
@@ -2079,6 +2513,7 @@ export async function startRewrite(
   canvas.addEventListener("pointerdown", (e) => {
     const [x, y] = canvasPos(e);
     if (ui.hitTest(x, y)) return; // botão Pixi cuida do toque
+    if (isDawnScreen()) return; // amanhecer: sem câmera/toque no mundo
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x, y });
     dragMoved = 0;
@@ -2144,7 +2579,7 @@ export async function startRewrite(
       void finishStroke();
     } else if (dragStart && dragMoved <= 8
       && performance.now() - dragStart.t < 600
-      && !ui.hitTest(x, y) && screen !== "home") {
+      && !ui.hitTest(x, y) && !isDawnScreen()) {
       const [wx, wy] = screenToWorld(x, y);
       void tapWorld(wx, wy);
     }
@@ -2154,6 +2589,7 @@ export async function startRewrite(
   canvas.addEventListener("pointercancel", endPointer);
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
+    if (isDawnScreen()) return;
     const [x, y] = canvasPos(e as unknown as PointerEvent);
     const before = screenToWorld(x, y);
     cam.scale = clamp(
@@ -2172,6 +2608,8 @@ export async function startRewrite(
 
   const onKey = (e: KeyboardEvent) => {
     if (destroyed) return;
+    // Digitando num campo da criação: teclas são do input.
+    if (e.target instanceof HTMLInputElement) return;
     const pan = 90 / cam.scale;
     if (e.key === " ") {
       e.preventDefault();
@@ -2194,6 +2632,61 @@ export async function startRewrite(
   window.addEventListener("keydown", onKey);
 
   // ------------------------------------------------- ghost/seleção
+  // Ghost pintado conforme a validação local (placementValidity):
+  // verde/dourado = pode, vermelho + X = não pode (chunk alheio,
+  // água do worldgen, sobreposição). O toque continua indo p/ o
+  // Rust, que é a autoridade final e explica a recusa.
+  // Validação autoritativa do Rust (op 7) com cache por célula de
+  // 10 un.: o ghost pinta verde/vermelho pelo Rust, sem chamar a
+  // cada quadro. Enquanto a resposta não vem, usa a checagem local.
+  const validateCache = new Map<string, boolean>();
+  function rustValidate(type: string, x: number, y: number): boolean | null {
+    const key = `${type}:${Math.round(x / 10)}:${Math.round(y / 10)}:${world.state.totalDays}`;
+    const hit = validateCache.get(key);
+    if (hit !== undefined) return hit;
+    if (validateCache.size > 400) validateCache.clear();
+    validateCache.set(key, true); // placeholder otimista até responder
+    void host.call(7, { state, type, x, y })
+      .then((r: any) => { validateCache.set(key, r?.ok === true); })
+      .catch(() => { validateCache.delete(key); });
+    return null;
+  }
+  function ghostCheck(
+    kind: "build" | "field" | "road" | "fence" | "demolish",
+    x: number, y: number, w: number, h: number,
+  ) {
+    const s = world.state;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    let claimed: boolean | null = null;
+    if (s.claims.length > 0) {
+      const key = s.chunkKeyAt(cx, cy);
+      claimed = s.claims.some((c) =>
+        `${c.cx},${c.cy}` === key
+        && (c.owner === "1" || c.owner === "coroa"
+          || c.owner === "player" || c.owner === s.kingdomName));
+    }
+    const insetX = Math.min(14, w / 4);
+    const insetY = Math.min(14, h / 4);
+    const water = world.isWaterAt(cx, cy)
+      || world.isWaterAt(x + insetX, y + insetY)
+      || world.isWaterAt(x + w - insetX, y + insetY)
+      || world.isWaterAt(x + insetX, y + h - insetY)
+      || world.isWaterAt(x + w - insetX, y + h - insetY);
+    const obstacles = [
+      ...s.buildings.map((b) => {
+        const [bw] = buildingSize(b.type, b.level);
+        return { x: b.x - bw / 2, y: b.y - 34, w: bw, h: 40 };
+      }),
+      ...s.fields.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h })),
+    ];
+    return placementValidity({
+      kind, x, y, w, h, claimed, water, obstacles,
+      hasTarget: kind === "demolish"
+        ? nearestBuilding(cx, cy) !== null : undefined,
+    });
+  }
+
   function drawGhost(time: number): void {
     const g = world.ghostGfx;
     g.clear();
@@ -2205,44 +2698,69 @@ export async function startRewrite(
       g.circle(sel.x, sel.y - 14, 50 * pulse)
         .stroke({ width: 1.6, color: 0xfff6e0, alpha: 0.6 });
     }
-    if (!pointerWorld || screen === "home") return;
+    if (!pointerWorld || screen !== "game") return;
     const [x, y] = pointerWorld;
+    const cross = (cx: number, cy: number, r: number) => {
+      g.moveTo(cx - r, cy - r).lineTo(cx + r, cy + r)
+        .stroke({ width: 5, color: 0xe05a3c, alpha: 0.95 });
+      g.moveTo(cx + r, cy - r).lineTo(cx - r, cy + r)
+        .stroke({ width: 5, color: 0xe05a3c, alpha: 0.95 });
+    };
     if (tool.startsWith("build:")) {
       const type = tool.slice("build:".length);
       const [w, h] = buildingSize(type, 1);
+      // valida a pegada na base (não o telhado alto do desenho)
+      const local = ghostCheck("build", x - w / 2, y - 34, w, 40);
+      const rust = rustValidate(type, x, y);
+      const check = rust === null ? local : { ...local, ok: rust && local.ok };
+      const fill = check.ok ? 0x8cc868 : 0xe05a3c;
+      const border = check.ok ? 0xe8b84a : 0xe05a3c;
       g.roundRect(x - w / 2, y - h, w, h, 6)
-        .fill({ color: 0x8cc868, alpha: 0.34 });
+        .fill({ color: fill, alpha: check.ok ? 0.34 : 0.42 });
       g.roundRect(x - w / 2, y - h, w, h, 6)
-        .stroke({ width: 3, color: 0xe8b84a, alpha: 0.95 });
+        .stroke({ width: 3, color: border, alpha: 0.95 });
       g.poly([x - w * 0.58, y - h * 0.62, x, y - h - 12, x + w * 0.58, y - h * 0.62])
-        .fill({ color: 0xc05a34, alpha: 0.5 });
+        .fill({ color: check.ok ? 0xc05a34 : 0x8a2a1e, alpha: 0.5 });
+      if (!check.ok) cross(x, y - h / 2, Math.min(18, w / 3));
     } else if (tool === "demolish") {
-      g.circle(x, y, 30).stroke({ width: 3, color: 0xe05a3c, alpha: 0.95 });
-      g.moveTo(x - 16, y - 16).lineTo(x + 16, y + 16)
-        .stroke({ width: 5, color: 0xe05a3c });
-      g.moveTo(x + 16, y - 16).lineTo(x - 16, y + 16)
-        .stroke({ width: 5, color: 0xe05a3c });
+      const check = ghostCheck("demolish", x - 30, y - 30, 60, 60);
+      const color = check.ok ? 0xe05a3c : 0x9a8a72;
+      g.circle(x, y, 30).stroke({ width: 3, color, alpha: 0.95 });
+      if (check.ok) cross(x, y, 16);
     }
     if (stroke && stroke.length > 0) {
       if (tool === "field" && strokeStart) {
         const end = stroke[stroke.length - 1]!;
         const x0 = Math.min(strokeStart[0], end[0]);
         const y0 = Math.min(strokeStart[1], end[1]);
-        g.roundRect(x0, y0, Math.abs(end[0] - strokeStart[0]),
-          Math.abs(end[1] - strokeStart[1]), 6)
-          .fill({ color: 0x8cc868, alpha: 0.3 });
-        g.roundRect(x0, y0, Math.abs(end[0] - strokeStart[0]),
-          Math.abs(end[1] - strokeStart[1]), 6)
-          .stroke({ width: 3, color: 0xe8b84a });
+        const w = Math.abs(end[0] - strokeStart[0]);
+        const h = Math.abs(end[1] - strokeStart[1]);
+        const check = ghostCheck("field", x0, y0, w, h);
+        const fill = check.ok ? 0x8cc868 : 0xe05a3c;
+        g.roundRect(x0, y0, w, h, 6).fill({ color: fill, alpha: 0.32 });
+        g.roundRect(x0, y0, w, h, 6)
+          .stroke({ width: 3, color: check.ok ? 0xe8b84a : 0xe05a3c });
+        if (!check.ok && w > 30 && h > 30) cross(x0 + w / 2, y0 + h / 2, 16);
       } else {
+        const xs = stroke.map(([px]) => px);
+        const ys = stroke.map(([, py]) => py);
+        const kind = tool === "road" ? "road" : "fence";
+        const check = ghostCheck(
+          kind, Math.min(...xs), Math.min(...ys),
+          Math.max(...xs) - Math.min(...xs),
+          Math.max(...ys) - Math.min(...ys),
+        );
         g.moveTo(stroke[0]![0], stroke[0]![1]);
         for (const [px, py] of stroke.slice(1)) g.lineTo(px, py);
         g.stroke({
           width: tool === "road" ? 20 : 7,
-          color: tool === "road" ? 0xd8bc8a : 0xa87e52, alpha: 0.85,
+          color: !check.ok ? 0xe05a3c
+            : tool === "road" ? 0xd8bc8a : 0xa87e52,
+          alpha: 0.85,
         });
         for (const [px, py] of stroke) {
-          g.circle(px, py, 5).fill({ color: 0xe8b84a });
+          g.circle(px, py, 5)
+            .fill({ color: check.ok ? 0xe8b84a : 0xe05a3c });
         }
       }
     }
@@ -2370,9 +2888,17 @@ export async function startRewrite(
     const hour = Number.isFinite(hourRaw)
       ? (hourRaw + dayPhase * 2) % 24
       : (8 + dayPhase * 24) % 24;
-    const nightAlpha = screen === "home" ? 0 : nightAlphaFor(hour);
+    const nightAlpha = isDawnScreen() ? 0 : nightAlphaFor(hour);
     drawNight(nightAlpha, hour);
 
+    if (isDawnScreen()) {
+      // Amanhecer: só chama das tochas + clima leve; mundo dorme
+      // (sem assar chunk nem entidade atrás do menu).
+      dawn.update(elapsed);
+      updateWeather(dt, elapsed, 0.4);
+      ui.update(now);
+      return;
+    }
     applyCamera();
     const viewWorldW = viewW() / cam.scale;
     const viewWorldH = viewH() / cam.scale;
@@ -2382,7 +2908,7 @@ export async function startRewrite(
     world.updateEntities(
       elapsed, cam.scale, nightAlpha, viewX, viewY, viewWorldW, viewWorldH,
     );
-    world.updateWater(elapsed, cam.scale, viewY, viewWorldH);
+    world.updateWater(elapsed, cam.scale, viewX, viewY, viewWorldW, viewWorldH);
     drawGhost(elapsed);
     updateWeather(dt, elapsed, nightAlpha);
     ui.update(now);
@@ -2399,6 +2925,7 @@ export async function startRewrite(
     // sem piscar: mesmo canvas, só backing/transform mudam
     app.renderer.resize(w, h, resolutionFor(w, h));
     lastNightKey = "";
+    dawn.draw(w, h);
     applyCamera();
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => { void refreshUi(true); }, 140);
@@ -2425,11 +2952,15 @@ export async function startRewrite(
     window.removeEventListener("orientationchange", onResize);
     window.removeEventListener("keydown", onKey);
     document.removeEventListener("visibilitychange", onVisibility);
+    inputLayer.remove();
+    dawn.destroy();
     ui.destroy();
     atlas.destroy();
     try { app.destroy(true, { children: true }); } catch { /* já caiu */ }
   };
 
+  // Card da home com reino/objetivo reais (espiada silenciosa).
+  await peekSavedWorld();
   await refreshUi(true);
   // Contrato é Promise<void>; devolver o dispose como bônus p/ o
   // main.ts conseguir limpar num re-boot no mesmo root.

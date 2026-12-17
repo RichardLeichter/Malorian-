@@ -489,3 +489,77 @@ export function createTileAtlas(): TileAtlas {
 export function tileBaseColor(kind: TileKind): number {
   return parseInt(TILE_TONES[kind][0].slice(1), 16);
 }
+
+// ------------------------------------- bioma (worldgen) -> apresentação
+// O bioma quem decide é o worldgen fino (climateAt/biomeAt/riverAt
+// de src/game/worldgen.ts, port fiel do Rust): aqui só traduzimos o
+// bioma já decidido p/ tile/árvore do atlas. Nenhuma fórmula de
+// clima/bioma mora neste arquivo — apresentação nunca diverge da
+// regra porque lê a mesma fonte.
+
+export type WorldgenBiome =
+  | "planicie" | "floresta" | "pantano" | "deserto"
+  | "tundra" | "montanha" | "costa" | "oceano";
+
+export interface BiomeClimate { elev: number; moisture: number; temp: number }
+
+/**
+ * Tile + árvore de um ponto, dado o bioma do worldgen.
+ * `h` = hash determinístico do tile (0..1) p/ variação/minério;
+ * `season` 0..3 (3 = inverno, só salpica neve visual);
+ * `nearHome` libera frutífera no pomar da capital.
+ */
+export function tileForBiome(
+  biome: WorldgenBiome, climate: BiomeClimate,
+  season: number, h: number, nearHome = false,
+): { kind: TileKind; tree: TreeKind | null } {
+  switch (biome) {
+    case "oceano":
+      // mar do worldgen; inverno gelado só salpica gelo visual
+      return {
+        kind: season === 3 && climate.temp < 0.25 && h > 0.62 ? "neve" : "agua",
+        tree: null,
+      };
+    case "costa":
+      return { kind: "areia", tree: h < 0.02 ? "carvalho" : null };
+    case "montanha": {
+      const kind: TileKind = climate.elev >= 0.86
+        ? (h > 0.45 ? "neve" : "pedregulho")
+        : h > 0.965 ? "esmeralda" : h > 0.93 ? "ouro" : "pedra";
+      return {
+        kind,
+        tree: climate.elev < 0.8 && h < 0.1 ? "pinheiro" : null,
+      };
+    }
+    case "tundra":
+      return { kind: "neve", tree: h < 0.3 ? "pinheiro-neve" : null };
+    case "pantano":
+      return { kind: "pantano", tree: h < 0.3 ? "salgueiro" : null };
+    case "deserto":
+      return { kind: "deserto", tree: h < 0.055 ? "cacto" : null };
+    case "floresta": {
+      const kind: TileKind = season === 3 && h > 0.88 ? "neve" : "grama";
+      let tree: TreeKind | null = null;
+      if (h < 0.55) {
+        tree = season === 2 ? (h < 0.42 ? "outono" : "pinheiro")
+          : season === 3 ? (h < 0.3 ? "pinheiro-neve" : "seca")
+            : h < 0.21 ? "pinheiro" : "carvalho";
+      }
+      return { kind, tree };
+    }
+    case "planicie":
+    default: {
+      const kind: TileKind = season === 3 && h > 0.9 ? "neve"
+        : season === 2 && h > 0.82 ? "terra" : "grama";
+      let tree: TreeKind | null = null;
+      if (h < 0.09) {
+        tree = season === 3 ? "seca"
+          : season === 2 ? "outono"
+            : nearHome && h < 0.05 ? "frutifera" : "carvalho";
+      } else if (nearHome && season !== 3 && h > 0.965) {
+        tree = "frutifera"; // pomar espontâneo perto da capital
+      }
+      return { kind, tree };
+    }
+  }
+}

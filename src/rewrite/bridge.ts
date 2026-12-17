@@ -141,10 +141,10 @@ function opLabel(op: number): string {
 }
 
 function assertValidCall(op: number, input: unknown): void {
-  if (!Number.isInteger(op) || op < 1 || op > 6) {
+  if (!Number.isInteger(op) || op < 1 || op > 7) {
     throw new RewriteBridgeError(
       "invalid-op",
-      `Operação inválida (${String(op)}). Use 1=new, 2=tick, 3=action, 4=ui, 5=save, 6=load.`,
+      `Operação inválida (${String(op)}). Use 1=new, 2=tick, 3=action, 4=ui, 5=save, 6=load, 7=validate.`,
       { op: typeof op === "number" ? op : null },
     );
   }

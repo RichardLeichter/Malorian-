@@ -58,6 +58,17 @@ import {
   type SaveStorage,
 } from "../src/rewrite/save";
 
+import {
+  createNodes,
+  homeNodes,
+  placementValidity,
+  randomKingName,
+  randomKingdomName,
+  randomSeedText,
+  type ViewportInfo,
+} from "../src/rewrite/ui";
+import { tileForBiome } from "../src/rewrite/textures";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function memoryStorage(): SaveStorage & { map: Map<string, string> } {
@@ -247,7 +258,7 @@ describe("ponte serial Rust/WASM (fila, timeout, erro claro)", () => {
   it("op inválida e entrada não-JSON são recusadas sem chamar o núcleo", async () => {
     const gameCall = vi.fn(async () => ({ ok: true }));
     const bridge = createRewriteBridge({ init: async () => true, gameCall });
-    for (const op of [0, 7, 1.5, Number.NaN]) {
+    for (const op of [0, 8, 1.5, Number.NaN]) {
       await expect(bridge.call(op, {})).rejects.toMatchObject({ code: "invalid-op" });
     }
     const circular: Record<string, unknown> = {};
@@ -725,5 +736,141 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
     const loaded = await bridge.call(GameOp.Load, { save: restored });
     expect(stateOf(loaded)).toBeTruthy();
     expect(payloadBytes(stateOf(loaded))).toBeGreaterThan(2);
+  });
+});
+
+
+// ---------------------------------- interface: amanhecer/criação/ghost
+describe("interface Pixi (amanhecer, criação, vidro, ghost, bioma)", () => {
+  const vp = (w: number, h: number): ViewportInfo => ({
+    w, h, dpr: 2, mobile: w < 700, tablet: w >= 700 && w < 1200,
+    safe: { top: 0, right: 0, bottom: 0, left: 0 },
+  });
+  const screens: [number, number][] = [
+    [390, 844], [834, 1112], [1440, 900], [844, 390], [360, 640],
+  ];
+
+  it("home Amanhecer: card do salvo, objetivo, menu embaixo, alvos >=48", () => {
+    for (const [w, h] of screens) {
+      const nodes = homeNodes(vp(w, h), {
+        hasSave: true, kingdom: "Aurora Vale",
+        detail: "Vila · Primavera, ano 2, dia 10 · 80 habitantes",
+        objective: "Abra o mercado — excedente vira ouro.",
+      });
+      const byId = new Map(nodes.map((n) => [n.id, n]));
+      expect(byId.get("title")?.label).toBe("MALORIA");
+      expect(byId.get("home-card-title")?.label).toContain("Aurora Vale");
+      expect(byId.get("home-objective")?.label).toContain("Abra o mercado");
+      for (const node of nodes) {
+        expect(node.x, `${w}x${h}/${node.id}`).toBeGreaterThanOrEqual(0);
+        expect(node.x + node.w, `${w}x${h}/${node.id}`).toBeLessThanOrEqual(w);
+        expect(node.y + node.h, `${w}x${h}/${node.id}`).toBeLessThanOrEqual(h);
+        if (node.kind === "button") expect(node.h).toBeGreaterThanOrEqual(48);
+      }
+      // menu centralizado na metade de baixo
+      expect(byId.get("continue")!.y).toBeGreaterThan(h / 2);
+      expect(byId.get("create")?.action).toBe("screen:create");
+    }
+    // tela grande: banner do nome no topo
+    const large = homeNodes(vp(1440, 900), {
+      hasSave: false, kingdom: "", detail: "", objective: "",
+    });
+    expect(large.some((n) => n.id === "home-banner")).toBe(true);
+    expect(large.some((n) => n.id === "continue")).toBe(false);
+  });
+
+  it("criação própria: campos, dado de nomes/seed, confirmar, sem corte", () => {
+    const draft = { kingdom: "Aurora Vale", king: "Aldric", seed: "maloria-12345" };
+    for (const [w, h] of screens) {
+      const nodes = createNodes(vp(w, h), draft);
+      const byId = new Map(nodes.map((n) => [n.id, n]));
+      for (const id of ["field-kingdom", "field-king", "field-seed"]) {
+        expect(byId.get(id)?.h, `${w}x${h}/${id}`).toBeGreaterThanOrEqual(48);
+      }
+      expect(byId.get("field-kingdom-dice")?.action).toBe("random_name:kingdom");
+      expect(byId.get("field-king-dice")?.action).toBe("random_name:king");
+      expect(byId.get("field-seed-dice")?.action).toBe("random_seed");
+      expect(byId.get("create-confirm")?.action).toBe("create_confirm");
+      expect(byId.get("create-close")?.action).toBe("screen:home");
+      for (const node of nodes) {
+        expect(node.x, `${w}x${h}/${node.id}`).toBeGreaterThanOrEqual(0);
+        expect(node.x + node.w, `${w}x${h}/${node.id}`).toBeLessThanOrEqual(w);
+        expect(node.y + node.h, `${w}x${h}/${node.id}`).toBeLessThanOrEqual(h);
+        if (node.kind === "button") expect(node.h).toBeGreaterThanOrEqual(48);
+      }
+    }
+  });
+
+  it("dado sorteia nomes/seed novos (nunca repete o atual)", () => {
+    let seed = 42;
+    const rng = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const kingdom = randomKingdomName("", rng);
+    expect(kingdom.length).toBeGreaterThan(3);
+    expect(randomKingdomName(kingdom, rng)).not.toBe(kingdom);
+    const king = randomKingName("", rng);
+    expect(king.length).toBeGreaterThan(2);
+    expect(randomKingName(king, rng)).not.toBe(king);
+    expect(randomSeedText(rng)).toMatch(/^maloria-\d{5}$/);
+  });
+
+  it("ghost: válido só em chunk seu, terra firme, sem sobrepor", () => {
+    const base = {
+      kind: "build" as const, x: 0, y: 0, w: 56, h: 40,
+      claimed: true, water: false, obstacles: [],
+    };
+    expect(placementValidity(base).ok).toBe(true);
+    expect(placementValidity({ ...base, claimed: false }).ok).toBe(false);
+    expect(placementValidity({ ...base, water: true }).reason).toContain("Água");
+    expect(placementValidity({
+      ...base, obstacles: [{ x: 20, y: 10, w: 56, h: 40 }],
+    }).ok).toBe(false);
+    expect(placementValidity({
+      ...base, obstacles: [{ x: 200, y: 200, w: 56, h: 40 }],
+    }).ok).toBe(true);
+    expect(placementValidity({
+      ...base, kind: "field", w: 20, h: 80,
+    }).ok).toBe(false);
+    expect(placementValidity({
+      ...base, kind: "road", w: 400, h: 10, claimed: false, water: true,
+    }).ok).toBe(true); // estrada expande: cruza névoa/água
+    expect(placementValidity({
+      ...base, kind: "demolish", hasTarget: false,
+    }).ok).toBe(false);
+  });
+
+  it("bioma do worldgen vira tile/árvore sem fórmula paralela", () => {
+    const climate = { elev: 0.5, moisture: 0.5, temp: 0.5 };
+    expect(tileForBiome("oceano", climate, 0, 0.5).kind).toBe("agua");
+    expect(tileForBiome("costa", climate, 0, 0.5).kind).toBe("areia");
+    expect(tileForBiome("deserto", climate, 0, 0.01).tree).toBe("cacto");
+    expect(tileForBiome("tundra", climate, 0, 0.1).kind).toBe("neve");
+    expect(tileForBiome("pantano", climate, 0, 0.1).tree).toBe("salgueiro");
+    expect(tileForBiome("floresta", climate, 0, 0.3).tree).not.toBeNull();
+    expect(tileForBiome("montanha", { ...climate, elev: 0.8 }, 0, 0.5).kind)
+      .toBe("pedra");
+    expect(tileForBiome("montanha", { ...climate, elev: 0.8 }, 0, 0.99).kind)
+      .toBe("esmeralda");
+    expect(tileForBiome("planicie", climate, 0, 0.5).kind).toBe("grama");
+  });
+
+  it("contratos de fonte: sem prompt, amanhecer Pixi, bioma do worldgen", () => {
+    const renderer = readFileSync(
+      join(repoRoot, "src/rewrite/renderer.ts"), "utf8",
+    );
+    const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
+    expect(renderer).not.toContain("window.prompt(");
+    expect(renderer).toContain("class DawnScene");
+    expect(renderer).toContain('document.createElement("input")');
+    expect(renderer).toContain("worldgenBiomeAt");
+    expect(renderer).toContain("worldgenRiverAt");
+    expect(renderer).toContain("seedHashNum");
+    expect(renderer).toContain("placementValidity");
+    // vidro fosco: translúcido (alpha < 0.8) sem blur por botão
+    expect(ui).toContain("drawGlass");
+    expect(ui).not.toContain("backdrop-filter");
+    expect(ui).toMatch(/primary \|\| active \? 0\.76 : 0\.60/);
   });
 });
