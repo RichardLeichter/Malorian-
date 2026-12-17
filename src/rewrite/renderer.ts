@@ -1363,7 +1363,7 @@ class WorldRenderer {
         t = new Text({
           text: "", resolution: 2,
           style: {
-            fontFamily: "Cinzel, Georgia, serif", fontSize: 16,
+            fontFamily: "\"Courier New\", monospace", fontSize: 16,
             fontWeight: "700", fill: 0xfff6e0,
             stroke: { color: 0x2e2118, width: 4, alpha: 0.75 },
           },
@@ -1623,7 +1623,7 @@ class WorldRenderer {
 // Opção 3 do Richard, desenhada em Pixi (sem imagem colocada por
 // cima): céu em degradê de amanhecer, sol nascendo atrás do castelo
 // blocado em silhueta, árvores blocadas do atlas, caminho com
-// tochas acesas (halo tremulante) e chão escuro p/ o menu medieval
+// tochas acesas (halo tremulante) e chão escuro p/ o menu
 // respirar. Estático redesenha só no resize; por quadro só a
 // chama/halo das tochas e passarinhos (Graphics único, barato).
 
@@ -1894,7 +1894,7 @@ class DawnScene {
     tree(96 * u, h - 2, 1.25, 0x24382a);
     tree(w - 96 * u, h - 2, 1.25, 0x24382a);
 
-    // Tochas acesas na muralha e no portão — acima do menu medieval
+    // Tochas acesas na muralha e no portão — acima do menu
     // (o caminho embaixo fica atrás do card/botões). Chama dinâmica.
     this.torches = [];
     for (const [fx, fy] of [[-150, -118], [150, -118], [-42, -88], [42, -88]] as const) {
@@ -1989,7 +1989,7 @@ export async function startRewrite(
   root.style.touchAction = "none";
   root.style.userSelect = "none";
   root.style.background = "linear-gradient(180deg,#cfd8d4,#aebbc0)";
-  root.style.fontFamily = "Nunito, system-ui, sans-serif";
+  root.style.fontFamily = "\"Courier New\", ui-monospace, monospace";
 
   const viewW = () => Math.max(2, root.clientWidth || window.innerWidth);
   const viewH = () => Math.max(2, root.clientHeight || window.innerHeight);
@@ -2073,8 +2073,8 @@ export async function startRewrite(
   app.ticker.start();
   app.render();
 
-  // ---- inputs da criação: HTML sobreposto aos campos Pixi, pergaminho/madeira
-  // no mesmo visual; é o teclado virtual do celular que digita
+  // ---- inputs da criação: HTML sobreposto aos campos Pixi, campo
+  // preto estilo Minecraft; é o teclado virtual do celular que digita
   // (nunca window.prompt). Fonte 16px evita o zoom automático do iOS.
   const inputLayer = document.createElement("div");
   inputLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5";
@@ -2099,19 +2099,20 @@ export async function startRewrite(
     input.style.cssText = [
       "position:absolute", "display:none", "pointer-events:auto",
       "box-sizing:border-box", "margin:0", "padding:0 14px",
-      "border:2px solid #8a6844", "border-radius:10px",
-      "background:linear-gradient(180deg,#f3dfae,#e4c98d)",
-      "box-shadow:inset 0 0 0 2px rgba(122,84,40,.35),0 3px 10px rgba(20,14,8,.35)",
-      "color:#3a2814", "font:700 16px Nunito,system-ui,sans-serif",
+      "border:2px solid #a0a0a0", "border-radius:0",
+      "background:#000000",
+      "box-shadow:inset 0 0 0 2px #000,0 3px 0 rgba(0,0,0,.35)",
+      "color:#ffffff", "font:700 16px 'Courier New',ui-monospace,monospace",
+      "text-shadow:2px 2px 0 #202020",
       "outline:none", "-webkit-tap-highlight-color:transparent",
     ].join(";");
     input.addEventListener("input", () => { draft[key] = input.value; });
     input.addEventListener("focus", () => {
-      input.style.borderColor = "#e8b84a";
-      input.style.boxShadow = "0 0 0 3px rgba(232,184,74,.65),0 3px 10px rgba(20,14,8,.35)";
+      input.style.borderColor = "#ffffff";
+      input.style.boxShadow = "inset 0 0 0 2px #000,0 0 0 2px #55ff55";
     });
     input.addEventListener("blur", () => {
-      input.style.borderColor = "#8a6844";
+      input.style.borderColor = "#a0a0a0";
       draft[key] = input.value.trim() || draft[key];
       input.value = draft[key];
     });
@@ -2460,11 +2461,11 @@ export async function startRewrite(
   function pendingNodes(vp: ViewportInfo): UiNode[] {
     if(!pending || screen!=="game") return [];
     const w=Math.min(vp.w-20,560), x=(vp.w-w)/2;
-    const h=118, y=Math.max(142, vp.h-vp.safe.bottom-68-64-h-8);
+    const h=118, y=Math.max(130, vp.h-vp.safe.bottom-86-64-h-8);
     return [
-      {id:"selection-confirm",kind:"panel",x,y,w,h,label:"",style:"parchment"},
+      {id:"selection-confirm",kind:"panel",x,y,w,h,label:"",style:"inventory"},
       {id:"selection-confirm-title",kind:"label",x:x+14,y:y+8,w:w-28,h:28,label:pending.label,style:{name:"bold",fontSize:16,align:"left"}},
-      {id:"selection-confirm-reason",kind:"label",x:x+14,y:y+36,w:w-28,h:28,label:pending.ok?`✓ ${pending.reason}`:`✕ ${pending.reason}`,style:{name:"small",fontSize:13,align:"left",color:pending.ok?"#2e5d2a":"#8a2a1e"}},
+      {id:"selection-confirm-reason",kind:"label",x:x+14,y:y+36,w:w-28,h:28,label:pending.ok?`✓ ${pending.reason}`:`✕ ${pending.reason}`,style:{name:"small",fontSize:13,align:"left",color:pending.ok?"#1e6b1e":"#a02020"}},
       {id:"selection-confirm-yes",kind:"button",x:x+14,y:y+h-58,w:(w-38)/2,h:52,label:"✓ Confirmar",action:"build_confirm",enabled:pending.ok,style:"primary"},
       {id:"selection-confirm-no",kind:"button",x:x+24+(w-38)/2,y:y+h-58,w:(w-38)/2,h:52,label:"✕ Cancelar",action:"build_cancel",style:"danger"},
     ];
@@ -2965,32 +2966,32 @@ export async function startRewrite(
     const g=minimapGfx;g.clear();
     if(!state||screen==="home"||screen==="create"||(!settings.minimap&&!bigMap))return;
     const vp=viewportInfo();
-    const size=bigMap?Math.min(vp.w-32,vp.h-190,620):Math.min(132,vp.w*0.34);
-    const x=bigMap?(vp.w-size)/2:vp.w-vp.safe.right-size-10;
-    const y=bigMap?92:142;
+    // minimapa pequeno e limpo no canto, sem cobrir o mapa;
+    // mapa grande continua grande e centrado
+    const size=bigMap?Math.min(vp.w-32,vp.h-190,620):Math.min(96,vp.w*0.26);
+    const x=bigMap?(vp.w-size)/2:vp.w-vp.safe.right-size-8;
+    const y=bigMap?64:58;
     const range=bigMap?5200:2600;
     const sx=(wx:number)=>x+size/2+(wx-world.state.homeX)/range*size;
     const sy=(wy:number)=>y+size/2+(wy-world.state.homeY)/range*size;
-    g.roundRect(x-5,y-5,size+10,size+10,12).fill({color:0x3a2814,alpha:0.96});
-    g.roundRect(x,y,size,size,9).fill({color:0x9db8a4,alpha:0.98});
-    // biomas explorados/claims em miniatura (terra/água/fronteira)
+    g.rect(x-3,y-3,size+6,size+6).fill({color:0x000000,alpha:0.72});
+    g.rect(x,y,size,size).fill({color:0x7a9a72,alpha:0.98});
     for(const [key,biome] of world.state.explored){
       const [cx,cy]=key.split(",").map(Number);if(!Number.isFinite(cx)||!Number.isFinite(cy))continue;
       const px=sx(cx!*CHUNK),py=sy(cy!*CHUNK),cell=size*CHUNK/range;
       if(px<x-cell||py<y-cell||px>x+size||py>y+size)continue;
-      const color=biome==="oceano"?0x3f7fae:biome==="montanha"?0x8d9299:biome==="deserto"?0xe0c078:biome==="floresta"?0x4e7d3a:biome==="pantano"?0x5d7d62:biome==="tundra"?0xe8eef2:biome==="costa"?0xe8d49a:0x8fbf6a;
+      const color=biome==="oceano"?0x3f76e4:biome==="montanha"?0x8d9299:biome==="deserto"?0xe0c078:biome==="floresta"?0x3e7d2e:biome==="pantano"?0x5d7d62:biome==="tundra"?0xe8eef2:biome==="costa"?0xe8d49a:0x7cbd4f;
       g.rect(Math.max(x,px),Math.max(y,py),Math.min(cell,x+size-Math.max(x,px)),Math.min(cell,y+size-Math.max(y,py))).fill({color,alpha:0.95});
     }
     for(const c of world.state.claims){
       const px=sx(c.cx*CHUNK),py=sy(c.cy*CHUNK),cell=size*CHUNK/range;
-      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?2:1.2,color:c.owner==="1"?0xe8b84a:0xb45f3c,alpha:0.9});
+      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?2:1.2,color:c.owner==="1"?0xffff55:0xff5555,alpha:0.9});
     }
-    for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),bigMap?6:3.5).fill({color:0xb45f3c}).stroke({width:1.5,color:0xfff6e0});
-    g.circle(sx(world.state.homeX),sy(world.state.homeY),bigMap?8:5).fill({color:0xe8b84a}).stroke({width:2,color:0x5d3a08});
+    for(const st of world.state.settlements)g.rect(sx(st.x)-2,sy(st.y)-2,4,4).fill({color:0xff5555}).stroke({width:1,color:0xffffff});
+    g.rect(sx(world.state.homeX)-3,sy(world.state.homeY)-3,6,6).fill({color:0xffff55}).stroke({width:1.5,color:0x000000});
     const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
-    g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:2,color:0xffffff,alpha:0.9});
-    g.roundRect(x,y,size,size,9).stroke({width:3,color:0xe8b84a,alpha:0.95});
-    for(const [cx,cy] of [[x,y],[x+size,y],[x,y+size],[x+size,y+size]] as [number,number][])g.circle(cx,cy,4).fill({color:0xe8b84a});
+    g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:1.5,color:0xffffff,alpha:0.9});
+    g.rect(x,y,size,size).stroke({width:2,color:0x000000,alpha:0.9});
   }
 
   // --------------------------------------------- clima/partículas

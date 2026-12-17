@@ -3,29 +3,32 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#2a1e12" />
+    <meta name="theme-color" content="#1a1a1a" />
     <meta name="color-scheme" content="dark" />
     <meta name="description" content="Maloria — jogo de estratégia de governar um reino em estações." />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" sizes="any" />
     <link rel="apple-touch-icon" href="./icon.svg" />
     <title>Maloria</title>
     <style>
-      html, body { margin: 0; padding: 0; height: 100%; background: #2a1e12; }
+      html, body { margin: 0; padding: 0; height: 100%; background: #1a1a1a; }
       #root { position: relative; width: 100%; height: 100dvh; min-height: 100dvh; overflow: hidden; }
       #boot-loading {
         box-sizing: border-box; height: 100%; width: 100%;
         display: flex; flex-direction: column; align-items: center;
         justify-content: center; gap: 14px; padding: 24px;
         background: linear-gradient(180deg, #2e3a5c, #a8626a 55%, #22301f);
-        color: #fff6e0; text-align: center;
-        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #ffffff; text-align: center;
+        font-family: "Courier New", ui-monospace, monospace;
+        text-shadow: 2px 2px 0 #202020;
       }
-      #boot-loading .title { font-size: 40px; font-weight: 800; letter-spacing: 0.06em; color: #f7c873; }
+      #boot-loading .title { font-size: 40px; font-weight: 800; letter-spacing: 0.06em; color: #ffff55; }
       #boot-loading .msg { font-size: 16px; opacity: 0.92; max-width: 520px; line-height: 1.5; }
       #boot-loading button {
         min-height: 52px; min-width: min(280px, 100%); padding: 14px 22px;
-        border: 2px solid #c9a227; border-radius: 12px; background: #4a3319;
-        color: #ffe9b0; font-size: 17px; font-weight: 600; cursor: pointer;
+        border: 2px solid #000; border-radius: 0; background: #6f6f6f;
+        box-shadow: inset 3px 3px 0 rgba(255,255,255,.45), inset -3px -3px 0 rgba(0,0,0,.45);
+        color: #ffffff; font: 700 17px "Courier New", monospace;
+        text-shadow: 2px 2px 0 #202020; cursor: pointer;
       }
     </style>
   </head>
@@ -33,7 +36,7 @@
     <div id="root">
       <!-- Carregamento em HTML puro: visível antes de JS/WASM/WebGL.
            Se o módulo falhar, o watchdog troca por erro visível com
-           botão — nunca tela marrom vazia. -->
+           botão — nunca tela vazia. -->
       <div id="boot-loading" role="status" aria-live="polite">
         <div class="title">MALORIA</div>
         <div class="msg" id="boot-msg">Carregando o reino…</div>

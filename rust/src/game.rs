@@ -3445,7 +3445,7 @@ impl Ui {
         ]));
     }
     fn panel(&mut self, id: &str, x: f64, y: f64, w: f64, h: f64) {
-        self.node(id, "panel", x, y, w, h, "", None, obj(vec![]), true, "parchment");
+        self.node(id, "panel", x, y, w, h, "", None, obj(vec![]), true, "inventory");
     }
     fn label(&mut self, id: &str, x: f64, y: f64, w: f64, h: f64, text: &str, style: &str) {
         self.node(id, "label", x, y, w, h, text, None, obj(vec![]), true, style);
@@ -3456,7 +3456,7 @@ impl Ui {
     }
     fn bar(&mut self, id: &str, x: f64, y: f64, w: f64, progress: f64, label: &str) {
         self.node(id, "bar", x, y, w, 14.0, label,
-                  None, obj(vec![("progress", num(clamp(progress, 0.0, 1.0)))]), true, "parchment");
+                  None, obj(vec![("progress", num(clamp(progress, 0.0, 1.0)))]), true, "xp");
     }
 }
 
@@ -3468,26 +3468,26 @@ struct Row {
     style: &'static str,
 }
 fn row(label: String, action: &str, args: Value, enabled: bool) -> Row {
-    Row { label, action: action.into(), args, enabled, style: "parchment" }
+    Row { label, action: action.into(), args, enabled, style: "slot" }
 }
 
-/// Menu modal centralizado: backdrop escurece HUD/mapa, título + X
-/// fixos no cabeçalho, lista paginada e rodapé com altura própria.
-/// Nada do HUD (título/recursos/velocidade/próximo passo) é emitido
-/// atrás do menu — só a doca, sob o backdrop, p/ trocar de aba.
+/// Menu-inventário modal: backdrop escurece HUD/mapa, título + X
+/// fixos, grade de slots paginada (2 colunas em tela larga) e
+/// rodapé-tooltip com altura própria. Nada do HUD é emitido atrás
+/// do menu — só a hotbar, sob o backdrop, p/ trocar de aba.
 fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
     // Backdrop primeiro: escurece tudo que está atrás (HUD/mapa/doca).
     ui.node("modal-backdrop", "panel", 0.0, 0.0, vw, vh, "", None,
             obj(vec![]), true, "modal-backdrop");
-    let mw = if phone { vw - 16.0 } else { (vw - 48.0).min(600.0) };
-    // Celular: ocupa entre o topo e a doca (64px), sem vazar p/ baixo.
-    // Tablet/PC: cartão centrado com teto de altura.
+    let mw = if phone { vw - 16.0 } else { (vw - 48.0).min(720.0) };
+    // Celular: entre o topo e a hotbar, sem vazar p/ baixo.
+    // Tablet/PC: inventário centrado com teto de altura.
     let mh = if phone {
-        (vh - 84.0).clamp(300.0, vh - 20.0)
+        (vh - 92.0).clamp(300.0, vh - 20.0)
     } else {
-        (vh - 112.0).clamp(320.0, 700.0)
+        (vh - 120.0).clamp(320.0, 700.0)
     };
     let x = (vw - mw) / 2.0;
     let y = if phone { 10.0 } else { ((vh - mh) / 2.0 - 12.0).max(12.0) };
@@ -3498,20 +3498,24 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
     ui.node("menu-rule", "bar", x + 16.0, y + 64.0, mw - 32.0, 3.0, "",
             None, obj(vec![("progress", num(1.0))]), true, "menu-rule");
     let list_y = y + 76.0;
-    let footer_h = if footer.is_some() { 48.0 } else { 0.0 };
-    let nav_h = 64.0;
+    let footer_h = if footer.is_some() { 46.0 } else { 0.0 };
+    let nav_h = 62.0;
     let list_h = (mh - 76.0 - nav_h - footer_h).max(56.0);
-    let row_h = 58.0;
-    let per_page = ((list_h / row_h).floor() as usize).max(1);
+    let row_h = 56.0;
+    // grade de slots: 1 coluna no celular, 2 em tablet/PC
+    let cols = if mw >= 560.0 { 2usize } else { 1usize };
+    let rows_per_page = ((list_h / row_h).floor() as usize).max(1);
+    let per_page = rows_per_page * cols;
     let pages = ((rows.len() + per_page - 1) / per_page).max(1);
     let page = page.min(pages - 1);
+    let slot_w = (mw - 28.0 - (cols - 1) as f64 * 8.0) / cols as f64;
     for (i, r) in rows.iter().skip(page * per_page).take(per_page).enumerate() {
         ui.button(
             &format!("row-{i}"),
-            x + 14.0,
-            list_y + i as f64 * row_h,
-            mw - 28.0,
-            52.0,
+            x + 14.0 + (i % cols) as f64 * (slot_w + 8.0),
+            list_y + (i / cols) as f64 * row_h,
+            slot_w,
+            50.0,
             &r.label,
             &r.action,
             r.args.clone(),
@@ -3520,8 +3524,8 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
         );
     }
     if let Some(text) = footer {
-        ui.label("menu-footer", x + 18.0, y + mh - nav_h - footer_h + 4.0,
-                 mw - 36.0, footer_h - 8.0, text, "menu-footer");
+        ui.label("menu-footer", x + 14.0, y + mh - nav_h - footer_h + 2.0,
+                 mw - 28.0, footer_h - 6.0, text, "tooltip");
     }
     let nav_y = y + mh - nav_h + 6.0;
     let nav_w = if phone { 112.0 } else { 124.0 };
@@ -3537,47 +3541,51 @@ fn hud(ui: &mut Ui, st: &Value, screen: &str) {
     let modal = screen != "game";
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
+    // hotbar: slots quadrados centrados embaixo, seleção destacada
+    let slot = if phone { ((vw - 16.0) / 5.0).clamp(54.0, 64.0) } else { 68.0 };
+    let dock_w = slot * 5.0 + 12.0;
+    let dock_h = slot + 12.0;
+    let dock_x = (vw - dock_w) / 2.0;
+    let dock_y = vh - dock_h - 6.0;
     if !modal {
-        // HUD compacta: placa de madeira no topo, mapa respirando.
-        let top_h = if phone { 64.0 } else { 56.0 };
-        ui.panel("hud-top", 8.0, 8.0, vw - 16.0, top_h);
-        let title_w = if phone { vw - 40.0 } else { (vw - 390.0).max(240.0) };
-        ui.label("hud-title", 20.0, 12.0, title_w, 24.0,
+        // HUD fina estilo Minecraft: faixa escura translúcida no
+        // topo com título + recursos com ícones, mapa respirando.
+        let top_h = if phone { 46.0 } else { 44.0 };
+        let top_w = if phone { vw - 12.0 } else { vw - 312.0 };
+        ui.panel("hud-top", 6.0, 6.0, top_w, top_h);
+        ui.label("hud-title", 14.0, 8.0, top_w - 16.0, 20.0,
             &format!("{} · {} · {}", gs(st,"kingdom","Reino"), ERA_NAMES[(gf(st,"era",0.0) as usize).min(5)], date_label(st)), "hud-title");
-        let res_line = format!("🪙{:.0}  🍞{:.0}  🪵{:.0}  🪨{:.0}  ⛏{:.0}  🌱{:.0}  👥{:.0}  ❤{:.0}%",
+        let res_line = format!("🪙{:.0} 🍞{:.0} 🪵{:.0} 🪨{:.0} ⛏{:.0} 🌱{:.0} 👥{:.0} ❤{:.0}%",
             res(st,"ouro"),res(st,"comida"),res(st,"madeira"),res(st,"pedra"),res(st,"ferro"),res(st,"sementes"),gf(st,"pop",0.0),gf(st,"hope",0.0));
-        ui.label("hud-resources", 20.0, if phone {38.0} else {36.0}, if phone {vw-40.0} else {title_w}, 22.0, &res_line, "hud-resources");
-        // Velocidades: tablet/PC no topo; celular flutuando acima da doca.
+        ui.label("hud-resources", 14.0, 28.0, top_w - 16.0, 20.0, &res_line, "hud-resources");
+        // Velocidades discretas: slots pequenos; tablet/PC no topo
+        // direito, celular acima da hotbar à direita.
         let speeds = [("⏸",0.0),("▶",1.0),("x4",4.0),("x12",12.0),("x30",30.0)];
-        let bw = 50.0;
-        let total = speeds.len() as f64*(bw+4.0)-4.0;
-        let start_x = vw - total - 10.0;
-        let sy = if phone { vh - 128.0 } else { 12.0 };
-        ui.panel("speed-panel", start_x-6.0, sy-4.0, total+12.0, 56.0);
+        let bw = 48.0;
+        let total = speeds.len() as f64*(bw+3.0)-3.0;
+        let start_x = vw - total - 8.0;
+        let sy = if phone { dock_y - 56.0 } else { 6.0 };
+        ui.panel("speed-panel", start_x-5.0, sy-3.0, total+10.0, 54.0);
         for (i,(label,value)) in speeds.iter().enumerate() {
-            ui.button(&format!("speed-{i}"), start_x+i as f64*(bw+4.0), sy, bw, 48.0,
-                label, "speed", obj(vec![("value",num(*value))]), true, "tab");
+            ui.button(&format!("speed-{i}"), start_x+i as f64*(bw+3.0), sy, bw, 48.0,
+                label, "speed", obj(vec![("value",num(*value))]), true, "mc");
         }
-        // Próximo passo discreto, uma faixa tocável + progresso fino.
+        // Objetivo fino estilo advancement + barra de XP embaixo.
         let next = st.get("nextStep").cloned().unwrap_or(Value::Null);
         if !next.is_null() {
-            let nw = (vw-20.0).min(560.0);
-            let ny = if phone {80.0} else {72.0};
-            ui.button("next-step", 10.0, ny, nw, 48.0,
-                &format!("➜ {} — {}", gs(&next,"title",""), gs(&next,"hint","")),
-                "next_step", obj(vec![("target",txt(gs(&next,"action","build")))]), true, "primary");
-            ui.bar("next-step-bar", 10.0, ny+50.0, nw, gf(&next,"progress",0.0), "");
+            let nw = (vw-16.0).min(340.0);
+            let ny = if phone { 58.0 } else { 56.0 };
+            ui.button("next-step", 8.0, ny, nw, 48.0,
+                &format!("{} — {}", gs(&next,"title",""), gs(&next,"hint","")),
+                "next_step", obj(vec![("target",txt(gs(&next,"action","build")))]), true, "advancement");
+            ui.bar("next-step-bar", 8.0, ny+50.0, nw, gf(&next,"progress",0.0), "");
         }
     }
-    let tabs = [("build","🔨 Construir"),("kingdom","👑 Reino"),("world","🗺 Mundo"),("cards","🃏 Cartas"),("more","☰ Mais")];
-    let dock_h = 68.0;
-    let dock_w = if phone {vw} else {(vw-24.0).min(700.0)};
-    let dock_x = (vw-dock_w)/2.0;
-    ui.panel("dock", dock_x, vh-dock_h, dock_w, dock_h);
-    let tw = dock_w/tabs.len() as f64;
+    let tabs = [("build","🔨\nConstruir"),("kingdom","👑\nReino"),("world","🗺\nMundo"),("cards","🃏\nCartas"),("more","☰\nMais")];
+    ui.panel("dock", dock_x, dock_y, dock_w, dock_h);
     for (i,(id,label)) in tabs.iter().enumerate() {
         let pending = *id=="cards" && !matches!(st.get("pendingEvent"),None|Some(Value::Null));
-        ui.button(&format!("tab-{id}"), dock_x+i as f64*tw+4.0, vh-dock_h+8.0, tw-8.0, 52.0,
+        ui.button(&format!("tab-{id}"), dock_x+6.0+i as f64*slot, dock_y+6.0, slot-3.0, slot,
             &if pending {format!("{label} ●")} else {label.to_string()},
             "screen", obj(vec![("screen",txt(id))]), true,
             if screen==*id {"active"} else {"tab"});
@@ -3788,14 +3796,14 @@ fn ui_nodes(input: &Value) -> Value {
             let top = (h * 0.18).max(48.0);
             ui.label("title", x, top, bw, 64.0, "MALORIA", "title");
             ui.label("subtitle", x, top + 66.0, bw, 32.0,
-                     "Governe um reino. A névoa guarda o mundo.", "parchment");
+                     "Governe um reino. A névoa guarda o mundo.", "pill");
             let mut y = top + 130.0;
             ui.button("continue", x, y, bw, 56.0, "▶ Continuar", "continue", obj(vec![]), has_save, "primary");
             y += 68.0;
             ui.button("create", x, y, bw, 56.0, "👑 Criar reino", "screen",
                       obj(vec![("screen", txt("create"))]), true, "primary");
             y += 68.0;
-            ui.button("load", x, y, bw, 56.0, "💾 Carregar", "load", obj(vec![]), has_save, "parchment");
+            ui.button("load", x, y, bw, 56.0, "💾 Carregar", "load", obj(vec![]), has_save, "mc");
         }
         "create" => {
             let bw = (w - 48.0).min(420.0);
@@ -3807,11 +3815,11 @@ fn ui_nodes(input: &Value) -> Value {
                       obj(vec![("screen", txt("home"))]), true, "danger");
             // Campos de texto são overlay do Pixi (nó label = âncora).
             ui.label("field-kingdom", x + 16.0, top + 70.0, bw - 32.0, 52.0,
-                     "Nome do reino: (toque p/ digitar)", "parchment");
+                     "Nome do reino: (toque p/ digitar)", "field");
             ui.label("field-king", x + 16.0, top + 132.0, bw - 32.0, 52.0,
-                     "Nome do rei/rainha: (toque p/ digitar)", "parchment");
+                     "Nome do rei/rainha: (toque p/ digitar)", "field");
             ui.label("field-seed", x + 16.0, top + 194.0, bw - 32.0, 52.0,
-                     "Seed do mundo: (toque p/ digitar)", "parchment");
+                     "Seed do mundo: (toque p/ digitar)", "field");
             ui.button("random-seed", x + 16.0, top + 258.0, bw - 32.0, 52.0,
                       "🎲 Seed aleatória", "random_seed", obj(vec![]), true, "tab");
             ui.button("create-confirm", x + 16.0, top + 322.0, bw - 32.0, 60.0,
@@ -3871,14 +3879,14 @@ fn ui_nodes(input: &Value) -> Value {
             if let Some(selected) = input.get("selected").filter(|s| !s.is_null()) {
                 let sw = (w - 24.0).min(540.0);
                 let sh = 148.0;
-                let sy = (h - 68.0 - 64.0 - sh - 8.0).max(140.0);
+                let sy = (h - 86.0 - 64.0 - sh - 8.0).max(140.0);
                 ui.panel("selection", 12.0, sy, sw, sh);
                 ui.label("selection-title", 24.0, sy + 8.0, sw - 84.0, 32.0,
                          gs(selected, "label", "Selecionado"), "title");
                 ui.button("selection-close", 12.0 + sw - 60.0, sy + 8.0, 52.0, 52.0, "✕",
                           "deselect", obj(vec![]), true, "danger");
                 ui.label("selection-desc", 24.0, sy + 44.0, sw - 24.0, 52.0,
-                         gs(selected, "desc", ""), "parchment");
+                         gs(selected, "desc", ""), "small");
                 let detail = gs(selected, "detail", "");
                 if !detail.is_empty() {
                     ui.label("selection-detail", 24.0, sy + 92.0, sw - 190.0, 48.0, detail, "small");
@@ -4236,14 +4244,17 @@ mod tests {
                 for tab in ["tab-build", "tab-kingdom", "tab-world", "tab-cards", "tab-more"] {
                     assert!(nodes.iter().any(|n| gs(n, "id", "") == tab), "sem {tab}");
                 }
-                // HUD compacta: topo <=72, velocidades acima da doca,
-                // próximo passo discreto abaixo do topo.
+                // HUD fina Minecraft: topo <=52, velocidades acima
+                // da hotbar, objetivo discreto abaixo do topo.
                 let get = |id: &str| nodes.iter().find(|n| gs(n, "id", "") == id).unwrap();
                 let top = get("hud-top");
-                assert!(gf(top,"h",0.0)<=72.0,"HUD grande demais");
+                assert!(gf(top,"h",0.0)<=52.0,"HUD grande demais");
                 let speed = get("speed-0");
-                assert!(gf(speed,"y",0.0)+gf(speed,"h",0.0) <= h-68.0+1.0,"velocidade sobre a doca");
+                assert!(gf(speed,"y",0.0)+gf(speed,"h",0.0) <= h-80.0+1.0,"velocidade sobre a hotbar");
                 assert!(nodes.iter().all(|n|gs(n,"style","")!="glass"),"vidro fosco vazou");
+                assert!(nodes.iter().all(|n|!["parchment","wood"].contains(&gs(n,"style",""))),"estilo antigo vazou");
+                let tab = get("tab-build");
+                assert!((gf(tab,"w",0.0)-gf(tab,"h",0.0)).abs() <= 4.0,"slot da hotbar não é quadrado");
                 if let Some(next) = nodes.iter().find(|n| gs(n, "id", "") == "next-step") {
                     assert!(gf(next, "y", 0.0) >= gf(top, "y", 0.0) + gf(top, "h", 0.0),
                             "próximo passo sobre o HUD");
@@ -4259,18 +4270,23 @@ mod tests {
                     assert!(!nodes.iter().any(|n| gs(n, "id", "") == leaked),
                             "{screen} vazando {leaked} atrás do menu");
                 }
-                // Linhas do menu não se sobrepõem e cabem acima da doca.
-                let mut rows: Vec<&Value> = nodes.iter()
+                // Slots do menu (grade) não se sobrepõem e cabem
+                // acima da hotbar.
+                let rows: Vec<&Value> = nodes.iter()
                     .filter(|n| gs(n, "id", "").starts_with("row-")).collect();
-                rows.sort_by(|a, b| gf(a, "y", 0.0).partial_cmp(&gf(b, "y", 0.0)).unwrap());
-                for pair in rows.windows(2) {
-                    assert!(gf(pair[0], "y", 0.0) + gf(pair[0], "h", 0.0)
-                            <= gf(pair[1], "y", 0.0) + 1.0,
-                            "{screen} linhas sobrepostas");
+                for i in 0..rows.len() {
+                    for j in i+1..rows.len() {
+                        let (a, b) = (rows[i], rows[j]);
+                        let overlap = gf(a,"x",0.0) < gf(b,"x",0.0)+gf(b,"w",0.0)-1.0
+                            && gf(a,"x",0.0)+gf(a,"w",0.0) > gf(b,"x",0.0)+1.0
+                            && gf(a,"y",0.0) < gf(b,"y",0.0)+gf(b,"h",0.0)-1.0
+                            && gf(a,"y",0.0)+gf(a,"h",0.0) > gf(b,"y",0.0)+1.0;
+                        assert!(!overlap, "{screen} slots sobrepostos");
+                    }
                 }
                 let menu = nodes.iter().find(|n| gs(n, "id", "") == "menu").unwrap();
-                assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= h - 68.0 + 1.0,
-                        "{screen} menu sobre a doca");
+                assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= h - 80.0 + 1.0,
+                        "{screen} menu sobre a hotbar");
                 let footer = nodes.iter().find(|n| gs(n, "id", "") == "menu-footer");
                 let nav = nodes.iter().find(|n| gs(n, "id", "") == "page-prev").unwrap();
                 if let Some(f) = footer {

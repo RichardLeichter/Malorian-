@@ -657,15 +657,18 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
           expect(nodes.some((n) => n.id === leaked),
             `${screen} vazando ${leaked}`).toBe(false);
         }
-        const rows = nodes.filter((n) => String(n.id).startsWith("row-"))
-          .sort((a, b) => a.y - b.y);
-        for (let i = 1; i < rows.length; i++) {
-          expect(rows[i - 1].y + rows[i - 1].h,
-            `${screen} linhas sobrepostas`).toBeLessThanOrEqual(rows[i].y + 1);
+        const rows = nodes.filter((n) => String(n.id).startsWith("row-"));
+        for (let i = 0; i < rows.length; i++) {
+          for (let j = i + 1; j < rows.length; j++) {
+            const a = rows[i], b = rows[j];
+            const overlap = a.x < b.x + b.w - 1 && a.x + a.w > b.x + 1
+              && a.y < b.y + b.h - 1 && a.y + a.h > b.y + 1;
+            expect(overlap, `${screen} slots sobrepostos`).toBe(false);
+          }
         }
         const menu = nodes.find((n) => n.id === "menu");
-        expect(menu.y + menu.h, `${screen} menu sobre a doca`)
-          .toBeLessThanOrEqual(844 - 68 + 1);
+        expect(menu.y + menu.h, `${screen} menu sobre a hotbar`)
+          .toBeLessThanOrEqual(844 - 80 + 1);
         const footer = nodes.find((n) => n.id === "menu-footer");
         const nav = nodes.find((n) => n.id === "page-prev");
         if (footer) {
@@ -675,11 +678,17 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
       }
       if (screen === "game") {
         const top = nodes.find((n) => n.id === "hud-top");
-        expect(top.h).toBeLessThanOrEqual(72);
+        expect(top.h).toBeLessThanOrEqual(52);
         const speed = nodes.find((n) => n.id === "speed-0");
-        expect(speed.y + speed.h).toBeLessThanOrEqual(844 - 68 + 1);
+        expect(speed.y + speed.h).toBeLessThanOrEqual(844 - 80 + 1);
         const next = nodes.find((n) => n.id === "next-step");
-        if (next) expect(next.y).toBeGreaterThanOrEqual(top.y + top.h);
+        if (next) {
+          expect(next.y).toBeGreaterThanOrEqual(top.y + top.h);
+          expect(next.w).toBeLessThanOrEqual(340);
+        }
+        const tab = nodes.find((n) => n.id === "tab-build");
+        expect(Math.abs(tab.w - tab.h)).toBeLessThanOrEqual(4);
+        expect(nodes.every((n) => !["parchment", "wood", "glass"].includes(n.style))).toBe(true);
       }
     }
     if (!sawNodes) {
@@ -777,7 +786,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
 
 
 // ---------------------------------- interface: amanhecer/criação/ghost
-describe("interface Pixi (amanhecer, criação, medieval, ghost, bioma)", () => {
+describe("interface Pixi (amanhecer, criação, Minecraft, ghost, bioma)", () => {
   const vp = (w: number, h: number): ViewportInfo => ({
     w, h, dpr: 2, mobile: w < 700, tablet: w >= 700 && w < 1200,
     safe: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -964,10 +973,19 @@ describe("interface Pixi (amanhecer, criação, medieval, ghost, bioma)", () => 
     expect(renderer).toContain("worldgenRiverAt");
     expect(renderer).toContain("seedHashNum");
     expect(renderer).toContain("placementValidity");
-    // medieval opaco: madeira/dourado/pergaminho, sem vidro fosco
-    expect(ui).toContain("drawMedieval");
+    // estilo Minecraft: chanfro, inventário, slot, hotbar, tooltip;
+    // sem madeira/pergaminho/vidro fosco no desenho
+    expect(ui).toContain("drawMinecraftButton");
+    expect(ui).toContain("drawInventoryPanel");
+    expect(ui).toContain("drawSlot");
+    expect(ui).toContain("drawTooltip");
+    expect(ui).toContain("drawDarkPanel");
+    expect(ui).not.toContain("drawMedieval");
     expect(ui.toLowerCase()).not.toContain("drawglass");
-    expect(ui.toLowerCase()).not.toContain("vidro fosco");
+    expect(ui).not.toContain("Cinzel");
+    expect(ui).not.toContain("Nunito");
+    expect(renderer).not.toContain("Cinzel");
+    expect(renderer).not.toContain("Nunito");
     expect(renderer).toContain("pendingNodes");
     expect(renderer).toContain("build_confirm");
     expect(renderer).toContain("BUILD_GRID=40");
