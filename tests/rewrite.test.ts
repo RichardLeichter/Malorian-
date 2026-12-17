@@ -678,7 +678,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
       }
       if (screen === "game") {
         const top = nodes.find((n) => n.id === "hud-top");
-        expect(top.h).toBeLessThanOrEqual(52);
+        expect(top.h).toBeLessThanOrEqual(60);
         const speed = nodes.find((n) => n.id === "speed-0");
         expect(speed.y + speed.h).toBeLessThanOrEqual(844 - 80 + 1);
         const next = nodes.find((n) => n.id === "next-step");
@@ -786,7 +786,7 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
 
 
 // ---------------------------------- interface: amanhecer/criação/ghost
-describe("interface Pixi (amanhecer, criação, Minecraft, ghost, bioma)", () => {
+describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bioma)", () => {
   const vp = (w: number, h: number): ViewportInfo => ({
     w, h, dpr: 2, mobile: w < 700, tablet: w >= 700 && w < 1200,
     safe: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -973,8 +973,8 @@ describe("interface Pixi (amanhecer, criação, Minecraft, ghost, bioma)", () =>
     expect(renderer).toContain("worldgenRiverAt");
     expect(renderer).toContain("seedHashNum");
     expect(renderer).toContain("placementValidity");
-    // estilo Minecraft: chanfro, inventário, slot, hotbar, tooltip;
-    // sem madeira/pergaminho/vidro fosco no desenho
+    // sistema limpo: painéis arredondados escuros, acento
+    // dourado/verde, fonte do sistema, sem quebra no meio da palavra
     expect(ui).toContain("drawMinecraftButton");
     expect(ui).toContain("drawInventoryPanel");
     expect(ui).toContain("drawSlot");
@@ -982,6 +982,11 @@ describe("interface Pixi (amanhecer, criação, Minecraft, ghost, bioma)", () =>
     expect(ui).toContain("drawDarkPanel");
     expect(ui).not.toContain("drawMedieval");
     expect(ui.toLowerCase()).not.toContain("drawglass");
+    expect(ui).toContain("panelShape");
+    expect(ui).toContain("roundRect");
+    expect(ui).toContain("system-ui");
+    expect(ui).toContain("breakWords: false");
+    expect(ui).not.toContain("Courier New");
     expect(ui).not.toContain("Cinzel");
     expect(ui).not.toContain("Nunito");
     expect(renderer).not.toContain("Cinzel");

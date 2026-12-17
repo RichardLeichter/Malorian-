@@ -91,9 +91,9 @@ struct BDef {
 /// Construções da reescrita (ids do catálogo). `campo`/`cerca` também
 /// aparecem no menu, mas viram campo/cerca, não prédio.
 const BUILDINGS: &[BDef] = &[
-    BDef { id: "casa", era: 0, days: 6.0, cost: [0.0, 30.0, 5.0, 0.0], desc: "Moradia p/ família" },
+    BDef { id: "casa", era: 0, days: 6.0, cost: [0.0, 30.0, 5.0, 0.0], desc: "Moradia para uma família" },
     BDef { id: "campo", era: 0, days: 2.0, cost: [0.0, 5.0, 0.0, 0.0], desc: "Planta cultura" },
-    BDef { id: "cerca", era: 0, days: 1.0, cost: [0.0, 4.0, 0.0, 0.0], desc: "Cercado p/ rebanho" },
+    BDef { id: "cerca", era: 0, days: 1.0, cost: [0.0, 4.0, 0.0, 0.0], desc: "Cercado para o rebanho" },
     BDef { id: "poco", era: 0, days: 4.0, cost: [5.0, 10.0, 15.0, 0.0], desc: "Água e esperança" },
     BDef { id: "celeiro", era: 0, days: 8.0, cost: [10.0, 50.0, 10.0, 0.0], desc: "Guarda comida" },
     BDef { id: "lenhadora", era: 0, days: 5.0, cost: [0.0, 25.0, 0.0, 0.0], desc: "+madeira" },
@@ -379,14 +379,14 @@ fn validate_placement(st: &Value, ty: &str, x: f64, y: f64, w: f64, h: f64)
     -> Result<Rect, String>
 {
     if !x.is_finite() || !y.is_finite() {
-        return Err(perr("unknown", "posição inválida"));
+        return Err(perr("unknown", "Escolha um lugar válido no mapa."));
     }
     let (x, y) = snap_point(x, y);
     let rect = if ty == "campo" {
         Rect::centered(x, y, clamp(snap_grid(w), 80.0, 200.0), clamp(snap_grid(h), 80.0, 160.0))
     } else {
         let def = building_def(ty)
-            .ok_or_else(|| perr("unknown", format!("construção desconhecida: {ty}")))?;
+            .ok_or_else(|| perr("unknown", "Essa construção não está disponível.".to_string()))?;
         if gf(st, "era", 0.0) < def.era as f64 {
             return Err(perr("era", format!(
                 "{} abre na era {} (você é {})",
@@ -401,7 +401,7 @@ fn validate_placement(st: &Value, ty: &str, x: f64, y: f64, w: f64, h: f64)
     let (cx, cy) = chunk_of(x, y);
     if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
         return Err(perr("territory",
-            "só constrói em chunk reivindicado — abra estrada até lá"));
+            "Este lugar ainda não é do seu reino. Abra uma estrada até aqui primeiro."));
     }
     if rect.overlaps(&capital_rect()) {
         return Err(perr("capital", "a Casa Central já ocupa esse lugar"));
@@ -413,10 +413,10 @@ fn validate_placement(st: &Value, ty: &str, x: f64, y: f64, w: f64, h: f64)
     if ty == "campo" {
         let fert = fertility_at(st, x, y);
         if biome == worldgen::biome::MONTANHA || biome == worldgen::biome::DESERTO || biome == worldgen::biome::TUNDRA || fert < 0.42 {
-            return Err(perr("terrain", format!("solo fraco p/ campo ({} · fertilidade {:.0}%) — procure planície/costa perto de água", BIOME_NAMES[biome], fert*100.0)));
+            return Err(perr("terrain", format!("solo fraco para campo ({} · fertilidade {:.0}%) — procure planície/costa perto de água", BIOME_NAMES[biome], fert*100.0)));
         }
     } else if biome == worldgen::biome::MONTANHA && !matches!(ty, "pedreira" | "torre" | "muralha" | "portao-muralha") {
-        return Err(perr("terrain", "encosta íngreme demais — pedreira/torre/muralha podem, casa não"));
+        return Err(perr("terrain", "encosta íngreme demais — pedreira, torre e muralha podem; casa não"));
     } else if biome == worldgen::biome::PANTANO && matches!(ty, "casa" | "celeiro" | "mercado" | "templo" | "escola" | "hospital") {
         return Err(perr("terrain", "pântano alaga fundação — escolha terra seca"));
     }
@@ -1813,10 +1813,10 @@ fn new_game(input: &Value) -> Value {
 /// Garante chaves mínimas (estado parcial do integrador não quebra).
 fn normalize(st: &mut Value) -> Result<(), String> {
     if !matches!(st, Value::Obj(_)) {
-        return Err("state precisa ser objeto".into());
+        return Err("Não consegui ler este reino.".into());
     }
     if st.num("version") != Some(1.0) {
-        return Err("save incompatível: a reescrita usa version=1 (save novo limpo)".into());
+        return Err("Este save é de uma versão antiga e não pode ser aberto.".into());
     }
     for (k, v) in [
         ("resources", obj(vec![])), ("jobs", obj(vec![])), ("geo", obj(vec![])),
@@ -1917,12 +1917,12 @@ fn compute_next_step(st: &Value) -> Value {
     let roads = arr_of(st, "roads").len() as f64;
     if roads < 9.0 {
         return step("estrada", "Abra uma estrada".into(),
-            "Estrada reivindica chunk novo, recua a névoa e pode achar bioma/vizinho.".into(),
+            "A estrada amplia o território, recua a névoa e pode revelar novos lugares e vizinhos.".into(),
             roads / 9.0, "road");
     }
     if herd_total(st) < 1.0 {
         return step("cerca", "Cerque um pasto".into(),
-            "Feche o perímetro da cerca (sem buraco): aldeões caçam e trazem animais p/ dentro.".into(),
+            "Feche o perímetro da cerca (sem buraco): aldeões caçam e trazem animais para dentro.".into(),
             (pen_area(st) / rules::FENCE_MIN_AREA).min(0.9), "fence");
     }
     if gf(st, "era", 0.0) >= 1.0 && count_any_buildings(st, "mercado") < 1 {
@@ -2216,7 +2216,7 @@ fn apply_event_choice(st: &mut Value, choice: i64) -> Result<String, String> {
     let pending = st.get("pendingEvent").cloned().unwrap_or(Value::Null);
     let id = gs(&pending, "id", "").to_string();
     if id.is_empty() {
-        return Err("nenhuma carta esperando decisão".into());
+        return Err("Nenhuma carta aguarda decisão.".into());
     }
     let a = choice == 0;
     let msg = match (id.as_str(), a) {
@@ -2609,7 +2609,7 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
             escaping -= gone;
         }
         say(st, msgs, format!(
-            "Cercado aberto: {:.0} animais fugiram. Feche o perímetro p/ segurar o rebanho.",
+            "Cercado aberto: {:.0} animais fugiram. Feche o perímetro para segurar o rebanho.",
             (total / 3.0).ceil()
         ));
     }
@@ -2799,7 +2799,7 @@ fn scout_once(st: &mut Value, msgs: &mut Vec<String>) -> bool {
     match best {
         Some((cx, cy, _)) => {
             if discover(st, cx, cy, msgs, true) {
-                say(st, msgs, format!("Batedor mapeou o chunk ({cx}, {cy})."));
+                say(st, msgs, "O batedor mapeou uma nova região.".to_string());
             }
             true
         }
@@ -2890,7 +2890,7 @@ fn action_build(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<
         return action_fence(st, args);
     }
     let def = building_def(ty)
-        .ok_or_else(|| perr("unknown", format!("construção desconhecida: {raw}")))?;
+        .ok_or_else(|| perr("unknown", "Essa construção não está disponível.".to_string()))?;
     let (x, y) = snap_point(gf(args, "x", 0.0), gf(args, "y", 0.0));
     // Sem sobrepor prédio/campo/estrada/cerca/água/capital, na era e
     // no território — erro com código p/ o ghost pintar vermelho.
@@ -2923,7 +2923,7 @@ fn action_build(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<
 fn action_field(st: &mut Value, args: &Value) -> Result<String, String> {
     let crop = gs(args, "crop", "trigo");
     if catalog::crop_index(crop).is_none() {
-        return Err(perr("unknown", format!("cultura desconhecida: {crop}")));
+        return Err(perr("unknown", "Essa cultura não está disponível.".to_string()));
     }
     let (x, y) = snap_point(gf(args, "x", 0.0), gf(args, "y", 0.0));
     let w = clamp(snap_grid(gf(args, "w", 160.0)), 80.0, 200.0);
@@ -2949,7 +2949,7 @@ fn action_field(st: &mut Value, args: &Value) -> Result<String, String> {
 fn action_road(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<String, String> {
     let pts = expand_points(&points_from_args(args));
     if pts.is_empty() {
-        return Err("estrada precisa de x/y ou points".into());
+        return Err("Arraste para desenhar a estrada.".into());
     }
     // Planeja antes de cobrar: traço que fica sem madeira no meio não
     // deixa meia estrada paga. Trecho em cima de prédio/campo é
@@ -3000,12 +3000,11 @@ fn action_road(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<S
     }
     set_arr(st, "roads", roads);
     add_stat(st, "roadsBuilt", added as f64);
+    let _ = (added, new_claims);
     Ok(format!(
-        "Estrada aberta: {added} trechos{} , {new_claims} chunk(s) reivindicado(s).{} Território: {} chunks, névoa a {:.0}.",
-        if bridges.is_empty() { String::new() } else { format!(" com {} ponte(s) sobre o rio", bridges.len()) },
-        if skipped > 0 { format!(" {skipped} trecho(s) pulado(s) por prédio/campo.") } else { String::new() },
-        player_claims(st).len(),
-        fog_radius(st)
+        "Estrada aberta! O território cresceu e a névoa recuou.{}{}",
+        if bridges.is_empty() { String::new() } else { " A estrada cruza o rio por uma ponte.".to_string() },
+        if skipped > 0 { " Alguns trechos foram desviados de construções e campos.".to_string() } else { String::new() },
     ))
 }
 
@@ -3013,7 +3012,7 @@ fn action_road(st: &mut Value, args: &Value, msgs: &mut Vec<String>) -> Result<S
 fn action_stroke(st: &mut Value, args: &Value, wall: bool) -> Result<String, String> {
     let pts = expand_points(&points_from_args(args));
     if pts.is_empty() {
-        return Err(if wall { "muro precisa de points" } else { "cerca precisa de x/y ou points" }.into());
+        return Err(if wall { "Arraste para desenhar o muro." } else { "Arraste para desenhar a cerca." }.into());
     }
     if wall && gf(st, "era", 0.0) < 1.0 {
         return Err(perr("era", format!(
@@ -3063,7 +3062,7 @@ fn action_stroke(st: &mut Value, args: &Value, wall: bool) -> Result<String, Str
         ))
     } else {
         Ok(format!(
-            "{} levantado ({} trechos). Cercado ainda aberto{} — feche o perímetro sem buraco p/ o rebanho entrar e ficar.",
+            "{} levantado ({} trechos). Cercado ainda aberto{} — feche o perímetro sem buraco para o rebanho entrar e ficar.",
             if wall { "Muro" } else { "Cerca" },
             fresh.len(),
             if pen_area(st) > 0.0 {
@@ -3157,7 +3156,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                         }
                     }
                 }
-                return Err("nada com esse id p/ demolir".into());
+                return Err("Não há nada para demolir aqui. Toque numa construção, campo, estrada, cerca ou muro.".into());
             }
             set_arr(st, "buildings", buildings);
             add_res(st, "madeira", refund);
@@ -3183,7 +3182,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             } else {
                 let j = gs(&args, "job", "");
                 if !JOB_IDS.contains(&j) {
-                    return Err(format!("emprego desconhecido: {j}"));
+                    return Err("Esse trabalho não está disponível.".to_string());
                 }
                 let delta = gf(&args, "delta", 1.0);
                 let assigned: f64 = JOB_IDS.iter().map(|k| job(st, k)).sum();
@@ -3245,7 +3244,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 "gift" => { pay(st, &[("ouro", 40.0)])?; (8.0, "Presente enviado; relação melhorou.") }
                 "pact" => {
                     if gf(&nb, "relation", 0.0) < 0.0 {
-                        return Err("relação baixa demais p/ pacto — mande presente/comercie".into());
+                        return Err("A relação está baixa demais para um pacto. Envie um presente ou comercie primeiro.".into());
                     }
                     (12.0, "Pacto de não-agressão assinado.")
                 }
@@ -3273,7 +3272,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             let nb = find_neighbor(st, &args)?;
             let id = gf(&nb, "id", 0.0) as u32;
             if gf(&nb, "relation", 0.0) <= geo::TRADE_MIN_RELATION {
-                return Err("vizinho hostil demais p/ comerciar".into());
+                return Err("Este vizinho está hostil demais para comerciar.".into());
             }
             // Abre rota (comércio semanal agregado) + venda imediata opcional.
             let mut g = load_geo(st);
@@ -3310,7 +3309,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 }
                 set_arr(st, "neighbors", nbs);
                 return Ok(format!(
-                    "Vendeu {amount:.0} {resource} p/ {} por {gold:.0} ouro (câmbio {exchange:.2}). Rota semanal ativa.",
+                    "Venda feita: {amount:.0} de {resource} para {} por {gold:.0} de ouro. A rota semanal está ativa.",
                     gs(&nb, "name", "vizinho")
                 ));
             }
@@ -3327,7 +3326,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             store_geo(st, &g);
             if minted <= 0.0 {
                 add_res(st, "ouro", gold);
-                return Err("ouro insuficiente p/ cunhar".into());
+                return Err("Ouro insuficiente para cunhar moedas.".into());
             }
             let moedas = gf(st, "moedas", 0.0);
             sf(st, "moedas", moedas + minted);
@@ -3372,10 +3371,10 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 return Err("cidade-filha abre na era Vila".into());
             }
             if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
-                return Err("cidade-filha só em chunk seu (estrada reivindica)".into());
+                return Err("A cidade-filha precisa ficar dentro do seu território. Abra uma estrada até lá.".into());
             }
             if chunk_land_fraction(st,cx,cy) < 0.45 || best_land_site(st,cx,cy).is_none() {
-                return Err(perr("water", "chunk sem terra firme p/ fundar cidade — escolha costa/planície seca"));
+                return Err(perr("water", "Não há terra firme aqui para fundar a cidade. Escolha uma planície ou costa seca."));
             }
             pay(st, &[("ouro", 80.0), ("madeira", 60.0), ("comida", 50.0)])?;
             let mut g = load_geo(st);
@@ -3387,10 +3386,10 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             );
             store_geo(st, &g);
             if founded.is_none() {
-                return Err("já há cidade-filha nesse chunk".into());
+                return Err("Já existe uma cidade-filha nesta região.".into());
             }
             sf(st, "pop", (gf(st, "pop", 0.0) - 15.0).max(10.0));
-            Ok(format!("Cidade-filha fundada em ({cx}, {cy}): paga imposto toda semana."))
+            Ok("Cidade-filha fundada! Ela pagará impostos toda semana.".to_string())
         }
         "border_post" => {
             let (cx, cy) = if args.num("cx").is_some() {
@@ -3399,7 +3398,7 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 chunk_of(gf(&args, "x", 0.0), gf(&args, "y", 0.0))
             };
             if claim_owner(st, cx, cy) != Some(PLAYER_ID) {
-                return Err("posto só em chunk seu".into());
+                return Err("O posto precisa ficar dentro do seu território.".into());
             }
             if best_land_site(st,cx,cy).is_none() {
                 return Err(perr("water", "posto precisa de terra firme — nada de posto no mar/rio"));
@@ -3415,9 +3414,9 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 return Err("não foi possível erguer o posto".into());
             }
             add_stat(st, "frontierDiscovery", 1.0);
-            Ok(format!("Posto de fronteira em ({cx}, {cy}): pedágio sobre rotas."))
+            Ok("Posto de fronteira erguido! Ele cobrará pedágio das rotas.".to_string())
         }
-        other => Err(format!("ação desconhecida: {other}")),
+        _other => Err("Isso não está disponível agora.".into()),
     }
 }
 
@@ -3471,10 +3470,10 @@ fn row(label: String, action: &str, args: Value, enabled: bool) -> Row {
     Row { label, action: action.into(), args, enabled, style: "slot" }
 }
 
-/// Menu-inventário modal: backdrop escurece HUD/mapa, título + X
-/// fixos, grade de slots paginada (2 colunas em tela larga) e
-/// rodapé-tooltip com altura própria. Nada do HUD é emitido atrás
-/// do menu — só a hotbar, sob o backdrop, p/ trocar de aba.
+/// Menu modal organizado: backdrop escurece HUD/mapa, título + X
+/// fixos, linhas paginadas (2 colunas em tela larga) e
+/// rodapé com altura própria. Nada do HUD é emitido atrás
+/// do menu — só a doca, sob o backdrop, para trocar de aba.
 fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
@@ -3482,8 +3481,8 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
     ui.node("modal-backdrop", "panel", 0.0, 0.0, vw, vh, "", None,
             obj(vec![]), true, "modal-backdrop");
     let mw = if phone { vw - 16.0 } else { (vw - 48.0).min(720.0) };
-    // Celular: entre o topo e a hotbar, sem vazar p/ baixo.
-    // Tablet/PC: inventário centrado com teto de altura.
+    // Celular: entre o topo e a doca, sem vazar para baixo.
+    // Tablet/PC: menu centrado com teto de altura.
     let mh = if phone {
         (vh - 92.0).clamp(300.0, vh - 20.0)
     } else {
@@ -3501,7 +3500,7 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
     let footer_h = if footer.is_some() { 46.0 } else { 0.0 };
     let nav_h = 62.0;
     let list_h = (mh - 76.0 - nav_h - footer_h).max(56.0);
-    let row_h = 56.0;
+    let row_h = 58.0;
     // grade de slots: 1 coluna no celular, 2 em tablet/PC
     let cols = if mw >= 560.0 { 2usize } else { 1usize };
     let rows_per_page = ((list_h / row_h).floor() as usize).max(1);
@@ -3515,7 +3514,7 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
             x + 14.0 + (i % cols) as f64 * (slot_w + 8.0),
             list_y + (i / cols) as f64 * row_h,
             slot_w,
-            50.0,
+            52.0,
             &r.label,
             &r.action,
             r.args.clone(),
@@ -3541,47 +3540,46 @@ fn hud(ui: &mut Ui, st: &Value, screen: &str) {
     let modal = screen != "game";
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
-    // hotbar: slots quadrados centrados embaixo, seleção destacada
+    // doca inferior confortável, seleção destacada
     let slot = if phone { ((vw - 16.0) / 5.0).clamp(54.0, 64.0) } else { 68.0 };
     let dock_w = slot * 5.0 + 12.0;
     let dock_h = slot + 12.0;
     let dock_x = (vw - dock_w) / 2.0;
     let dock_y = vh - dock_h - 6.0;
     if !modal {
-        // HUD fina estilo Minecraft: faixa escura translúcida no
-        // topo com título + recursos com ícones, mapa respirando.
-        let top_h = if phone { 46.0 } else { 44.0 };
-        let top_w = if phone { vw - 12.0 } else { vw - 312.0 };
-        ui.panel("hud-top", 6.0, 6.0, top_w, top_h);
-        ui.label("hud-title", 14.0, 8.0, top_w - 16.0, 20.0,
+        // HUD superior compacta em duas linhas legíveis.
+        let top_h = if phone { 58.0 } else { 56.0 };
+        let top_w = if phone { vw - 16.0 } else { (vw - 300.0).min(760.0) };
+        ui.panel("hud-top", 8.0, 8.0, top_w, top_h);
+        ui.label("hud-title", 18.0, 11.0, top_w - 20.0, 22.0,
             &format!("{} · {} · {}", gs(st,"kingdom","Reino"), ERA_NAMES[(gf(st,"era",0.0) as usize).min(5)], date_label(st)), "hud-title");
         let res_line = format!("🪙{:.0} 🍞{:.0} 🪵{:.0} 🪨{:.0} ⛏{:.0} 🌱{:.0} 👥{:.0} ❤{:.0}%",
             res(st,"ouro"),res(st,"comida"),res(st,"madeira"),res(st,"pedra"),res(st,"ferro"),res(st,"sementes"),gf(st,"pop",0.0),gf(st,"hope",0.0));
-        ui.label("hud-resources", 14.0, 28.0, top_w - 16.0, 20.0, &res_line, "hud-resources");
-        // Velocidades discretas: slots pequenos; tablet/PC no topo
-        // direito, celular acima da hotbar à direita.
+        ui.label("hud-resources", 18.0, 34.0, top_w - 20.0, 22.0, &res_line, "hud-resources");
+        // Velocidades discretas e integradas; tablet/PC no topo
+        // direito, celular acima da doca à direita.
         let speeds = [("⏸",0.0),("▶",1.0),("x4",4.0),("x12",12.0),("x30",30.0)];
         let bw = 48.0;
         let total = speeds.len() as f64*(bw+3.0)-3.0;
         let start_x = vw - total - 8.0;
-        let sy = if phone { dock_y - 56.0 } else { 6.0 };
+        let sy = if phone { dock_y - 58.0 } else { 10.0 };
         ui.panel("speed-panel", start_x-5.0, sy-3.0, total+10.0, 54.0);
         for (i,(label,value)) in speeds.iter().enumerate() {
             ui.button(&format!("speed-{i}"), start_x+i as f64*(bw+3.0), sy, bw, 48.0,
                 label, "speed", obj(vec![("value",num(*value))]), true, "mc");
         }
-        // Objetivo fino estilo advancement + barra de XP embaixo.
+        // Objetivo curto e completo, sem competir com o minimapa.
         let next = st.get("nextStep").cloned().unwrap_or(Value::Null);
         if !next.is_null() {
-            let nw = (vw-16.0).min(340.0);
-            let ny = if phone { 58.0 } else { 56.0 };
-            ui.button("next-step", 8.0, ny, nw, 48.0,
+            let nw = if phone { (vw - 116.0).max(210.0) } else { 360.0 };
+            let ny = if phone { 74.0 } else { 72.0 };
+            ui.button("next-step", 8.0, ny, nw, 54.0,
                 &format!("{} — {}", gs(&next,"title",""), gs(&next,"hint","")),
-                "next_step", obj(vec![("target",txt(gs(&next,"action","build")))]), true, "advancement");
-            ui.bar("next-step-bar", 8.0, ny+50.0, nw, gf(&next,"progress",0.0), "");
+                "next_step", obj(vec![("target",txt(gs(&next,"action","build")))]), true, "objective");
+            ui.bar("next-step-bar", 16.0, ny+56.0, nw-16.0, gf(&next,"progress",0.0), "");
         }
     }
-    let tabs = [("build","🔨\nConstruir"),("kingdom","👑\nReino"),("world","🗺\nMundo"),("cards","🃏\nCartas"),("more","☰\nMais")];
+    let tabs = [("build","🔨\nObras"),("kingdom","👑\nReino"),("world","🗺\nMundo"),("cards","🃏\nCartas"),("more","☰\nMais")];
     ui.panel("dock", dock_x, dock_y, dock_w, dock_h);
     for (i,(id,label)) in tabs.iter().enumerate() {
         let pending = *id=="cards" && !matches!(st.get("pendingEvent"),None|Some(Value::Null));
@@ -3597,12 +3595,12 @@ fn build_rows(st: &Value) -> Vec<Row> {
         row("🌾 Campo · arraste retângulo na grade · solo fértil perto de água".into(), "tool", obj(vec![("tool",txt("field"))]), true),
         row("🧱 Muro · arraste na grade · portão onde cruza estrada".into(), "tool", obj(vec![("tool",txt("wall"))]), gf(st,"era",0.0)>=1.0),
         row("🧨 Demolir · toque em prédio/campo/estrada/cerca/muro".into(), "tool", obj(vec![("tool",txt("demolish"))]), true),
-        row("👆 Selecionar · toque p/ detalhes".into(), "tool", obj(vec![("tool",txt("select"))]), true),
-        row("🛤 Estrada · reivindica chunk e recua a névoa · 2 madeira/trecho".into(),
+        row("👆 Selecionar · toque para ver detalhes".into(), "tool", obj(vec![("tool",txt("select"))]), true),
+        row("🛤 Estrada · amplia o território e recua a névoa · 2 madeira/trecho".into(),
             "tool", obj(vec![("tool", txt("road"))]), true),
         row("🚧 Cerca · feche o cercado do rebanho · 3 madeira/trecho".into(),
             "tool", obj(vec![("tool", txt("fence"))]), true),
-        row("🚪 Portão de cerca · fecha p/ animal, abre p/ aldeão".into(),
+        row("🚪 Portão de cerca · segura os animais e deixa os aldeões passarem".into(),
             "tool", obj(vec![("tool", txt("fence-gate"))]), true),
     ];
     for def in BUILDINGS {
@@ -3631,14 +3629,14 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
     ));
     for (label, cur, target, done) in era_requirements(st) {
         rows.push(row(
-            format!("{} {} p/ {}: {cur}/{target}", if done { "✅" } else { "⬜" }, label,
+            format!("{} {} para {}: {cur}/{target}", if done { "✅" } else { "⬜" }, label,
                     ERA_NAMES[(era + 1).min(5)]),
             "noop", obj(vec![]), false,
         ));
     }
-    rows.push(row(format!("Imposto: {} (tocar p/ trocar)", ["baixo", "normal", "alto"][(gf(st, "tax", 1.0) as usize).min(2)]),
+    rows.push(row(format!("Imposto: {} (toque para trocar)", ["baixo", "normal", "alto"][(gf(st, "tax", 1.0) as usize).min(2)]),
                   "action", obj(vec![("kind", txt("tax")), ("args", obj(vec![("level", num((gf(st, "tax", 1.0) + 1.0) % 3.0))]))]), true));
-    rows.push(row(format!("Ração: {} (tocar p/ trocar)", ["farta", "normal", "apertada"][(gf(st, "ration", 1.0) as usize).min(2)]),
+    rows.push(row(format!("Ração: {} (toque para trocar)", ["farta", "normal", "apertada"][(gf(st, "ration", 1.0) as usize).min(2)]),
                   "action", obj(vec![("kind", txt("ration")), ("args", obj(vec![("level", num((gf(st, "ration", 1.0) + 1.0) % 3.0))]))]), true));
     for j in JOB_IDS {
         let name = catalog::JOBS.iter().find(|e| e.id == j).map(|e| e.name).unwrap_or(j);
@@ -3666,7 +3664,7 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
 
 fn world_rows(st: &Value) -> Vec<Row> {
     let mut rows = vec![
-        row(format!("Território: {} chunks · explorados: {} · névoa a {:.0}",
+        row(format!("Território: {} regiões · exploradas: {} · névoa a {:.0}",
                     player_claims(st).len(), geo_arr(st, "explored").len(), fog_radius(st)),
             "noop", obj(vec![]), false),
         row("🧭 Mandar batedor (10 ouro)".into(), "action",
@@ -3678,7 +3676,7 @@ fn world_rows(st: &Value) -> Vec<Row> {
     for nb in arr_of(st, "neighbors") {
         let id = gf(&nb, "id", 0.0);
         rows.push(row(
-            format!("{} · relação {:.0} · {} chunks · {}",
+            format!("{} · relação {:.0} · {} regiões · {}",
                     gs(&nb, "name", "Vizinho"), gf(&nb, "relation", 0.0),
                     gf(&nb, "territory", 0.0), gs(&nb, "currencyName", "moeda")),
             "noop", obj(vec![]), false,
@@ -3705,9 +3703,9 @@ fn world_rows(st: &Value) -> Vec<Row> {
                               gf(&d, "population", 0.0), gf(&d, "taxRate", 0.1) * 100.0),
                       "noop", obj(vec![]), false));
     }
-    rows.push(row("🏘 Fundar cidade-filha: use a ferramenta no mapa (chunk seu, era Vila+)".into(),
+    rows.push(row("🏘 Fundar cidade-filha: toque no mapa, dentro do seu território (era Vila ou maior)".into(),
                   "tool", obj(vec![("tool", txt("found_daughter"))]), gf(st, "era", 0.0) >= 2.0));
-    rows.push(row("🛂 Posto de fronteira: ferramenta no mapa (chunk seu)".into(),
+    rows.push(row("🛂 Posto de fronteira: toque no mapa, dentro do seu território".into(),
                   "tool", obj(vec![("tool", txt("border_post"))]), true));
     rows
 }
@@ -3749,7 +3747,7 @@ fn settings_rows(input: &Value) -> Vec<Row> {
     let particles = set.boolean("particles").unwrap_or(true);
     let summary = set.boolean("summaryAuto").unwrap_or(true);
     vec![
-        row(format!("🎛 Qualidade/renderizador: {} (tocar p/ trocar)", match quality {"high"=>"alta","balanced"=>"equilibrada","performance"=>"desempenho",_=>"automática"}), "setting:quality", obj(vec![]), true),
+        row(format!("🎛 Qualidade/renderizador: {} (toque para trocar)", match quality {"high"=>"alta","balanced"=>"equilibrada","performance"=>"desempenho",_=>"automática"}), "setting:quality", obj(vec![]), true),
         row(format!("🔊 Sons do reino: {}", if sound {"ligados"} else {"desligados"}), "setting:sound", obj(vec![]), true),
         row(format!("🗺 Minimapa: {}", if minimap {"visível"} else {"oculto"}), "setting:minimap", obj(vec![]), true),
         row(format!("✨ Partículas/clima: {}", if particles {"ligadas"} else {"reduzidas"}), "setting:particles", obj(vec![]), true),
@@ -3815,11 +3813,11 @@ fn ui_nodes(input: &Value) -> Value {
                       obj(vec![("screen", txt("home"))]), true, "danger");
             // Campos de texto são overlay do Pixi (nó label = âncora).
             ui.label("field-kingdom", x + 16.0, top + 70.0, bw - 32.0, 52.0,
-                     "Nome do reino: (toque p/ digitar)", "field");
+                     "Nome do reino: (toque para digitar)", "field");
             ui.label("field-king", x + 16.0, top + 132.0, bw - 32.0, 52.0,
-                     "Nome do rei/rainha: (toque p/ digitar)", "field");
+                     "Nome do rei/rainha: (toque para digitar)", "field");
             ui.label("field-seed", x + 16.0, top + 194.0, bw - 32.0, 52.0,
-                     "Seed do mundo: (toque p/ digitar)", "field");
+                     "Seed do mundo: (toque para digitar)", "field");
             ui.button("random-seed", x + 16.0, top + 258.0, bw - 32.0, 52.0,
                       "🎲 Seed aleatória", "random_seed", obj(vec![]), true, "tab");
             ui.button("create-confirm", x + 16.0, top + 322.0, bw - 32.0, 60.0,
@@ -3837,7 +3835,7 @@ fn ui_nodes(input: &Value) -> Value {
             hud(&mut ui, &st, &screen);
             match screen.as_str() {
                 "build" => menu(&mut ui, "🔨 Construir", build_rows(&st), page,
-                                Some("Toque numa obra e depois no mapa (chunk seu). Estrada expande.")),
+                                Some("Escolha uma obra e toque no mapa, dentro do seu território. Estradas ampliam o reino.")),
                 "kingdom" => menu(&mut ui, "👑 Reino", kingdom_rows(&st), page, None),
                 "world" => menu(&mut ui, "🗺 Mundo", world_rows(&st), page,
                                 Some("Vizinhos expandem toda semana. Comércio paga pedágio em postos.")),
@@ -4075,7 +4073,7 @@ pub fn game_call(op: u32, input: &Value) -> Result<Value, String> {
                     let near_field = arr_of(&st,"fields").iter().any(|f|field_rect(f).contains(x,y,8.0));
                     let near_line = ["roads","fences","walls"].iter().any(|k|arr_of(&st,k).iter().any(|f|(gf(f,"x",0.0)-x).hypot(gf(f,"y",0.0)-y)<40.0));
                     if near_building||near_field||near_line { Ok(Rect::centered(x,y,80.0,80.0)) }
-                    else { Err(perr("unknown","nada para demolir aqui — toque num prédio, campo, estrada, cerca ou muro")) }
+                    else { Err(perr("unknown","Não há nada para demolir aqui. Toque numa construção, campo, estrada, cerca ou muro.")) }
                 }
                 "campo" => { costs=vec![("madeira",5.0),("sementes",4.0)]; validate_placement(&st,ty,x,y,w,h) }
                 _ => { costs=building_def(ty).map(cost_of).unwrap_or_default(); validate_placement(&st,ty,x,y,w,h) }
@@ -4244,17 +4242,17 @@ mod tests {
                 for tab in ["tab-build", "tab-kingdom", "tab-world", "tab-cards", "tab-more"] {
                     assert!(nodes.iter().any(|n| gs(n, "id", "") == tab), "sem {tab}");
                 }
-                // HUD fina Minecraft: topo <=52, velocidades acima
-                // da hotbar, objetivo discreto abaixo do topo.
+                // HUD compacta em duas linhas, velocidades acima
+                // da doca, objetivo completo abaixo do topo.
                 let get = |id: &str| nodes.iter().find(|n| gs(n, "id", "") == id).unwrap();
                 let top = get("hud-top");
-                assert!(gf(top,"h",0.0)<=52.0,"HUD grande demais");
+                assert!(gf(top,"h",0.0)<=60.0,"HUD grande demais");
                 let speed = get("speed-0");
-                assert!(gf(speed,"y",0.0)+gf(speed,"h",0.0) <= h-80.0+1.0,"velocidade sobre a hotbar");
+                assert!(gf(speed,"y",0.0)+gf(speed,"h",0.0) <= h-80.0+1.0,"velocidade sobre a doca");
                 assert!(nodes.iter().all(|n|gs(n,"style","")!="glass"),"vidro fosco vazou");
                 assert!(nodes.iter().all(|n|!["parchment","wood"].contains(&gs(n,"style",""))),"estilo antigo vazou");
                 let tab = get("tab-build");
-                assert!((gf(tab,"w",0.0)-gf(tab,"h",0.0)).abs() <= 4.0,"slot da hotbar não é quadrado");
+                assert!((gf(tab,"w",0.0)-gf(tab,"h",0.0)).abs() <= 4.0,"botão da doca desproporcional");
                 if let Some(next) = nodes.iter().find(|n| gs(n, "id", "") == "next-step") {
                     assert!(gf(next, "y", 0.0) >= gf(top, "y", 0.0) + gf(top, "h", 0.0),
                             "próximo passo sobre o HUD");
@@ -4286,7 +4284,7 @@ mod tests {
                 }
                 let menu = nodes.iter().find(|n| gs(n, "id", "") == "menu").unwrap();
                 assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= h - 80.0 + 1.0,
-                        "{screen} menu sobre a hotbar");
+                        "{screen} menu sobre a doca");
                 let footer = nodes.iter().find(|n| gs(n, "id", "") == "menu-footer");
                 let nav = nodes.iter().find(|n| gs(n, "id", "") == "page-prev").unwrap();
                 if let Some(f) = footer {
@@ -4577,7 +4575,7 @@ mod tests {
         let (_, ok, msg) = act(st.clone(), "build", obj(vec![
             ("type", txt("casa")), ("x", num(-375.0)), ("y", num(-220.0)),
         ]));
-        assert!(!ok && (msg.contains("água") || msg.contains("chunk")), "{msg}");
+        assert!(!ok && (msg.contains("água") || msg.contains("território") || msg.contains("reino")), "{msg}");
         // Campo sobre campo e campo sobre prédio.
         let (_, ok, _) = act(st.clone(), "field", obj(vec![
             ("crop", txt("trigo")), ("x", num(-160.0)), ("y", num(120.0)),

@@ -10,8 +10,8 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
   5=save 6=load. Bridge serial em `src/rewrite/bridge.ts`.
 - `src/rewrite/renderer.ts|ui.ts|textures.ts`: PixiJS — atlas único,
   chunks assados, ParticleContainer, névoa em degradê de camada única,
-  árvores blocadas detalhadas, NPC quadrado, interface estilo Minecraft
-  (hotbar de slots, menus-inventário, botões cinza chanfrados), toque.
+  árvores blocadas detalhadas, NPC quadrado, interface limpa e confortável
+  (painéis escuros arredondados, acento dourado/verde, doca inferior), toque.
 - Save novo limpo em localStorage (`maloria-rewrite-save`), base64 do codec.
 
 ## Melhorias aprovadas

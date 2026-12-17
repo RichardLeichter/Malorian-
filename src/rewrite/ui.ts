@@ -1,10 +1,8 @@
-// UI Pixi da reescrita do Maloria: desenha os nós que o Rust manda
-// (op4) — e os nós locais da tela inicial e da criação de reino —
-// em estilo Minecraft: painéis escuros semitransparentes com borda
-// pixelada, botões cinza chanfrados, hotbar de slots quadrados,
-// menus de inventário (cinza claro, slots rebaixados, tooltip
-// escuro), fonte pixelada legível com sombra dura. Sem madeira,
-// sem vidro fosco, sem cantos arredondados.
+// UI Pixi da reescrita do Maloria: sistema visual limpo e
+// confortável de jogo moderno — painéis escuros translúcidos
+// arredondados, acento dourado/verde, tipografia clara do sistema,
+// ícones + rótulos curtos. Sem madeira, sem vidro fosco e sem
+// fonte pixelada.
 //
 // Contrato dos nós (bridge/Rust -> cliente):
 //   { id, kind: "panel"|"button"|"label"|"bar", x, y, w, h,
@@ -21,7 +19,7 @@
 //     área que rola, mesmo se o Rust esquecer de mandar;
 //   - texto nunca cortado: fonte encolhe e quebra até caber;
 //   - safe-area respeitada (notch/barra de gestos);
-//   - state.nextStep vira objetivo fino estilo advancement.
+//   - state.nextStep vira objetivo curto e completo.
 
 import {
   Container, Graphics, Rectangle, Text,
@@ -63,14 +61,14 @@ type StyleObj = {
 
 const INK = 0x1a1a1a;
 const WHITE = 0xffffff;
-const MC_YELLOW = 0xffff55;
-const MC_GREEN = 0x55ff55;
-const MC_GRAY_TEXT = 0xaaaaaa;
-const MC_DARK_TEXT = 0x3f3f3f;
-const INV_BG = 0xc6c6c6;
-const INV_SLOT = 0x8b8b8b;
-const PANEL_DARK = 0x101010;
-const FONT = '"Courier New", ui-monospace, SFMono-Regular, monospace';
+const MC_YELLOW = 0xf2c14e;
+const MC_GREEN = 0x7ed37e;
+const MC_GRAY_TEXT = 0xb8c0b4;
+const MC_DARK_TEXT = 0xf4f1e6;
+const INV_BG = 0x1c2a20;
+const INV_SLOT = 0x2a3a2e;
+const PANEL_DARK = 0x142118;
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 const MIN_TOUCH = 48;
 
 const clamp = (v: number, lo: number, hi: number) =>
@@ -125,15 +123,14 @@ export function isMenuScreen(screen: string): boolean {
   return !GAME_SCREENS.has(screen) && !HOME_SCREENS.has(screen);
 }
 
-// ------------------------------------------------------ Minecraft
-// Chanfro pixelado: claro em cima/esquerda, escuro embaixo/direita,
-// contorno preto de 2px, cantos retos. Estados do botão: normal
-// cinza, hover azulado claro, primary/active verde, danger
-// vermelho, disabled cinza apagado com texto cinza.
+// ------------------------------------------------ sistema visual
+// Painel escuro translúcido arredondado, borda fina dourada/verde,
+// sombra suave. Botões confortáveis com estados claros.
 
 type McState = "normal" | "primary" | "active" | "danger" | "disabled";
+const GOLD = 0xe8b84a;
+const GREEN = 0x4e9a51;
 
-/** Clareia (f>1) ou escurece (f<1) uma cor 0xRRGGBB. */
 function shade(color: number, f: number): number {
   const r = clamp(Math.round(((color >> 16) & 0xff) * f), 0, 255);
   const g = clamp(Math.round(((color >> 8) & 0xff) * f), 0, 255);
@@ -141,101 +138,60 @@ function shade(color: number, f: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
-/** Retângulo chanfrado estilo Minecraft (sem arredondar nada). */
-function drawBevel(
-  g: Graphics, w: number, h: number, fill: number,
-  opts: { alpha?: number; inset?: boolean; selected?: boolean;
-    shadow?: boolean } = {},
-): void {
-  const alpha = opts.alpha ?? 1;
-  if (opts.shadow) {
-    g.rect(3, 3, w, h).fill({ color: 0x000000, alpha: 0.35 });
-  }
-  g.rect(0, 0, w, h).fill({ color: 0x000000, alpha });
-  g.rect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4))
-    .fill({ color: fill, alpha });
-  const light = opts.inset ? shade(fill, 0.55) : shade(fill, 1.45);
-  const dark = opts.inset ? 0xffffff : shade(fill, 0.5);
-  g.rect(2, 2, Math.max(2, w - 4), 3).fill({ color: light, alpha });
-  g.rect(2, 2, 3, Math.max(2, h - 4)).fill({ color: light, alpha });
-  g.rect(2, h - 5, Math.max(2, w - 4), 3).fill({ color: dark, alpha });
-  g.rect(w - 5, 2, 3, Math.max(2, h - 4)).fill({ color: dark, alpha });
-  if (opts.selected) {
-    g.rect(0, 0, w, 3).fill({ color: WHITE });
-    g.rect(0, h - 3, w, 3).fill({ color: WHITE });
-    g.rect(0, 0, 3, h).fill({ color: WHITE });
-    g.rect(w - 3, 0, 3, h).fill({ color: WHITE });
-  }
+function panelShape(g: Graphics, w: number, h: number, fill: number,
+  alpha: number, border: number, borderAlpha = 0.55, radius = 14): void {
+  const r = Math.min(radius, w / 2, h / 2);
+  g.roundRect(0, 3, w, h, r).fill({ color: 0x000000, alpha: 0.28 });
+  g.roundRect(0, 0, w, h, r).fill({ color: fill, alpha });
+  g.roundRect(0.75, 0.75, Math.max(2, w - 1.5), Math.max(2, h - 1.5), r)
+    .stroke({ width: 1.5, color: border, alpha: borderAlpha });
+  g.roundRect(2, 2, Math.max(2, w - 4), Math.max(6, h * 0.42), r)
+    .fill({ color: 0xffffff, alpha: 0.05 });
 }
 
-/** Painel escuro semitransparente do HUD/hotbar/objetivo. */
 function drawDarkPanel(g: Graphics, w: number, h: number): void {
   g.clear();
-  drawBevel(g, w, h, PANEL_DARK, { alpha: 0.72, shadow: true });
+  panelShape(g, w, h, PANEL_DARK, 0.88, GOLD, 0.38);
 }
 
-/** Painel de inventário: cinza claro, branco topo/esquerda. */
 function drawInventoryPanel(g: Graphics, w: number, h: number): void {
   g.clear();
-  g.rect(3, 3, w, h).fill({ color: 0x000000, alpha: 0.4 });
-  g.rect(0, 0, w, h).fill({ color: INV_BG });
-  g.rect(0, 0, w, 3).fill({ color: WHITE });
-  g.rect(0, 0, 3, h).fill({ color: WHITE });
-  g.rect(0, h - 3, w, 3).fill({ color: 0x555555 });
-  g.rect(w - 3, 0, 3, h).fill({ color: 0x555555 });
-  g.rect(3, 3, w - 6, 2).fill({ color: shade(INV_BG, 1.08) });
-  g.rect(3, h - 5, w - 6, 2).fill({ color: shade(INV_BG, 0.82) });
+  panelShape(g, w, h, INV_BG, 0.96, GOLD, 0.55, 18);
 }
 
-/** Slot rebaixado do inventário/hotbar. */
-function drawSlot(
-  g: Graphics, w: number, h: number,
-  opts: { selected?: boolean; hover?: boolean; dark?: boolean } = {},
-): void {
+function drawSlot(g: Graphics, w: number, h: number,
+  opts: { selected?: boolean; hover?: boolean; dark?: boolean } = {}): void {
   g.clear();
-  drawBevel(g, w, h, opts.dark ? 0x2b2b2b : INV_SLOT, {
-    inset: true, selected: opts.selected,
-    alpha: opts.dark ? 0.88 : 1,
-  });
+  panelShape(g, w, h, opts.selected ? 0x35543a : opts.dark ? 0x1a2a1f : INV_SLOT,
+    0.94, opts.selected ? GOLD : 0xffffff, opts.selected ? 0.95 : 0.16, 12);
   if (opts.hover) {
-    g.rect(3, 3, Math.max(2, w - 6), Math.max(2, h - 6))
-      .fill({ color: WHITE, alpha: 0.28 });
+    g.roundRect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4), 10)
+      .fill({ color: 0xffffff, alpha: 0.08 });
   }
 }
 
-/** Botão cinza chanfrado do Minecraft, por estado. */
-function drawMinecraftButton(
-  g: Graphics, w: number, h: number, state: McState,
-  opts: { hover?: boolean; pressed?: boolean } = {},
-): void {
+function drawMinecraftButton(g: Graphics, w: number, h: number, state: McState,
+  opts: { hover?: boolean; pressed?: boolean } = {}): void {
   g.clear();
-  const fill = state === "disabled" ? 0x4a4a4a
-    : state === "danger" ? (opts.hover ? 0xa83a32 : 0x8a2f28)
+  const fill = state === "disabled" ? 0x2c332d
+    : state === "danger" ? (opts.hover ? 0xa84a3c : 0x8f3a30)
       : state === "primary" || state === "active"
-        ? (opts.hover ? 0x6fae3f : 0x5b9432)
-        : opts.hover ? 0x6d7fa8 : 0x6f6f6f;
-  drawBevel(g, w, h, fill, { inset: opts.pressed, shadow: !opts.pressed });
-  g.rect(5, 5, Math.max(2, w - 10), 2)
-    .fill({ color: WHITE, alpha: state === "disabled" ? 0.08 : 0.22 });
+        ? (opts.hover ? 0x5cab60 : GREEN)
+        : opts.hover ? 0x3a4f3e : 0x2e4234;
+  panelShape(g, w, h, shade(fill, opts.pressed ? 0.86 : 1),
+    state === "disabled" ? 0.72 : 0.96,
+    state === "primary" || state === "active" ? GOLD : 0xffffff,
+    state === "primary" || state === "active" ? 0.75 : 0.18, 12);
 }
 
-/** Tooltip escuro de item: fundo roxo-preto, borda roxa fina. */
 function drawTooltip(g: Graphics, w: number, h: number): void {
   g.clear();
-  g.rect(2, 2, w, h).fill({ color: 0x000000, alpha: 0.35 });
-  g.rect(0, 0, w, h).fill({ color: 0x100010, alpha: 0.94 });
-  g.rect(1, 1, w - 2, 1).fill({ color: 0x5000ff, alpha: 0.7 });
-  g.rect(1, h - 2, w - 2, 1).fill({ color: 0x28007f, alpha: 0.7 });
-  g.rect(1, 1, 1, h - 2).fill({ color: 0x5000ff, alpha: 0.7 });
-  g.rect(w - 2, 1, 1, h - 2).fill({ color: 0x28007f, alpha: 0.7 });
+  panelShape(g, w, h, 0x101a12, 0.94, GOLD, 0.35, 12);
 }
 
-/** Campo de texto do Minecraft: preto rebaixado, borda cinza. */
 function drawTextField(g: Graphics, w: number, h: number): void {
   g.clear();
-  g.rect(0, 0, w, h).fill({ color: 0xa0a0a0 });
-  g.rect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4))
-    .fill({ color: 0x000000 });
+  panelShape(g, w, h, 0x0f1a12, 0.96, GOLD, 0.45, 12);
 }
 
 // ------------------------------------------------------------- item
@@ -262,9 +218,9 @@ function makeText(): Text {
       fill: WHITE,
       align: "center",
       wordWrap: true,
-      breakWords: true,
+      breakWords: false,
       dropShadow: {
-        color: 0x202020, alpha: 0.9, blur: 0, distance: 2,
+        color: 0x000000, alpha: 0.55, blur: 2, distance: 1,
         angle: Math.PI / 4,
       },
     },
@@ -286,7 +242,7 @@ function fitText(
   t.style.lineHeight = Math.round(size * 1.18);
   // mede de verdade: encolhe em passos até caber. Sem reticências:
   // texto de menu quebra/encolhe, nunca corta nem vaza do botão.
-  while (size > 10.5 && (t.width > maxW + 1 || t.height > maxH + 1)) {
+  while (size > 9.5 && (t.width > maxW + 1 || t.height > maxH + 1)) {
     size -= size > 18 ? 2 : 0.5;
     t.style.fontSize = size;
     t.style.lineHeight = Math.round(size * 1.18);
@@ -575,34 +531,27 @@ export class RewriteUi {
         }
       }
       if (String(node.id).endsWith("-rule")) {
-        // divisória do inventário: sulco cinza com luz embaixo
         item.bg.clear();
-        item.bg.rect(0, 0, w, 2).fill({ color: 0x555555 });
-        item.bg.rect(0, 2, w, 2).fill({ color: WHITE });
+        item.bg.roundRect(0, 0, w, 2, 1).fill({ color: GOLD, alpha: 0.45 });
         item.text.visible = false;
         return;
       }
-      // barra de XP: trilho preto, verde vivo, marcas segmentadas
+      // progresso limpo: trilho escuro e preenchimento verde/dourado
       const frac = Number.isFinite(value) && Number.isFinite(max) && max > 0
         ? clamp(value / max, 0, 1) : 0;
       const g = item.bg;
       g.clear();
-      g.rect(0, 0, w, h).fill({ color: 0x000000, alpha: 0.85 });
-      g.rect(1, 1, Math.max(2, w - 2), Math.max(2, h - 2))
-        .fill({ color: 0x1d3312 });
+      g.roundRect(0, 0, w, h, h/2).fill({ color: 0x000000, alpha: 0.55 });
+      g.roundRect(1, 1, Math.max(2, w - 2), Math.max(2, h - 2), h/2)
+        .fill({ color: 0x223528 });
       if (frac > 0) {
         const color = !enabled ? 0x666666
-          : frac < 0.22 ? 0xff5555 : 0x7ee83a;
+          : frac < 0.22 ? 0xe07a5f : 0x7ed37e;
         const fw = Math.max(3, (w - 2) * frac);
         g.rect(1, 1, fw, Math.max(2, h - 2))
           .fill({ color: parseColor(obj.bg, color) });
         g.rect(1, 1, fw, 2)
           .fill({ color: WHITE, alpha: 0.35 });
-      }
-      const segs = Math.max(4, Math.floor(w / 18));
-      for (let i = 1; i < segs; i++) {
-        g.rect(Math.round((w * i) / segs), 1, 1, Math.max(2, h - 2))
-          .fill({ color: 0x000000, alpha: 0.45 });
       }
       item.text.visible = label.length > 0;
       if (label) {
@@ -644,7 +593,7 @@ export class RewriteUi {
           obj.color,
           !enabled ? MC_GRAY_TEXT
             : id === "title" ? MC_YELLOW
-              : tooltip ? 0xd8d8ff
+              : tooltip ? 0xf4f1e6
                 : onInventory ? MC_DARK_TEXT
                   : title ? WHITE
                     : name.includes("muted") ? MC_GRAY_TEXT : WHITE,
@@ -679,13 +628,12 @@ export class RewriteUi {
           h / 2,
         );
         if (id === "title") {
-          // MALORIA amarelo pixelado, sombra dura deslocada
-          item.text.style.stroke = { color: 0x3f3f00, width: 2, alpha: 0.9 };
+          item.text.style.stroke = { color: 0x4a3208, width: 3, alpha: 0.75 };
           item.text.style.dropShadow = {
-            color: 0x202020, alpha: 0.95, blur: 0, distance: 4,
+            color: 0x000000, alpha: 0.65, blur: 4, distance: 3,
             angle: Math.PI / 4,
           };
-          item.text.style.letterSpacing = 2;
+          item.text.style.letterSpacing = 4;
         } else if (onInventory && !tooltip) {
           item.text.style.stroke = { color: INK, width: 0, alpha: 0 };
           item.text.style.dropShadow = false;
@@ -728,12 +676,10 @@ export class RewriteUi {
       });
     } else if (isNext) {
       drawDarkPanel(item.bg, w, h);
-      // quadrado do ícone do advancement, verde rebaixado
-      const sq = Math.min(34, h - 10);
-      item.bg.rect(6, (h - sq) / 2, sq, sq)
-        .fill({ color: 0x000000, alpha: 0.8 });
-      item.bg.rect(8, (h - sq) / 2 + 2, sq - 4, sq - 4)
-        .fill({ color: item.hover ? 0x6fae3f : 0x5b9432 });
+      const sq = Math.min(34, h - 12);
+      item.bg.roundRect(8, (h - sq) / 2, sq, sq, 10)
+        .fill({ color: GREEN, alpha: 0.95 });
+      item.bg.circle(8 + sq / 2, h / 2, 5).fill({ color: 0xffffff, alpha: 0.95 });
     } else {
       drawMinecraftButton(item.bg, w, h, state, {
         hover: item.hover, pressed: item.pressed,
@@ -773,7 +719,7 @@ export class RewriteUi {
     this.nextStepBox.visible = show;
     if (!show) { this.nextStepSig = ""; return; }
     const vp = this.viewport;
-    // objetivo fino estilo advancement, canto superior esquerdo
+    // objetivo curto e completo, canto superior esquerdo
     // abaixo da HUD compacta — não cobre o mapa
     const w = Math.min(vp.w - vp.safe.left - vp.safe.right - 16, 340);
     const y = vp.safe.top + (vp.w < 600 ? 58 : 54);
@@ -792,11 +738,10 @@ export class RewriteUi {
     fitText(this.nextStepText, text, w - 52, 44, 12.5);
     const h = clamp(this.nextStepText.height + 12, 36, 52);
     drawDarkPanel(this.nextStepBg, w, h);
-    const sq = Math.min(28, h - 10);
-    this.nextStepBg.rect(6, (h - sq) / 2, sq, sq)
-      .fill({ color: 0x000000, alpha: 0.8 });
-    this.nextStepBg.rect(8, (h - sq) / 2 + 2, sq - 4, sq - 4)
-      .fill({ color: 0x5b9432 });
+    const sq = Math.min(28, h - 12);
+    this.nextStepBg.roundRect(8, (h - sq) / 2, sq, sq, 9)
+      .fill({ color: GREEN, alpha: 0.95 });
+    this.nextStepBg.circle(8 + sq / 2, h / 2, 4).fill({ color: 0xffffff });
     this.nextStepText.position.set(44, h / 2);
     this.nextStepBox.position.set(vp.safe.left + 8, y);
   }
@@ -846,7 +791,7 @@ export class RewriteUi {
       reservedTop === null ? "-" : Math.round(reservedTop)].join("|");
     if (sig === this.toastSig && this.toastBox.visible) return;
     this.toastSig = sig;
-    // toast pequeno estilo advancement: estreito, texto enxuto
+    // toast humano, curto e legível
     const w = Math.min(vp.w - vp.safe.left - vp.safe.right - 24, 320);
     this.toastText.anchor.set(0, 0.5);
     this.toastText.style.align = "left";
@@ -861,10 +806,9 @@ export class RewriteUi {
     const h = clamp(this.toastText.height + 14, 38, 64);
     drawDarkPanel(this.toastBg, w, h);
     const sq = Math.min(26, h - 12);
-    this.toastBg.rect(6, (h - sq) / 2, sq, sq)
-      .fill({ color: 0x000000, alpha: 0.8 });
-    this.toastBg.rect(8, (h - sq) / 2 + 2, sq - 4, sq - 4)
-      .fill({ color: 0x8a6d1f });
+    this.toastBg.roundRect(8, (h - sq) / 2, sq, sq, 9)
+      .fill({ color: GOLD, alpha: 0.95 });
+    this.toastBg.circle(8 + sq / 2, h / 2, 4).fill({ color: 0x243020 });
     this.toastText.position.set(42, h / 2);
     // acima da hotbar/confirmação, alinhado à direita como no jogo
     const y = reservedTop !== null
@@ -1027,8 +971,8 @@ export function placementValidity(c: PlacementCheck): PlacementValidity {
 
 // --------------------------------- tela inicial "Amanhecer no reino"
 // Nós locais (o fundo — céu/castelo/árvores/tochas — é Pixi no
-// renderer): nome amarelo pixelado, card do mundo salvo, próximo objetivo e
-// menu de botões cinza chanfrados. Tela grande: painel do nome no topo e
+// renderer): nome dourado, card do mundo salvo, próximo objetivo e
+// menu de botões confortáveis. Tela grande: painel do nome no topo e
 // menu centralizado embaixo; celular: título no topo, menu embaixo.
 
 export interface HomeInfo {
@@ -1073,7 +1017,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       w: Math.min(w - safe.left - safe.right - 16, bw + 120),
       h: titleSize + 14,
       label: "MALORIA",
-      style: { name: "title", fontSize: titleSize, color: "#ffff55" },
+      style: { name: "title", fontSize: titleSize, color: "#f2c14e" },
     },
     {
       id: "subtitle", kind: "label",
@@ -1104,7 +1048,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       id: "home-card-title", kind: "label",
       x: x + 18, y: y + 7, w: bw - 36, h: 28,
       label: cardTitle,
-      style: { name: "bold", fontSize: 17, align: "left", color: "#3f3f3f" },
+      style: { name: "bold", fontSize: 17, align: "left", color: "#f4f1e6" },
     },
     {
       id: "home-card-detail", kind: "label",
@@ -1116,7 +1060,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       id: "home-objective", kind: "label",
       x: x + 18, y: y + cardH - 32, w: bw - 36, h: 28,
       label: `🎯 ${info.objective || "Funde seu reino para começar."}`,
-      style: { name: "small", fontSize: 13, align: "left", color: "#3f3f3f" },
+      style: { name: "small", fontSize: 13, align: "left", color: "#f4f1e6" },
     },
   );
   y += cardH + gap;
@@ -1145,7 +1089,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
 }
 
 // ------------------------------------------- tela de criação própria
-// Painel de inventário Pixi; os campos field-* são âncoras p/ os
+// Painel escuro arredondado Pixi; os campos field-* são âncoras p/ os
 // inputs HTML sobrepostos do renderer (teclado virtual do celular,
 // sem window.prompt). Dado 🎲 ao lado de cada nome e da seed.
 // O Rust (op1) só aceita seed/kingdom/king — sem tamanho/dificuldade.
@@ -1169,7 +1113,7 @@ export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
     nodes.push({
       id: `caption-${id.replace("field-", "")}`, kind: "label",
       x: fx, y: fy, w: fw, h: 24, label: caption,
-      style: { name: "small bold", fontSize: 13, align: "left", color: "#3f3f3f" },
+      style: { name: "small bold", fontSize: 13, align: "left", color: "#f4f1e6" },
     });
     nodes.push({
       id, kind: "label",

@@ -1024,7 +1024,7 @@ class WorldRenderer {
     for (const c of s.claims) {
       const [ox, oy] = s.chunkOrigin(c.cx, c.cy);
       const color = ownerColor(c.owner);
-      g.rect(ox, oy, CHUNK, CHUNK).fill({ color, alpha: 0.10 });
+      g.rect(ox, oy, CHUNK, CHUNK).fill({ color, alpha: 0.045 });
       const edges: [string, number, number, number, number][] = [
         [`${c.cx},${c.cy - 1}`, ox, oy, ox + CHUNK, oy],
         [`${c.cx},${c.cy + 1}`, ox, oy + CHUNK, ox + CHUNK, oy + CHUNK],
@@ -1034,9 +1034,7 @@ class WorldRenderer {
       for (const [nk, x0, y0, x1, y1] of edges) {
         if (claimMap.get(nk) !== c.owner) {
           g.moveTo(x0, y0).lineTo(x1, y1)
-            .stroke({ width: 5, color, alpha: 0.75 });
-          g.moveTo(x0, y0).lineTo(x1, y1)
-            .stroke({ width: 2, color: 0xfff6e0, alpha: 0.8 });
+            .stroke({ width: 2.5, color, alpha: 0.38 });
         }
       }
     }
@@ -1363,7 +1361,7 @@ class WorldRenderer {
         t = new Text({
           text: "", resolution: 2,
           style: {
-            fontFamily: "\"Courier New\", monospace", fontSize: 16,
+            fontFamily: "system-ui, sans-serif", fontSize: 16,
             fontWeight: "700", fill: 0xfff6e0,
             stroke: { color: 0x2e2118, width: 4, alpha: 0.75 },
           },
@@ -1989,7 +1987,7 @@ export async function startRewrite(
   root.style.touchAction = "none";
   root.style.userSelect = "none";
   root.style.background = "linear-gradient(180deg,#cfd8d4,#aebbc0)";
-  root.style.fontFamily = "\"Courier New\", ui-monospace, monospace";
+  root.style.fontFamily = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
   const viewW = () => Math.max(2, root.clientWidth || window.innerWidth);
   const viewH = () => Math.max(2, root.clientHeight || window.innerHeight);
@@ -2099,20 +2097,19 @@ export async function startRewrite(
     input.style.cssText = [
       "position:absolute", "display:none", "pointer-events:auto",
       "box-sizing:border-box", "margin:0", "padding:0 14px",
-      "border:2px solid #a0a0a0", "border-radius:0",
-      "background:#000000",
-      "box-shadow:inset 0 0 0 2px #000,0 3px 0 rgba(0,0,0,.35)",
-      "color:#ffffff", "font:700 16px 'Courier New',ui-monospace,monospace",
-      "text-shadow:2px 2px 0 #202020",
+      "border:1.5px solid rgba(232,184,74,.55)", "border-radius:12px",
+      "background:rgba(15,26,18,.96)",
+      "box-shadow:0 4px 14px rgba(0,0,0,.35)",
+      "color:#f4f1e6", "font:600 16px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
       "outline:none", "-webkit-tap-highlight-color:transparent",
     ].join(";");
     input.addEventListener("input", () => { draft[key] = input.value; });
     input.addEventListener("focus", () => {
-      input.style.borderColor = "#ffffff";
-      input.style.boxShadow = "inset 0 0 0 2px #000,0 0 0 2px #55ff55";
+      input.style.borderColor = "#7ed37e";
+      input.style.boxShadow = "0 0 0 3px rgba(126,211,126,.35),0 4px 14px rgba(0,0,0,.35)";
     });
     input.addEventListener("blur", () => {
-      input.style.borderColor = "#a0a0a0";
+      input.style.borderColor = "rgba(232,184,74,.55)";
       draft[key] = input.value.trim() || draft[key];
       input.value = draft[key];
     });
@@ -2453,7 +2450,7 @@ export async function startRewrite(
       "fence-gate": "Arraste a cerca; o primeiro trecho vira portão.",
       demolish: "Toque no que quer demolir.",
       found_daughter: "Toque num chunk seu para fundar a cidade-filha.",
-      border_post: "Toque num chunk seu para o posto de fronteira.",
+      border_post: "Toque dentro do seu território para erguer o posto.",
     };
     ui.toast((hints[tool] ?? "Toque no mapa para construir.")+" Grade 40: confirme ou cancele.");
   }
@@ -2688,7 +2685,7 @@ export async function startRewrite(
       return;
     }
     if(tool==="found_daughter"||tool==="border_post"){
-      setPending({kind:tool,label:tool==="found_daughter"?"Fundar cidade-filha aqui?":"Erguer posto de fronteira aqui?",args:{x,y,cx:Math.floor(x/CHUNK),cy:Math.floor(y/CHUNK)},rect:{x:Math.floor(x/CHUNK)*CHUNK,y:Math.floor(y/CHUNK)*CHUNK,w:CHUNK,h:CHUNK},ok:true,reason:"Conferindo terra firme do chunk…"});
+      setPending({kind:tool,label:tool==="found_daughter"?"Fundar cidade-filha aqui?":"Erguer posto de fronteira aqui?",args:{x,y,cx:Math.floor(x/CHUNK),cy:Math.floor(y/CHUNK)},rect:{x:Math.floor(x/CHUNK)*CHUNK,y:Math.floor(y/CHUNK)*CHUNK,w:CHUNK,h:CHUNK},ok:true,reason:"Conferindo se há terra firme aqui…"});
       return;
     }
     const b=nearestBuilding(rawX,rawY);
@@ -2966,32 +2963,33 @@ export async function startRewrite(
     const g=minimapGfx;g.clear();
     if(!state||screen==="home"||screen==="create"||(!settings.minimap&&!bigMap))return;
     const vp=viewportInfo();
-    // minimapa pequeno e limpo no canto, sem cobrir o mapa;
-    // mapa grande continua grande e centrado
-    const size=bigMap?Math.min(vp.w-32,vp.h-190,620):Math.min(96,vp.w*0.26);
+    // Minimapa pequeno e compreensível: terra, água, fronteira,
+    // capital e retângulo da câmera. Abaixo da HUD, à direita.
+    const size=bigMap?Math.min(vp.w-32,vp.h-190,620):Math.min(88,vp.w*0.24);
     const x=bigMap?(vp.w-size)/2:vp.w-vp.safe.right-size-8;
-    const y=bigMap?64:58;
+    const y=bigMap?72:74;
     const range=bigMap?5200:2600;
     const sx=(wx:number)=>x+size/2+(wx-world.state.homeX)/range*size;
     const sy=(wy:number)=>y+size/2+(wy-world.state.homeY)/range*size;
-    g.rect(x-3,y-3,size+6,size+6).fill({color:0x000000,alpha:0.72});
-    g.rect(x,y,size,size).fill({color:0x7a9a72,alpha:0.98});
+    g.roundRect(x-4,y-4,size+8,size+8,14).fill({color:0x142118,alpha:0.9});
+    g.roundRect(x,y,size,size,10).fill({color:0x87b06a,alpha:0.98});
     for(const [key,biome] of world.state.explored){
       const [cx,cy]=key.split(",").map(Number);if(!Number.isFinite(cx)||!Number.isFinite(cy))continue;
       const px=sx(cx!*CHUNK),py=sy(cy!*CHUNK),cell=size*CHUNK/range;
       if(px<x-cell||py<y-cell||px>x+size||py>y+size)continue;
-      const color=biome==="oceano"?0x3f76e4:biome==="montanha"?0x8d9299:biome==="deserto"?0xe0c078:biome==="floresta"?0x3e7d2e:biome==="pantano"?0x5d7d62:biome==="tundra"?0xe8eef2:biome==="costa"?0xe8d49a:0x7cbd4f;
-      g.rect(Math.max(x,px),Math.max(y,py),Math.min(cell,x+size-Math.max(x,px)),Math.min(cell,y+size-Math.max(y,py))).fill({color,alpha:0.95});
+      const color=biome==="oceano"?0x4a86c8:biome==="montanha"?0x9aa0a3:biome==="deserto"?0xe3c98a:biome==="floresta"?0x4c8a42:biome==="pantano"?0x6f9274:biome==="tundra"?0xeef3f5:biome==="costa"?0xe8d49a:0x8fc46a;
+      const rx=Math.max(x,px),ry=Math.max(y,py);
+      g.rect(rx,ry,Math.min(cell,x+size-rx),Math.min(cell,y+size-ry)).fill({color,alpha:0.95});
     }
     for(const c of world.state.claims){
       const px=sx(c.cx*CHUNK),py=sy(c.cy*CHUNK),cell=size*CHUNK/range;
-      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?2:1.2,color:c.owner==="1"?0xffff55:0xff5555,alpha:0.9});
+      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?1.6:1,color:c.owner==="1"?0xe8b84a:0xd97757,alpha:0.75});
     }
-    for(const st of world.state.settlements)g.rect(sx(st.x)-2,sy(st.y)-2,4,4).fill({color:0xff5555}).stroke({width:1,color:0xffffff});
-    g.rect(sx(world.state.homeX)-3,sy(world.state.homeY)-3,6,6).fill({color:0xffff55}).stroke({width:1.5,color:0x000000});
+    for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),2.6).fill({color:0xd97757}).stroke({width:1,color:0xffffff,alpha:0.9});
+    g.circle(sx(world.state.homeX),sy(world.state.homeY),4).fill({color:0xe8b84a}).stroke({width:1.5,color:0x243020});
     const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
-    g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:1.5,color:0xffffff,alpha:0.9});
-    g.rect(x,y,size,size).stroke({width:2,color:0x000000,alpha:0.9});
+    g.roundRect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size,3).stroke({width:1.6,color:0xffffff,alpha:0.95});
+    g.roundRect(x,y,size,size,10).stroke({width:1.5,color:0xe8b84a,alpha:0.65});
   }
 
   // --------------------------------------------- clima/partículas
