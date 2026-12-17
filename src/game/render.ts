@@ -26,6 +26,7 @@ import { FELLED_TREE_CAP, SAPLING_MATURE_DAYS, connectedRoadIds, coverageSources
 import { PathCache, buildNavGrid, canStand, isOnBridge, isWalkable, navBuiltChunks, navCostAtPoint, navSignature, nearRoad, type NavGrid, type PathPoint } from "./pathfinding";
 import { navSnapshotOf } from "./sim-core";
 import { FrameBakeBudget, chunkLodForScale, keepByHash, tileHash, zoomOutPolicy } from "./chunk-world";
+import { SCENE_FLAG_FORCE, initWasmCore, wasmReady, wasmSceneCollect } from "./wasm-core";
 import {
   chunkRevealedByFog, fogAlphaAt, fogSources, generatedChunkPlan,
   isGeneratedChunk, territoryPaint,
@@ -803,8 +804,16 @@ export function weatherParticleCap(
 // 60Hz (subir exigia EMA < 13,5ms, impossível com vsync de 16,7ms) e
 // (c) o Pixi ignorava quase tudo (piso de backing 2,0 mesmo no fundo).
 // Este mede EMA + pior quadro recente + trabalho de CPU do desenho,
-// desce em ~0,4s de quadro ruim sustentado e sobe só com ~3,5s de
-// folga comprovada (banda morta 17,4–19,5ms = histerese, sem oscilar).
+// desce em ~0,4s de quadro ruim sustentado e sobe só com ~6s de
+// folga comprovada (banda morta 17,4–19,5ms = histerese). Subir de
+// volta ao degrau que acabou de falhar é o que piscava em tela
+// grande (cada troca realoca o backing Canvas/WebGL): o governador
+// lembra o teto que falhou e trava a recuperação acima dele por
+// 30s (dobrando a cada sonda que falha, até 120s), e o tempo de
+// folga NÃO acumula durante o cooldown — antes acumulava, o
+// cooldown não segurava nada e o ciclo desce/sobe repetia a cada
+// ~4-5s perto da fronteira. Recuperação lenta é o preço explícito
+// da estabilidade; descer continua rápido.
 // Degraus quantizados: resolução interna/backing, detalhe, partículas,
 // orçamento de bake de chunk, anel de pré-carga, teto de cache, bake
 // de entidade/chunk (bakeK), LOD (lodScaleK), passadas da correnteza
@@ -815,6 +824,10 @@ export interface AdaptiveQuality {
   level: number; // 0 emergência .. 6 máximo
   name: string;
   backingCap: number; // teto de resolução interna (Canvas e Pixi)
+  // fração do orçamento de pixels do backing: em tela grande o teto
+  // por DPR nem entra (o orçamento manda), então sem isto descer de
+  // degrau não barateava o backing de um 4K/1440p — só o de celular
+  backingBudgetMul: number;
   detail: 0 | 1 | 2;
   particleMul: number;
   chunkBudgetMs: number;
@@ -833,13 +846,13 @@ export interface AdaptiveQuality {
 }
 const ADAPTIVE_LEVELS: (Omit<AdaptiveQuality, "level" | "backingCap">
   & { capCoarse: number; capFine: number })[] = [
-  { name: "emergência", capCoarse: 1.0, capFine: 1.0, detail: 0, particleMul: 0.18, chunkBudgetMs: 2.5, ringPad: 0, cacheCap: 24, bakeK: 0.55, lodScaleK: 0.78, waterPasses: 1, sceneFps: 3, bakeBudgetMs: 3, fxStride: 2, frameBakeBudgetMs: 3, uploadCap: 3 },
-  { name: "baixo", capCoarse: 1.15, capFine: 1.25, detail: 0, particleMul: 0.3, chunkBudgetMs: 3, ringPad: 0, cacheCap: 28, bakeK: 0.65, lodScaleK: 0.85, waterPasses: 1, sceneFps: 4, bakeBudgetMs: 3.5, fxStride: 2, frameBakeBudgetMs: 3.5, uploadCap: 3 },
-  { name: "econômico", capCoarse: 1.3, capFine: 1.5, detail: 1, particleMul: 0.45, chunkBudgetMs: 3.5, ringPad: 80, cacheCap: 32, bakeK: 0.75, lodScaleK: 0.92, waterPasses: 2, sceneFps: 4, bakeBudgetMs: 4, fxStride: 2, frameBakeBudgetMs: 4, uploadCap: 4 },
-  { name: "equilibrado-", capCoarse: 1.5, capFine: 1.75, detail: 1, particleMul: 0.6, chunkBudgetMs: 4, ringPad: 120, cacheCap: 36, bakeK: 0.85, lodScaleK: 1, waterPasses: 2, sceneFps: 5, bakeBudgetMs: 5, fxStride: 1, frameBakeBudgetMs: 4.5, uploadCap: 4 },
-  { name: "equilibrado", capCoarse: 1.75, capFine: 2.0, detail: 2, particleMul: 0.8, chunkBudgetMs: 5, ringPad: 160, cacheCap: 40, bakeK: 0.92, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 6, fxStride: 1, frameBakeBudgetMs: 5.5, uploadCap: 5 },
-  { name: "alto", capCoarse: 2.0, capFine: 2.25, detail: 2, particleMul: 1, chunkBudgetMs: 6, ringPad: 240, cacheCap: 44, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 7, fxStride: 1, frameBakeBudgetMs: 6.5, uploadCap: 6 },
-  { name: "máximo", capCoarse: 2.25, capFine: 2.5, detail: 2, particleMul: 1, chunkBudgetMs: 8, ringPad: 320, cacheCap: 48, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 8, fxStride: 1, frameBakeBudgetMs: 8, uploadCap: 8 },
+  { name: "emergência", backingBudgetMul: 0.5, capCoarse: 1.0, capFine: 1.0, detail: 0, particleMul: 0.18, chunkBudgetMs: 2.5, ringPad: 0, cacheCap: 24, bakeK: 0.55, lodScaleK: 0.78, waterPasses: 1, sceneFps: 3, bakeBudgetMs: 3, fxStride: 2, frameBakeBudgetMs: 3, uploadCap: 3 },
+  { name: "baixo", backingBudgetMul: 0.6, capCoarse: 1.15, capFine: 1.25, detail: 0, particleMul: 0.3, chunkBudgetMs: 3, ringPad: 0, cacheCap: 28, bakeK: 0.65, lodScaleK: 0.85, waterPasses: 1, sceneFps: 4, bakeBudgetMs: 3.5, fxStride: 2, frameBakeBudgetMs: 3.5, uploadCap: 3 },
+  { name: "econômico", backingBudgetMul: 0.72, capCoarse: 1.3, capFine: 1.5, detail: 1, particleMul: 0.45, chunkBudgetMs: 3.5, ringPad: 80, cacheCap: 32, bakeK: 0.75, lodScaleK: 0.92, waterPasses: 2, sceneFps: 4, bakeBudgetMs: 4, fxStride: 2, frameBakeBudgetMs: 4, uploadCap: 4 },
+  { name: "equilibrado-", backingBudgetMul: 0.82, capCoarse: 1.5, capFine: 1.75, detail: 1, particleMul: 0.6, chunkBudgetMs: 4, ringPad: 120, cacheCap: 36, bakeK: 0.85, lodScaleK: 1, waterPasses: 2, sceneFps: 5, bakeBudgetMs: 5, fxStride: 1, frameBakeBudgetMs: 4.5, uploadCap: 4 },
+  { name: "equilibrado", backingBudgetMul: 0.92, capCoarse: 1.75, capFine: 2.0, detail: 2, particleMul: 0.8, chunkBudgetMs: 5, ringPad: 160, cacheCap: 40, bakeK: 0.92, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 6, fxStride: 1, frameBakeBudgetMs: 5.5, uploadCap: 5 },
+  { name: "alto", backingBudgetMul: 1, capCoarse: 2.0, capFine: 2.25, detail: 2, particleMul: 1, chunkBudgetMs: 6, ringPad: 240, cacheCap: 44, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 7, fxStride: 1, frameBakeBudgetMs: 6.5, uploadCap: 6 },
+  { name: "máximo", backingBudgetMul: 1, capCoarse: 2.25, capFine: 2.5, detail: 2, particleMul: 1, chunkBudgetMs: 8, ringPad: 320, cacheCap: 48, bakeK: 1, lodScaleK: 1, waterPasses: 3, sceneFps: 6, bakeBudgetMs: 8, fxStride: 1, frameBakeBudgetMs: 8, uploadCap: 8 },
 ];
 export const ADAPTIVE_START_LEVEL = 5; // alto: backing 2,0 no celular
 export class AdaptiveQualityGovernor {
@@ -852,6 +865,15 @@ export class AdaptiveQualityGovernor {
   private goodTime = 0;
   private cooldown = 0;
   private seen = 0;
+  private elapsedSec = 0;
+  // teto de recuperação: depois de descer, não volta acima do degrau
+  // alcançado até a trava expirar (o degrau de cima acabou de falhar;
+  // sondar de novo em segundos era o piscar). Sonda que falha dobra
+  // a trava (30 -> 60 -> 120s); descida continuada só renova a base.
+  private recoveryCeiling = ADAPTIVE_LEVELS.length - 1;
+  private recoveryLockUntil = 0;
+  private recoveryLockSec = 30;
+  private probedUp = false;
   private minFrameMs = 16.7; // menor intervalo visto (estimativa de vsync)
   private stateCache: { level: number; coarse: boolean; state: AdaptiveQuality } | null = null;
   setMode(mode: QualityMode): void {
@@ -859,6 +881,11 @@ export class AdaptiveQualityGovernor {
     this.badTime = 0;
     this.goodTime = 0;
     this.cooldown = 0;
+    // escolha explícita do jogador apaga a memória de falha
+    this.recoveryCeiling = ADAPTIVE_LEVELS.length - 1;
+    this.recoveryLockUntil = 0;
+    this.recoveryLockSec = 30;
+    this.probedUp = false;
     // manual fixa o degrau (alta = máximo explícito do jogador);
     // automático mantém o degrau atual e volta a adaptar daí
     if (mode === "baixa") this.level = 1;
@@ -887,6 +914,7 @@ export class AdaptiveQualityGovernor {
     const state: AdaptiveQuality = {
       level: this.level, name: l.name,
       backingCap: coarsePointer ? l.capCoarse : l.capFine,
+      backingBudgetMul: l.backingBudgetMul,
       detail: l.detail, particleMul: l.particleMul,
       chunkBudgetMs: l.chunkBudgetMs, ringPad: l.ringPad,
       cacheCap: l.cacheCap, bakeK: l.bakeK, lodScaleK: l.lodScaleK,
@@ -918,6 +946,7 @@ export class AdaptiveQualityGovernor {
     if (workMs !== undefined && workMs >= 0) {
       this.workEmaMs += (Math.min(workMs, 60) - this.workEmaMs) * alpha;
     }
+    this.elapsedSec += dt;
     if (this.mode !== "auto" || this.seen < 8) return false;
     this.cooldown -= dt;
     // trabalho sustentado alto desce mesmo com EMA "boa": a 120Hz um
@@ -928,24 +957,146 @@ export class AdaptiveQualityGovernor {
       || this.workEmaMs > 11.5;
     const good = this.emaMs < 17.4 && this.worstMs < 27
       && this.workEmaMs < 9.5;
+    // durante o cooldown nada acumula: antes goodTime/badTime
+    // enchiam por baixo dele e a troca seguinte saía no instante em
+    // que ele expirava (cooldown decorativo, ciclo de ~4-5s)
+    if (this.cooldown > 0) {
+      this.badTime = 0;
+      this.goodTime = 0;
+      return false;
+    }
     this.badTime = bad ? this.badTime + dt : Math.max(0, this.badTime - dt * 2);
     this.goodTime = good ? this.goodTime + dt : 0;
-    if (this.cooldown > 0) return false;
     if (this.badTime > 0.3 && this.level > 0) {
       // quadro muito ruim (EMA > 30ms ≈ <33fps): desce dois degraus
       this.level = Math.max(0, this.level - (this.emaMs > 30 ? 2 : 1));
       this.badTime = 0;
       this.goodTime = 0;
-      this.cooldown = 0.9;
+      this.cooldown = 1.6;
+      // trava a volta: o degrau que falhou só é sondado de novo
+      // depois da trava; se a sonda falhar, a trava dobra
+      if (this.probedUp) {
+        this.recoveryLockSec = Math.min(120, this.recoveryLockSec * 2);
+        this.probedUp = false;
+      }
+      this.recoveryCeiling = this.level;
+      this.recoveryLockUntil = this.elapsedSec + this.recoveryLockSec;
       return true;
     }
-    if (this.goodTime > 3.5 && this.level < ADAPTIVE_LEVELS.length - 1) {
+    const ceiling = this.elapsedSec < this.recoveryLockUntil
+      ? this.recoveryCeiling
+      : ADAPTIVE_LEVELS.length - 1;
+    if (this.goodTime > 6 && this.level < ceiling) {
       this.level += 1;
       this.goodTime = 0;
-      this.cooldown = 5;
+      this.cooldown = 8;
+      // subiu para o degrau que já falhou: é sonda, não certeza
+      this.probedUp = this.level > this.recoveryCeiling;
+      if (!this.probedUp) this.recoveryLockSec = 30;
       return true;
     }
     return false;
+  }
+}
+
+// ------------------------------------------- backing estável (anti-piscar)
+// Uma política só para Canvas e Pixi. Antes o Pixi tinha orçamento
+// de 4,2 Mpx e o Canvas nenhum: 2560x1440 DPR 2 virava canvas de
+// 5120x2880 (14,7 Mpx) realocado a cada troca de degrau, e a
+// resolução desejada era contínua (sqrt do orçamento, centésimos),
+// então arrastar a janela ou oscilar de degrau mudava o backing em
+// sequência — cada mudança limpa/realoca o buffer (frame em branco
+// ou engasgo de composição, o "piscando e travando" em tela grande).
+// Agora: orçamento único, resolução quantizada para baixo em
+// degraus de 0,05 e um estabilizador com histerese forte — descer
+// exige desejo sustentado, subir exige sustentação longa + trava
+// depois de qualquer descida. Troca de backing vira evento raro.
+export const BACKING_PIXEL_BUDGET = 4_200_000;
+export const BACKING_RESOLUTION_MIN = 0.5;
+export const BACKING_RESOLUTION_MAX = 2.5;
+// Quantiza para BAIXO em 0,05: nunca estoura o orçamento por
+// arredondamento e desejos vizinhos (janela arrastando, DPR 1,25/
+// 1,5) caem no mesmo degrau em vez de gerar resize em série.
+export function quantizeBackingResolution(res: number): number {
+  if (!Number.isFinite(res) || res <= 0) return 1;
+  const q = Math.floor((res + 1e-9) * 20) / 20;
+  return Math.max(BACKING_RESOLUTION_MIN,
+    Math.min(BACKING_RESOLUTION_MAX, Math.round(q * 100) / 100));
+}
+// Resolução desejada do backing: menor entre DPR real, teto do
+// degrau e orçamento de pixels (x fração do degrau). Em 1920x1080
+// DPR 1 é 1,0 nativo; o orçamento só corta supersampling/tela
+// enorme, nunca o pixel nativo de um 1440p.
+export function backingResolutionFor(
+  dpr: number, backingCap: number, viewW: number, viewH: number,
+  backingBudgetMul = 1,
+): number {
+  const target = Math.max(1, Math.min(
+    Number.isFinite(dpr) && dpr > 0 ? dpr : 1, BACKING_RESOLUTION_MAX));
+  let res = Math.min(target,
+    backingCap > 0 ? backingCap : BACKING_RESOLUTION_MAX);
+  const area = Math.max(0, viewW) * Math.max(0, viewH);
+  if (area > 0) {
+    const budget = BACKING_PIXEL_BUDGET
+      * Math.max(0.25, Math.min(1, backingBudgetMul));
+    res = Math.min(res, Math.sqrt(budget / area));
+  }
+  return quantizeBackingResolution(res);
+}
+// Estabilizador puro (relógio injetado, testável sem DOM/WebGL):
+// decide a resolução APLICADA a partir da desejada. `force` é para
+// escolha explícita (qualidade manual) e nascimento — nunca para
+// oscilação do governador ou arrasto de janela.
+export class BackingResolutionStabilizer {
+  private current = 0; // 0 = ainda não nasceu
+  private pendingDir = 0; // -1 descer, +1 subir, 0 nada pendente
+  private pendingSince = 0;
+  private lastChangeAt = -Infinity;
+  private upLockUntil = 0;
+  get resolution(): number { return this.current; }
+  update(desired: number, nowMs: number, force = false): number {
+    const want = quantizeBackingResolution(desired);
+    if (force || this.current === 0) {
+      if (want !== this.current) {
+        this.current = want;
+        this.lastChangeAt = nowMs;
+      }
+      this.pendingDir = 0;
+      return this.current;
+    }
+    if (want === this.current) {
+      this.pendingDir = 0;
+      return this.current;
+    }
+    const dir = want < this.current ? -1 : 1;
+    if (dir !== this.pendingDir) {
+      this.pendingDir = dir;
+      this.pendingSince = nowMs;
+    }
+    const sustained = nowMs - this.pendingSince;
+    if (dir < 0) {
+      // queda grande (janela cresceu muito/manual via governador):
+      // 300ms bastam; queda de um degrau: 1s de desejo contínuo —
+      // o governador já sustentou o quadro ruim antes de pedir
+      const need = want <= this.current * 0.78 ? 300 : 1000;
+      if (sustained >= need) {
+        this.current = want;
+        this.lastChangeAt = nowMs;
+        this.pendingDir = 0;
+        // quem desceu não sobe de volta por 30s, aconteça o que
+        // acontecer com o desejo nesse meio-tempo
+        this.upLockUntil = nowMs + 30_000;
+      }
+    } else if (
+      sustained >= 5_000
+      && nowMs >= this.upLockUntil
+      && nowMs - this.lastChangeAt >= 12_000
+    ) {
+      this.current = want;
+      this.lastChangeAt = nowMs;
+      this.pendingDir = 0;
+    }
+    return this.current;
   }
 }
 
@@ -1534,6 +1685,14 @@ export class Renderer {
   // de verdade mora no estado (felledTrees/saplings), isto é só o tombo
   private fallingTrees: { x: number; y: number; r: number; pine: boolean; v: number; dir: number; t: number }[] = [];
   private adaptive = new AdaptiveQualityGovernor();
+  // backing Canvas estabilizado/coalescido (ver BackingResolutionStabilizer):
+  // geometria da câmera muda na hora, realocação do canvas não
+  private backing = new BackingResolutionStabilizer();
+  private appliedViewW = 0;
+  private appliedViewH = 0;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizeTimerKey = "";
+  private perfLowClass = false;
   // orçamento global de bake/upload do quadro (scheduler único):
   // terreno, overlay, entidade (Pixi) e cena debitam daqui.
   private frameBudget = new FrameBakeBudget();
@@ -1647,6 +1806,13 @@ export class Renderer {
   private pendingCaveFx = new Set<string>();
   // Contadores do último quadro (medidor honesto, sem alocar por quadro):
   // desenhadas x candidatas depois do culling, nos dois renderizadores.
+  // buffers SoA reutilizáveis p/ o sort da cena no núcleo Rust
+  private sceneSortX = new Float32Array(1024);
+  private sceneSortY = new Float32Array(1024);
+  private sceneSortKind = new Uint8Array(1024);
+  private sceneSortFlags = new Uint8Array(1024);
+  private sceneSortCaps = new Uint32Array([0]);
+  private sceneSortKeep = new Float32Array([1]);
   private drawStats = {
     entitiesDrawn: 0, entitiesTotal: 0,
     agentsDrawn: 0, agentsTotal: 0,
@@ -1656,6 +1822,9 @@ export class Renderer {
   };
 
   constructor(private canvas: HTMLCanvasElement) {
+    // núcleo Rust/WASM assíncrono: até ficar pronto (e se falhar),
+    // os kernels TS idênticos cobrem — nunca tela preta por WASM
+    void initWasmCore();
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("canvas 2d indisponível");
     this.ctx = ctx;
@@ -1701,7 +1870,22 @@ export class Renderer {
   setQuality(mode: QualityMode) {
     this.adaptive.setMode(mode);
     this.staticChunks.setCapacity(this.quality().cacheCap);
-    this.resize();
+    this.syncPerfClass();
+    // escolha explícita do jogador: aplica já, sem histerese
+    this.resize(true);
+  }
+  // Degrau baixo desliga o backdrop-filter da UI (theme.css
+  // .maloria-perf-low): blur de vidro sobre um canvas que muda todo
+  // quadro é composição de tela grande a cada frame. Histerese:
+  // entra no nível <=1, só sai no >=3 (não pisca a UI na fronteira).
+  private syncPerfClass() {
+    const level = this.adaptive.levelIndex;
+    const low = level <= 1 ? true : level >= 3 ? false : this.perfLowClass;
+    if (low === this.perfLowClass) return;
+    this.perfLowClass = low;
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("maloria-perf-low", low);
+    }
   }
   qualityMode(): QualityMode { return this.adaptive.mode; }
   // Degrau adaptativo vigente (o Pixi lê backing/bake/efeitos daqui).
@@ -1867,7 +2051,29 @@ export class Renderer {
   }
   disarmBakeBudget(): void { this.budgetArmed = false; }
 
-  resize() {
+  // Um timer só, coalescido: geometria é debounce (cada evento do
+  // arrasto empurra o prazo; aplica 140ms depois de assentar) e
+  // resolução é dedupe (pedido repetido não empurra a sustentação).
+  private scheduleResize(delayMs: number, force: boolean, key: string) {
+    if (key !== "view" && this.resizeTimer !== null
+      && this.resizeTimerKey === key) return;
+    if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
+    this.resizeTimerKey = key;
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      this.resizeTimerKey = "";
+      this.resize(force);
+    }, delayMs);
+  }
+  // Idempotente e coalescido: repetir com o mesmo tamanho/degrau
+  // não toca em canvas.width (atribuir limpa e realoca o buffer —
+  // era o piscar). Mudança de geometria (arrastar janela, girar,
+  // barra do navegador) atualiza câmera/CSS na hora e só realoca o
+  // backing quando o tamanho assenta por 140ms; até lá o navegador
+  // estica o buffer antigo, sem frame em branco. Mudança só de
+  // resolução (governador) passa pelo estabilizador e agenda a
+  // reaplicação quando a sustentação vencer.
+  resize(force = false) {
     const parent = this.canvas.parentElement;
     if (!parent) return;
     const w = parent.clientWidth, h = parent.clientHeight;
@@ -1878,23 +2084,52 @@ export class Renderer {
       this.cameraInit = true;
       this.camera.zoom = this.homeZoom();
     }
-    const q = this.quality();
-    const dpr = Math.min(q.dprCap, window.devicePixelRatio || 1) * q.scale;
-    const cw = Math.max(1, Math.round(w * dpr));
-    const ch = Math.max(1, Math.round(h * dpr));
-    // só toca no canvas quando o tamanho muda de verdade: redimensionar
-    // canvas a cada arrasto era layout+realloc por evento de dedo
+    const q = this.adaptiveQuality();
+    const desired = backingResolutionFor(
+      window.devicePixelRatio || 1, q.backingCap, w, h,
+      q.backingBudgetMul);
+    const viewChanged = this.appliedViewW > 0
+      && (Math.abs(w - this.appliedViewW) > 1
+        || Math.abs(h - this.appliedViewH) > 1);
+    if (!force && !firstInit && viewChanged) {
+      this.scheduleResize(140, true, "view");
+      this.canvas.style.width = `${w}px`;
+      this.canvas.style.height = `${h}px`;
+      // desenho em coordenadas CSS mapeado no buffer antigo inteiro
+      const k = this.canvas.width / w;
+      this.ctx.setTransform(k, 0, 0, k, 0, 0);
+      this.layout();
+      return;
+    }
+    const res = this.backing.update(
+      desired, performance.now(), force || firstInit);
+    if (res !== desired) {
+      // desejo ainda não sustentado/travado: reavalia quando vencer
+      // (descer ~1s, subir ~5s; a trava de subida pode pedir mais
+      // uma rodada — um timer barato, nunca realocação em série)
+      this.scheduleResize(desired < res ? 1100 : 5100, false,
+        `res:${desired}`);
+    } else if (this.resizeTimer !== null
+      && this.resizeTimerKey.startsWith("res:")) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+      this.resizeTimerKey = "";
+    }
+    const cw = Math.max(1, Math.round(w * res));
+    const ch = Math.max(1, Math.round(h * res));
     if (this.canvas.width !== cw || this.canvas.height !== ch) {
       this.canvas.width = cw;
       this.canvas.height = ch;
-      this.canvas.style.width = `${w}px`;
-      this.canvas.style.height = `${h}px`;
     }
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.appliedViewW = w;
+    this.appliedViewH = h;
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    const k = cw / w;
+    this.ctx.setTransform(k, 0, 0, k, 0, 0);
     this.layout();
     if (firstInit && h > w) this.centerOn(capX(), capY());
   }
-
   // Recalcula escala/pan sem ler layout nem tocar no canvas: é o caminho
   // quente de arrasto, pinça e inércia (vários por quadro, custo ~zero).
   private layout() {
@@ -3957,6 +4192,7 @@ export class Renderer {
     // fôlego, recupera com histerese. Manual fixa o degrau escolhido.
     if (this.adaptive.update(realDt * 1000, this.lastWorkMs)) {
       this.staticChunks.setCapacity(this.quality().cacheCap);
+      this.syncPerfClass();
       this.resize();
     }
     this.beginFrameBakeBudget();
@@ -7537,6 +7773,38 @@ export class Renderer {
     this.drawStats.agentsTotal = this.agents.length;
     this.drawStats.agentsDrawn = agentsDrawn;
     void selected;
+    // ordenação por Y no núcleo Rust (scene collect com tudo forçado:
+    // culling/caps já aconteceram acima; aqui é só o sort estável em
+    // lote, double-buffer). Sem WASM, sort do JS idêntico.
+    if (wasmReady() && ents.length > 24) {
+      const n = ents.length;
+      if (this.sceneSortY.length < n) {
+        const cap = Math.max(n, this.sceneSortY.length * 2);
+        this.sceneSortX = new Float32Array(cap);
+        this.sceneSortY = new Float32Array(cap);
+        this.sceneSortKind = new Uint8Array(cap);
+        this.sceneSortFlags = new Uint8Array(cap);
+      }
+      for (let i = 0; i < n; i++) {
+        this.sceneSortX[i] = ents[i]!.x;
+        this.sceneSortY[i] = ents[i]!.sortY;
+        this.sceneSortKind[i] = 0;
+        this.sceneSortFlags[i] = SCENE_FLAG_FORCE;
+      }
+      this.sceneSortCaps[0] = n;
+      const r = wasmSceneCollect({
+        x: this.sceneSortX, y: this.sceneSortY,
+        kind: this.sceneSortKind, flags: this.sceneSortFlags,
+        count: n,
+        view: { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 },
+        caps: this.sceneSortCaps, keep: this.sceneSortKeep,
+      });
+      if (r && r.total === n) {
+        const sorted = new Array<EntSprite>(n);
+        for (let i = 0; i < n; i++) sorted[i] = ents[r.indices[i]!]!;
+        return sorted;
+      }
+    }
     ents.sort((p, q) => p.sortY - q.sortY);
     return ents;
   }

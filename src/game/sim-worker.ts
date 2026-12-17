@@ -14,6 +14,11 @@ import {
   type NavSnapshot, type RasterRequest,
 } from "./sim-core";
 import type { GameState } from "./engine";
+import { initWasmCore } from "./wasm-core";
+
+// Núcleo Rust/WASM também no Worker: worldgen e A* das rotas rodam
+// lá dentro; até ficar pronto (ou se falhar), o TS idêntico cobre.
+void initWasmCore();
 
 interface TickRequest {
   id: number;

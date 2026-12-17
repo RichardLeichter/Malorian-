@@ -22,6 +22,7 @@ import { CAPITAL, WORLD, WORLD_H, WORLD_OX, WORLD_OY, WORLD_W, isWaterAt } from 
 // Chunk de navegação só existe quando uma rota/NPC pergunta por ele —
 // explorar o infinito não aloca grade do infinito.
 import { SpatialHash } from "./engine-core";
+import { wasmFindPath, wasmReady } from "./wasm-core";
 import type { GameState } from "./engine";
 
 export interface PathPoint { x: number; y: number }
@@ -637,6 +638,65 @@ const unpackCy = (key: number) => (key % CELL_PACK) - CELL_OFFSET;
 let astarHeapF = new Float64Array(32768);
 let astarHeapI = new Float64Array(32768);
 
+function smoothPath(grid: NavGrid, from: PathPoint, raw: PathPoint[], finalPoint: PathPoint): PathPoint[] {
+  const smooth: PathPoint[] = [];
+  let anchor: PathPoint = from;
+  let i = 0;
+  while (i < raw.length) {
+    let lo = i, hi = raw.length - 1, j = i;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (clearLine(grid, anchor, raw[mid]!)) { j = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    const next = raw[j]!;
+    smooth.push(next);
+    anchor = next;
+    i = j + 1;
+  }
+  return smooth.length > 0 ? smooth : [finalPoint];
+}
+
+const WASM_WINDOW_MARGIN = 28; // células de desvio ao redor da rota
+const WASM_WINDOW_MAX = 256;   // lado máximo da janela densa
+function findPathWasmWindow(
+  grid: NavGrid, from: PathPoint,
+  start: { cx: number; cy: number }, goal: { cx: number; cy: number },
+  goalExactOk: boolean, finalPoint: PathPoint,
+): PathPoint[] | null {
+  if (!wasmReady()) return null;
+  const x0 = Math.min(start.cx, goal.cx) - WASM_WINDOW_MARGIN;
+  const y0 = Math.min(start.cy, goal.cy) - WASM_WINDOW_MARGIN;
+  const x1 = Math.max(start.cx, goal.cx) + WASM_WINDOW_MARGIN;
+  const y1 = Math.max(start.cy, goal.cy) + WASM_WINDOW_MARGIN;
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (w > WASM_WINDOW_MAX || h > WASM_WINDOW_MAX || w * h > 65536) return null;
+  const costs = new Float32Array(w * h);
+  for (let ly = 0; ly < h; ly++)
+    for (let lx = 0; lx < w; lx++)
+      costs[ly * w + lx] = navCostAt(grid, x0 + lx, y0 + ly);
+  const r = wasmFindPath(
+    costs, w, h, start.cx - x0, start.cy - y0,
+    goal.cx - x0, goal.cy - y0, CELL, MAX_NODES,
+  );
+  if (!r) return null;
+  if (!r.reached) {
+    // melhor alcançável encostado na borda: a rota de verdade pode
+    // contornar por fora da janela — quem decide é o A* esparso TS
+    const bx = r.best % w, by = Math.floor(r.best / w);
+    if (bx <= 0 || by <= 0 || bx >= w - 1 || by >= h - 1) return null;
+    if (r.cells.length === 0) return [{ ...from }];
+  }
+  const raw: PathPoint[] = [];
+  for (let i = 0; i < r.cells.length; i++) {
+    const idx = r.cells[i]!;
+    raw.push(cellCenter(x0 + (idx % w), y0 + Math.floor(idx / w)));
+  }
+  if (r.reached) raw.push(finalPoint);
+  void goalExactOk;
+  return smoothPath(grid, from, raw, finalPoint);
+}
+
 // A* local com heap binário simples. Devolve pontos do mundo já
 // suavizados (atalho por linha de visão), sem o ponto de partida.
 function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint[] {
@@ -653,6 +713,14 @@ function findPathLocal(grid: NavGrid, from: PathPoint, to: PathPoint): PathPoint
   if (start.cx === goal.cx && start.cy === goal.cy) return [finalPoint];
   // perto e com vista livre: nem chama o A*
   if (goalExactOk && Math.hypot(to.x - from.x, to.y - from.y) < 150 && clearLine(grid, from, to)) return [to];
+
+  // Núcleo Rust/WASM: materializa a janela de custos ao redor da rota
+  // (margem p/ desvio) e roda o A* denso lá; suavização e regras de
+  // margem/ponte continuam aqui. Janela grande demais, rota encostando
+  // na borda da janela sem chegar, ou WASM indisponível = A* esparso TS
+  // abaixo, idêntico ao de sempre.
+  const viaWasm = findPathWasmWindow(grid, from, start, goal, goalExactOk, finalPoint);
+  if (viaWasm) return viaWasm;
 
   const gScore = new Map<number, number>();
   const cameFrom = new Map<number, number>();

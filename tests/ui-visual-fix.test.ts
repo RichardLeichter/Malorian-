@@ -234,7 +234,7 @@ describe("doca e abas btn-ghost comuns, sem oval deformado", () => {
     expect(app).not.toContain("glass flex min-h-11 items-center gap-2 rounded-full");
     const r = rule(".btn-build-plate");
     expect(r).toContain("border-radius: 999px");
-    expect(r).toContain("backdrop-filter: blur(12px) saturate(1.3)");
+    expect(r).toContain("backdrop-filter: blur(var(--frost-blur)) saturate(var(--frost-saturate))");
     expect(css).toContain('.btn-build-plate[aria-expanded="true"]');
   });
 
@@ -416,7 +416,7 @@ describe("identidades rejeitadas não voltam", () => {
     expect(css).toContain('--font-display: "Cinzel", Georgia, serif;');
     expect(css).toContain('--font-block: "Silkscreen", "Courier New", monospace;');
     expect(rule(".panel-leather")).toContain("rgba(84, 60, 34, 0.94)");
-    expect(rule(".glass-panel")).toContain("backdrop-filter: blur(14px) saturate(1.25)");
+    expect(rule(".glass-panel")).toContain("backdrop-filter: blur(var(--frost-blur-panel)) saturate(var(--frost-saturate))");
   });
 
   it("estados completos no vocabulário original: hover, toque, foco, desativado", () => {

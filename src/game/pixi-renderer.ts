@@ -53,7 +53,9 @@ import {
 } from "./engine-core";
 import type { GameState } from "./engine";
 import {
-  FISHING_SPOTS, lightCapForLod,
+  BACKING_PIXEL_BUDGET, BackingResolutionStabilizer,
+  FISHING_SPOTS, backingResolutionFor, lightCapForLod,
+  quantizeBackingResolution,
   type AdaptiveQuality, type ChunkSprite, type EntSprite, type Renderer,
   type SceneSprite,
 } from "./render";
@@ -67,7 +69,8 @@ const clamp = (v: number, lo: number, hi: number) =>
 // ---------------------------------------------------------- nitidez
 // Política pura (testável sem WebGL) de resolução/bake do Pixi.
 export const PIXI_RESOLUTION_CAP = 2.5;
-export const PIXI_BACKING_PIXEL_BUDGET = 4_200_000;
+// orçamento único Canvas+Pixi (render.ts): antes só o Pixi tinha
+export const PIXI_BACKING_PIXEL_BUDGET = BACKING_PIXEL_BUDGET;
 export const PIXI_PHOTO_PIXEL_BUDGET = 9_000_000;
 export const PIXI_TEXTURE_SCALE_MODE = "linear" as const;
 // Estética bloco Minecraft/Terraria: chunk/entidade em nearest (pixel
@@ -103,14 +106,20 @@ export function pixiResolutionForDpr(
     // teto do governador adaptativo (degrau vigente): é ele que
     // manda — desce de verdade até fluir, sobe com folga
     backingCap?: number;
+    // fração do orçamento de pixels do degrau (tela grande)
+    backingBudgetMul?: number;
   } = {},
 ): number {
+  // caminho do governador: mesma conta do Canvas, quantizada
+  if (opts.backingCap !== undefined && opts.backingCap > 0) {
+    return backingResolutionFor(
+      dpr, opts.backingCap, opts.viewW ?? 0, opts.viewH ?? 0,
+      opts.backingBudgetMul ?? 1);
+  }
   const target = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, PIXI_RESOLUTION_CAP);
   const mode = opts.qualityMode ?? "auto";
   let res = target;
-  if (opts.backingCap !== undefined && opts.backingCap > 0) {
-    res = Math.min(target, opts.backingCap);
-  } else if (mode === "baixa") res = Math.min(target, 1.25);
+  if (mode === "baixa") res = Math.min(target, 1.25);
   else if (mode === "media") res = Math.min(target, 1.75);
   else if (mode === "auto" && opts.governorRatio !== undefined) {
     const governorCeiling = Math.min(1.5, Math.max(1, dpr));
@@ -119,11 +128,14 @@ export function pixiResolutionForDpr(
   }
   const area = Math.max(0, opts.viewW ?? 0) * Math.max(0, opts.viewH ?? 0);
   if (area > 0) {
-    res = Math.min(res, Math.sqrt(PIXI_BACKING_PIXEL_BUDGET / area));
+    const budget = PIXI_BACKING_PIXEL_BUDGET
+      * clamp(opts.backingBudgetMul ?? 1, 0.25, 1);
+    res = Math.min(res, Math.sqrt(budget / area));
   }
-  return Math.round(clamp(res, 0.6, PIXI_RESOLUTION_CAP) * 100) / 100;
+  // quantizada p/ baixo em 0,05 (nunca contínua): desejo vizinho
+  // não vira resize novo — ver BackingResolutionStabilizer
+  return quantizeBackingResolution(res);
 }
-
 // Foto (modo foto/PNG): extrair em resolução 1 devolvia imagem do
 // tamanho CSS (borrada em qualquer tela retina). A foto é pontual,
 // então usa o DPR cheio com teto/orçamento próprios, sem o
@@ -451,6 +463,13 @@ export class PixiRenderer {
   private frameScenes: SceneSprite[] | null = null;
   private lastViewW = 0;
   private lastViewH = 0;
+  // backing estabilizado: resolução aplicada só muda com desejo
+  // sustentado (descer) / sustentação longa + trava (subir), e a
+  // geometria só realoca quando assenta — nunca em série
+  private backing = new BackingResolutionStabilizer();
+  private candidateViewW = 0;
+  private candidateViewH = 0;
+  private candidateSince = 0;
   private sceneSprites = new Map<string, Sprite>();
   private labelPool: { bg: Graphics; text: Text; styleKey: string; bgKey: string }[] = [];
   private floaterPool: { text: Text; styleKey: string }[] = [];
@@ -552,6 +571,7 @@ export class PixiRenderer {
       window.devicePixelRatio || 1, {
         viewW: renderer.viewW, viewH: renderer.viewH,
         backingCap: renderer.adaptiveQuality().backingCap,
+        backingBudgetMul: renderer.adaptiveQuality().backingBudgetMul,
       },
     );
     await app.init({
@@ -820,21 +840,52 @@ export class PixiRenderer {
     // a resolução interna do Canvas/governador (0.93-1.5x no celular)
     // e o navegador esticava para o DPR ~3 do aparelho = borrão.
     // autoDensity mantém o CSS em viewW/viewH; só o backing muda.
-    const resolution = pixiResolutionForDpr(window.devicePixelRatio || 1, {
+    // Anti-piscar: a resolução DESEJADA pode mudar a cada degrau/
+    // arrasto, a APLICADA só muda pelo estabilizador (sustentação +
+    // trava de subida) e a geometria só realoca 140ms depois de
+    // assentar. Enquanto isso o canvas CSS (100%) estica o buffer
+    // antigo — imagem levemente esticada por instantes, nunca frame
+    // em branco nem realloc em série. Quando aplica, é antes do
+    // app.render() deste mesmo quadro: o buffer novo já nasce
+    // pintado, nada é apresentado limpo.
+    const desired = pixiResolutionForDpr(window.devicePixelRatio || 1, {
       viewW, viewH,
       backingCap: quality.backingCap,
+      backingBudgetMul: quality.backingBudgetMul,
     });
-    this.resolution = resolution;
-    if (
-      Math.abs(viewW - this.lastViewW) > 1
-      || Math.abs(viewH - this.lastViewH) > 1
-      || Math.abs(this.app.renderer.resolution - resolution) > 0.1
-    ) {
+    const now = performance.now();
+    const resolution = this.backing.update(desired, now);
+    const viewChanged = this.lastViewW > 0
+      && (Math.abs(viewW - this.lastViewW) > 1
+        || Math.abs(viewH - this.lastViewH) > 1);
+    let viewSettled = !viewChanged;
+    if (viewChanged) {
+      if (viewW !== this.candidateViewW || viewH !== this.candidateViewH) {
+        this.candidateViewW = viewW;
+        this.candidateViewH = viewH;
+        this.candidateSince = now;
+      }
+      viewSettled = now - this.candidateSince >= 140;
+    }
+    if (viewSettled && (
+      this.lastViewW === 0
+      || viewChanged
+      || Math.abs(this.app.renderer.resolution - resolution) > 0.001
+    )) {
+      // idempotente: mesmo backing em pixels não chama resize
+      const targetW = Math.round(viewW * resolution);
+      const targetH = Math.round(viewH * resolution);
+      if (this.app.canvas.width !== targetW
+        || this.app.canvas.height !== targetH
+        || Math.abs(this.app.renderer.resolution - resolution) > 0.001) {
+        this.app.renderer.resolution = resolution;
+        this.app.renderer.resize(viewW, viewH);
+      }
       this.lastViewW = viewW;
       this.lastViewH = viewH;
-      this.app.renderer.resolution = resolution;
-      this.app.renderer.resize(viewW, viewH);
     }
+    // snap/bake usam a resolução APLICADA, não a desejada
+    this.resolution = this.app.renderer.resolution;
     this.world.position.set(
       snapToDevicePixel(r.offX + WORLD_OX * r.scale, resolution),
       snapToDevicePixel(r.offY + WORLD_OY * r.scale, resolution),
@@ -936,8 +987,8 @@ export class PixiRenderer {
     // lote) + camadas Graphics/Text fixas. O Pixi não expõe o contador
     // real sem hack frágil nos internos do renderer — não fingimos.
     r.notePixiStats(this.spritesDrawn, this.spritesDrawn + 18, {
-      backingW: Math.round(viewW * resolution),
-      backingH: Math.round(viewH * resolution),
+      backingW: this.app.canvas.width,
+      backingH: this.app.canvas.height,
       texturesCached: this.textureCache.size,
       textureBytes: this.textureBytes,
       spritesPooled: this.entityPool.total + this.shadowPool.total

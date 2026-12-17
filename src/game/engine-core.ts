@@ -8,6 +8,8 @@
 // compacto. React/DOM cuida só da interface; nenhuma entidade do mundo é
 // um nó DOM. Tudo aqui é determinístico e testável fora do navegador.
 
+import { wasmParticlesUpdate, wasmReady } from "./wasm-core";
+
 // ------------------------------------------------------------ spatial hash
 // Grade espacial reutilizável: insert/query sem alocar arrays novos a
 // cada quadro (os baldes são reaproveitados entre rebuilds).
@@ -135,6 +137,12 @@ export class ParticlePool {
     dt: number, time: number,
     bounds?: { x0: number; y0: number; x1: number; y1: number },
   ): number {
+    // núcleo Rust/WASM quando pronto (mesma matemática, testado contra
+    // este TS); sem WASM, o laço abaixo é o fallback idêntico
+    if (wasmReady() && this.count > 0) {
+      const r = wasmParticlesUpdate(this, this.count, dt, time, bounds);
+      if (r) { this.count = r.count; return r.died; }
+    }
     let died = 0;
     for (let i = this.count - 1; i >= 0; i--) {
       this.life[i] = this.life[i]! - dt;

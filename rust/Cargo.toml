@@ -1,0 +1,22 @@
+[package]
+name = "maloria-core"
+version = "0.1.0"
+edition = "2021"
+description = "Núcleo Rust→WebAssembly do Maloria: worldgen, A*, scene collect, partículas e agentes (ABI crua, sem dependências)"
+license = "MIT"
+
+[lib]
+name = "maloria_core"
+# cdylib = .wasm para o navegador; rlib = cargo test nativo dos kernels.
+crate-type = ["cdylib", "rlib"]
+
+# Sem dependências externas de propósito: ABI extern "C" sobre a memória
+# linear, build reproduzível só com rustc/cargo (sem wasm-pack/bindgen).
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

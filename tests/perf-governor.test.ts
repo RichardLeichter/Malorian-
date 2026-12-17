@@ -71,7 +71,12 @@ describe("governador adaptativo", () => {
     const g = new AdaptiveQualityGovernor();
     run(g, 300, 33, 20);
     expect(g.levelIndex).toBe(0);
-    run(g, 60 * 30, 16.7, 5); // 30s fluidos
+    // anti-piscar: 30s fluidos NÃO voltam ao degrau que falhou
+    // (trava de recuperação de 30s + folga de 6s + cooldown de 8s
+    // por degrau) — recuperação lenta é o preço da estabilidade
+    run(g, 60 * 30, 16.7, 5);
+    expect(g.levelIndex).toBeLessThanOrEqual(2);
+    run(g, 60 * 150, 16.7, 5); // folga longa: recupera de verdade
     expect(g.levelIndex).toBeGreaterThanOrEqual(4);
   });
 

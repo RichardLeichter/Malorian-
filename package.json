@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "bench:wasm": "node scripts/bench-wasm.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",

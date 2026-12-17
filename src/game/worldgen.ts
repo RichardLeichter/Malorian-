@@ -18,6 +18,10 @@
 // ((cx + 0.5) * CHUNK_SIZE, (cy + 0.5) * CHUNK_SIZE).
 
 import { ByteLru, WORLD_CHUNK, chunkKey } from "./chunk-world";
+import {
+  WORLDGEN_FIELD, WORLDGEN_STRIDE, settlementNameFromRow,
+  wasmReady, wasmWorldgenBatch,
+} from "./wasm-core";
 
 export { chunkKey };
 export const CHUNK_SIZE = WORLD_CHUNK;
@@ -322,7 +326,62 @@ function chunkResources(
   return resources;
 }
 
+// Núcleo Rust/WASM quando pronto (mesma matemática, port fiel testado
+// contra este TS); sem WASM, o TS abaixo é o fallback idêntico.
+function chunkFromWasmRow(
+  cx: number, cy: number, row: Float64Array, offset: number,
+): GeneratedChunk {
+  const f = WORLDGEN_FIELD;
+  const typeIdx = row[offset + f.settlementType]!;
+  return {
+    cx, cy, key: chunkKey(cx, cy),
+    biome: BIOMES[row[offset + f.biome]!] ?? "planicie",
+    elev: row[offset + f.elev]!,
+    moisture: row[offset + f.moisture]!,
+    temp: row[offset + f.temp]!,
+    river: row[offset + f.river]! > 0,
+    resources: {
+      madeira: row[offset + f.madeira]!,
+      pedra: row[offset + f.pedra]!,
+      minerio: row[offset + f.minerio]!,
+      comida: row[offset + f.comida]!,
+    },
+    settlement: typeIdx < 0 ? null : {
+      type: (["reino", "vila", "acampamento"] as const)[typeIdx] ?? "acampamento",
+      name: settlementNameFromRow(row, offset) ?? "Sem nome",
+      population: row[offset + f.population]!,
+    },
+  };
+}
+
+function generateChunksWasm(
+  seed: WorldSeed, coords: { cx: number; cy: number }[], opts: GenerateOptions,
+): GeneratedChunk[] | null {
+  if (!wasmReady() || coords.length === 0) return null;
+  // valida opções igual ao TS (RangeError), antes de ir ao WASM
+  const minDist = opts.minSettlementDist ?? DEFAULT_MIN_SETTLEMENT_DIST;
+  const chance = opts.settlementChance ?? DEFAULT_SETTLEMENT_CHANCE;
+  if (!Number.isFinite(minDist) || minDist < 0)
+    throw new RangeError(`minSettlementDist inválido: ${minDist}`);
+  if (!Number.isFinite(chance) || chance < 0 || chance > 1)
+    throw new RangeError(`settlementChance inválido: ${chance}`);
+  const flat = new Float64Array(coords.length * 2);
+  coords.forEach((c, i) => { flat[i * 2] = c.cx; flat[i * 2 + 1] = c.cy; });
+  const rows = wasmWorldgenBatch(seedHash(seed), flat, opts);
+  if (!rows) return null;
+  return coords.map((c, i) => chunkFromWasmRow(c.cx, c.cy, rows, i * WORLDGEN_STRIDE));
+}
+
 export function generateChunk(
+  seed: WorldSeed, cx: number, cy: number, opts: GenerateOptions = {},
+): GeneratedChunk {
+  assertChunkCoord(cx, cy);
+  const viaWasm = generateChunksWasm(seed, [{ cx, cy }], opts);
+  if (viaWasm) return viaWasm[0]!;
+  return generateChunkTs(seed, cx, cy, opts);
+}
+
+function generateChunkTs(
   seed: WorldSeed, cx: number, cy: number, opts: GenerateOptions = {},
 ): GeneratedChunk {
   assertChunkCoord(cx, cy);
@@ -406,7 +465,9 @@ export function generateChunkRing(
 ): GeneratedChunk[] {
   assertChunkCoord(cx, cy);
   assertRadius(radius);
-  return [...ringCoords(cx, cy, radius)].map((c) => generateChunk(seed, c.cx, c.cy, opts));
+  const coords = [...ringCoords(cx, cy, radius)];
+  return generateChunksWasm(seed, coords, opts)
+    ?? coords.map((c) => generateChunkTs(seed, c.cx, c.cy, opts));
 }
 
 // Gera a vizinhança quadrada cheia ((2*radius+1)^2 chunks) ao redor do
@@ -417,7 +478,9 @@ export function generateChunksAround(
 ): GeneratedChunk[] {
   assertChunkCoord(cx, cy);
   assertRadius(radius);
-  return [...aroundCoords(cx, cy, radius)].map((c) => generateChunk(seed, c.cx, c.cy, opts));
+  const coords = [...aroundCoords(cx, cy, radius)];
+  return generateChunksWasm(seed, coords, opts)
+    ?? coords.map((c) => generateChunkTs(seed, c.cx, c.cy, opts));
 }
 
 // ---- Cache LRU de chunks gerados (teto de entradas e bytes) ----

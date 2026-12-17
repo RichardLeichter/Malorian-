@@ -72,6 +72,7 @@ jobs:
 - `src/game/sim-core.ts` + `sim-worker.ts` + `sim-client.ts` — a virada do dia, as rotas dos aldeões e os pixels de terreno dos chunks rodam num **Web Worker** de verdade; se o navegador bloquear, o mesmo código roda na thread principal como fallback declarado no medidor.
 - `src/game/render.ts` — cena em Canvas 2D em camadas (terreno em chunks com culling e LOD, entidades ordenadas por Y, clima, dia/noite) e a ponte de dados que o renderizador Pixi consome.
 - `src/game/pixi-renderer.ts` — renderizador **PixiJS 8 (WebGL)**.
+- `rust/` + `src/game/wasm-core.ts` — **núcleo Rust compilado para WebAssembly** (worldgen por chunk, A* de navegação, coleta/ordenação da cena, partículas e passo de agentes em lote), sem dependências e sem wasm-pack: ABI crua sobre memória linear, buffers reutilizáveis. O `.wasm` (55 KB) vai embutido em base64 em `src/game/wasm-bytes.ts` porque o push pelo conector rejeita binário; regenerar com `npm run build:wasm` (precisa de Rust com target `wasm32-unknown-unknown`). Se o WASM não instanciar, os kernels TypeScript idênticos assumem — o medidor de desempenho diz qual núcleo está ativo. Regras do reino (economia/eventos) e apresentação (Pixi/WebGL, menus React) continuam em TypeScript; o caminho quente de cálculo é o Rust, na thread principal e no Worker de simulação.
 - `src/game/sound.ts` — sons do reino sintetizados (WebAudio, sem arquivos): ambiente por clima, sino de carta, forja e música por estação.
 - `src/api.ts` — saves locais em IndexedDB (ver abaixo).
 - `tests/engine.test.ts` — testes do motor.

@@ -68,6 +68,7 @@ type GameState, type JobId, type ToolKind, type ZoneKind,
 import * as engineFase2 from "./game/engine";
 import { Renderer, FISHING_SPOTS, type AgentInfo, type MapLayer, type QualityMode } from "./game/render";
 import { advanceGameDays, isSimTickPending, runPlayerCommand, simDiagnostics, warmSimWorker } from "./game/sim-client";
+import { wasmDiagnostics } from "./game/wasm-core";
 import { AmbientSound } from "./game/sound";
 import { territoryPaint } from "./game/open-world";
 import { clampPopoverPosition, classifyFeedback, popoverWidth, type SafeInsets } from "./ui-menus";
@@ -8790,7 +8791,7 @@ function PerfMeter(props: { snap: GameState; quality: QualityMode; onToast: (tex
       : []),
     ["Desenho por quadro", `${perfStore.drawMs.toFixed(1)} ms · pior recente ${perfStore.drawWorstMs.toFixed(1)} ms`],
     ["Simulação por quadro", `${perfStore.simMs.toFixed(2)} ms · pior recente ${perfStore.simWorstMs.toFixed(1)} ms`],
-    ["Motor", `${info.renderer} · simulação: ${simLabel} · WASM: não usado`],
+    ["Motor", `${info.renderer} · simulação: ${simLabel} · núcleo Rust/WASM: ${wasmDiagnostics().ready ? "ativo" : "fallback TS"}`],
     ["Gargalo do quadro", info.bottleneckMs > 0
       ? `${info.bottleneck} · ${info.bottleneckMs.toFixed(1)} ms`
       : "medindo…"],
@@ -8832,7 +8833,7 @@ function PerfMeter(props: { snap: GameState; quality: QualityMode; onToast: (tex
       `Maloria diagnóstico · mundo ${size.label.toLowerCase()} ${size.width}×${size.height}`,
       `qualidade ${props.quality} · FPS ${perfStore.fps ? perfStore.fps.toFixed(0) : "—"}`,
       `desenho ${perfStore.drawMs.toFixed(1)}ms (pior ${perfStore.drawWorstMs.toFixed(1)}ms) · simulação ${perfStore.simMs.toFixed(2)}ms (pior ${perfStore.simWorstMs.toFixed(1)}ms)`,
-      `motor ${info?.renderer ?? "Canvas 2D em camadas"} · gargalo ${info?.bottleneck ?? "—"} ${info ? info.bottleneckMs.toFixed(1) : "—"}ms · simulação ${simLabel} · WASM não usado${sim ? ` · tick ${sim.lastTickMs.toFixed(1)}ms · ida e volta ${sim.lastRoundTripMs.toFixed(1)}ms · dias no Worker ${sim.ticks} · fallbacks ${sim.fallbacks}` : ""}${sim?.lastError ? ` · último erro: ${sim.lastError}` : ""}`,
+      `motor ${info?.renderer ?? "Canvas 2D em camadas"} · gargalo ${info?.bottleneck ?? "—"} ${info ? info.bottleneckMs.toFixed(1) : "—"}ms · simulação ${simLabel} · núcleo Rust/WASM ${wasmDiagnostics().ready ? "ativo" : "fallback TS"}${sim ? ` · tick ${sim.lastTickMs.toFixed(1)}ms · ida e volta ${sim.lastRoundTripMs.toFixed(1)}ms · dias no Worker ${sim.ticks} · fallbacks ${sim.fallbacks}` : ""}${sim?.lastError ? ` · último erro: ${sim.lastError}` : ""}`,
       info ? `chunks ${info.chunksCached}/${info.chunksCapacity} · aldeões desenhados ${info.agents}/${fmt(props.snap.pop)} · partículas ${info.particles}` : "chunks —",
       info && typeof info.entitiesDrawn === "number"
         ? `entidades desenhadas ${info.entitiesDrawn}/${info.entitiesTotal ?? "—"} · LOD ${info.lod ?? "—"} · desenhos/quadro ~${info.drawCallsApprox ?? "—"}`
