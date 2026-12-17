@@ -2270,7 +2270,7 @@ export async function startRewrite(
   app.render();
 
   // ---- inputs da criação: HTML sobreposto aos campos Pixi, campo
-  // preto estilo Minecraft; é o teclado virtual do celular que digita
+  // preto chanfrado estilo Dungeons; é o teclado virtual que digita
   // (nunca window.prompt). Fonte 16px evita o zoom automático do iOS.
   const inputLayer = document.createElement("div");
   inputLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5";
@@ -2295,19 +2295,21 @@ export async function startRewrite(
     input.style.cssText = [
       "position:absolute", "display:none", "pointer-events:auto",
       "box-sizing:border-box", "margin:0", "padding:0 14px",
-      "border:1.5px solid rgba(232,184,74,.55)", "border-radius:12px",
-      "background:rgba(15,26,18,.96)",
-      "box-shadow:0 4px 14px rgba(0,0,0,.35)",
-      "color:#f4f1e6", "font:600 16px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
+      "border:2px solid rgba(216,221,226,.65)", "border-radius:2px",
+      "clip-path:polygon(10px 0,calc(100% - 10px) 0,100% 10px,100% calc(100% - 10px),calc(100% - 10px) 100%,10px 100%,0 calc(100% - 10px),0 10px)",
+      "background:rgba(5,6,7,.96)",
+      "box-shadow:0 4px 14px rgba(0,0,0,.45)",
+      "color:#ffffff", "font:700 16px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
+      "letter-spacing:.03em",
       "outline:none", "-webkit-tap-highlight-color:transparent",
     ].join(";");
     input.addEventListener("input", () => { draft[key] = input.value; });
     input.addEventListener("focus", () => {
-      input.style.borderColor = "#7ed37e";
-      input.style.boxShadow = "0 0 0 3px rgba(126,211,126,.35),0 4px 14px rgba(0,0,0,.35)";
+      input.style.borderColor = "#f07d1a";
+      input.style.boxShadow = "0 0 0 3px rgba(240,125,26,.4),0 4px 14px rgba(0,0,0,.45)";
     });
     input.addEventListener("blur", () => {
-      input.style.borderColor = "rgba(232,184,74,.55)";
+      input.style.borderColor = "rgba(216,221,226,.65)";
       draft[key] = input.value.trim() || draft[key];
       input.value = draft[key];
     });
@@ -2699,7 +2701,7 @@ export async function startRewrite(
     return [
       {id:"selection-confirm",kind:"panel",x,y,w,h,label:"",style:"inventory"},
       {id:"selection-confirm-title",kind:"label",x:x+14,y:y+8,w:w-28,h:28,label:pending.label,style:{name:"bold",fontSize:16,align:"left"}},
-      {id:"selection-confirm-reason",kind:"label",x:x+14,y:y+36,w:w-28,h:28,label:pending.ok?`✓ ${pending.reason}`:`✕ ${pending.reason}`,style:{name:"small",fontSize:13,align:"left",color:pending.ok?"#1e6b1e":"#a02020"}},
+      {id:"selection-confirm-reason",kind:"label",x:x+14,y:y+36,w:w-28,h:28,label:pending.ok?`✓ ${pending.reason}`:`✕ ${pending.reason}`,style:{name:"small",fontSize:13,align:"left",color:pending.ok?"#7ed37e":"#ff9a86"}},
       {id:"selection-confirm-yes",kind:"button",x:x+14,y:y+h-58,w:(w-38)/2,h:52,label:"✓ Confirmar",action:"build_confirm",enabled:pending.ok,style:"primary"},
       {id:"selection-confirm-no",kind:"button",x:x+24+(w-38)/2,y:y+h-58,w:(w-38)/2,h:52,label:"✕ Cancelar",action:"build_cancel",style:"danger"},
     ];
@@ -3353,13 +3355,14 @@ export async function startRewrite(
     if(bigMap){
       // Fundo escurecido: deixa claro que é overlay e que tocar
       // fora fecha. X desenhado e clicável no canto do painel.
-      g.rect(0,0,vp.w,vp.h).fill({color:0x0c1410,alpha:0.55});
+      g.rect(0,0,vp.w,vp.h).fill({color:0x050607,alpha:0.62});
     }
     const range=bigMap?5200:2600;
     const sx=(wx:number)=>x+size/2+(wx-world.state.homeX)/range*size;
     const sy=(wy:number)=>y+size/2+(wy-world.state.homeY)/range*size;
-    g.roundRect(x-4,y-4,size+8,size+8,14).fill({color:0x142118,alpha:0.9});
-    g.roundRect(x,y,size,size,10).fill({color:0x87b06a,alpha:0.98});
+    g.rect(x-5,y-5,size+10,size+10).fill({color:0x0b0d0f,alpha:0.92});
+    g.rect(x-5,y-5,size+10,size+10).stroke({width:1.6,color:0xd8dde2,alpha:0.65});
+    g.rect(x,y,size,size).fill({color:0x87b06a,alpha:0.98});
     for(const [key,biome] of world.state.explored){
       const [cx,cy]=key.split(",").map(Number);if(!Number.isFinite(cx)||!Number.isFinite(cy))continue;
       const px=sx(cx!*CHUNK),py=sy(cy!*CHUNK),cell=size*CHUNK/range;
@@ -3370,22 +3373,23 @@ export async function startRewrite(
     }
     for(const c of world.state.claims){
       const px=sx(c.cx*CHUNK),py=sy(c.cy*CHUNK),cell=size*CHUNK/range;
-      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?1.6:1,color:c.owner==="1"?0xe8b84a:0xd97757,alpha:0.75});
+      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?1.8:1,color:c.owner==="1"?0xf07d1a:0xd97757,alpha:0.85});
     }
     for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),2.6).fill({color:0xd97757}).stroke({width:1,color:0xffffff,alpha:0.9});
-    g.circle(sx(world.state.homeX),sy(world.state.homeY),4).fill({color:0xe8b84a}).stroke({width:1.5,color:0x243020});
+    g.circle(sx(world.state.homeX),sy(world.state.homeY),4).fill({color:0xf07d1a}).stroke({width:1.5,color:0xffffff});
     const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
-    g.roundRect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size,3).stroke({width:1.6,color:0xffffff,alpha:0.95});
-    g.roundRect(x,y,size,size,10).stroke({width:1.5,color:0xe8b84a,alpha:0.65});
+    g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:1.8,color:0xffffff,alpha:0.95});
+    g.rect(x,y,size,size).stroke({width:1.6,color:0xd8dde2,alpha:0.7});
+    g.rect(x,y,size,3).fill({color:0xf07d1a,alpha:0.95});
     if(bigMap){
       const close=bigMapCloseRect()!;
       const ccx=close.x+close.w/2, ccy=close.y+close.h/2;
-      g.circle(ccx,ccy,24).fill({color:0x142118,alpha:0.95});
-      g.circle(ccx,ccy,24).stroke({width:2,color:0xe8b84a,alpha:0.9});
+      g.poly([ccx-17,ccy-24,ccx+17,ccy-24,ccx+24,ccy-17,ccx+24,ccy+17,ccx+17,ccy+24,ccx-17,ccy+24,ccx-24,ccy+17,ccx-24,ccy-17]).fill({color:0x732a21,alpha:0.97});
+      g.poly([ccx-17,ccy-24,ccx+17,ccy-24,ccx+24,ccy-17,ccx+24,ccy+17,ccx+17,ccy+24,ccx-17,ccy+24,ccx-24,ccy+17,ccx-24,ccy-17]).stroke({width:2,color:0xe07a5f,alpha:0.95});
       g.moveTo(ccx-9,ccy-9).lineTo(ccx+9,ccy+9)
-        .stroke({width:4.5,color:0xf2ead2,alpha:1});
+        .stroke({width:4.5,color:0xffffff,alpha:1});
       g.moveTo(ccx+9,ccy-9).lineTo(ccx-9,ccy+9)
-        .stroke({width:4.5,color:0xf2ead2,alpha:1});
+        .stroke({width:4.5,color:0xffffff,alpha:1});
     }
   }
 

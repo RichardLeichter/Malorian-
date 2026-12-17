@@ -672,6 +672,8 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
             expect(overlap, `${screen} slots sobrepostos`).toBe(false);
           }
         }
+        expect(nodes.some((n) => n.id === "menu-tab-build"),
+          `${screen} sem abas superiores`).toBe(true);
         const menu = nodes.find((n) => n.id === "menu");
         expect(menu.y + menu.h, `${screen} menu sobre a hotbar`)
           .toBeLessThanOrEqual(844 - 80 + 1);
@@ -1012,9 +1014,13 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(renderer).toContain("worldgenRiverAt");
     expect(renderer).toContain("seedHashNum");
     expect(renderer).toContain("placementValidity");
-    // sistema limpo: painéis arredondados escuros, acento
-    // dourado/verde, fonte do sistema, sem quebra no meio da palavra
-    expect(ui).toContain("drawMinecraftButton");
+    // idioma Dungeons: quase preto chanfrado, borda clara fina,
+    // laranja selecionado, verde confirmar, texto maiúsculo espaçado
+    expect(ui).toContain("drawDungeonsButton");
+    expect(ui).toContain("chamfer");
+    expect(ui).toContain("ORANGE");
+    expect(ui).toContain("CONFIRM_GREEN");
+    expect(ui).toContain("toUpperCase()");
     expect(ui).toContain("drawInventoryPanel");
     expect(ui).toContain("drawSlot");
     expect(ui).toContain("drawTooltip");
@@ -1022,7 +1028,6 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(ui).not.toContain("drawMedieval");
     expect(ui.toLowerCase()).not.toContain("drawglass");
     expect(ui).toContain("panelShape");
-    expect(ui).toContain("roundRect");
     expect(ui).toContain("system-ui");
     expect(ui).toContain("breakWords: false");
     expect(ui).not.toContain("Courier New");

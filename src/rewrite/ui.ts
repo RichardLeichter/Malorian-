@@ -1,8 +1,11 @@
-// UI Pixi da reescrita do Maloria: interface de jogo coesa —
-// painéis escuros translúcidos arredondados, acento dourado/verde,
-// tipografia clara do sistema e ícones vetoriais desenhados por
-// código (emoji/símbolo que chega no rótulo vira ícone, nunca texto
-// solto). Sem madeira, sem vidro fosco e sem fonte pixelada.
+// UI Pixi da reescrita do Maloria: idioma visual inspirado no
+// Minecraft Dungeons (sem copiar assets) — painéis quase pretos
+// translúcidos com borda clara fina, botões retangulares chanfrados
+// escuros com texto branco maiúsculo espaçado, laranja no
+// selecionado/primário, verde para confirmar, vermelho para perigo,
+// slots quadrados de inventário e hotbar de artefatos. Ícones
+// vetoriais desenhados por código (emoji/símbolo que chega no
+// rótulo vira ícone, nunca texto solto).
 //
 // Contrato dos nós (bridge/Rust -> cliente):
 //   { id, kind: "panel"|"button"|"label"|"bar", x, y, w, h,
@@ -61,13 +64,15 @@ type StyleObj = {
 
 const INK = 0x1a1a1a;
 const WHITE = 0xffffff;
-const MC_YELLOW = 0xf2c14e;
 const MC_GREEN = 0x7ed37e;
-const MC_GRAY_TEXT = 0xb8c0b4;
-const MC_DARK_TEXT = 0xf4f1e6;
-const INV_BG = 0x1c2a20;
-const INV_SLOT = 0x2a3a2e;
-const PANEL_DARK = 0x142118;
+const MC_GRAY_TEXT = 0xaeb6bd;
+const MC_DARK_TEXT = 0xffffff;
+const INV_BG = 0x0d0f11;
+const INV_SLOT = 0x191d20;
+const PANEL_DARK = 0x0b0d0f;
+const BORDER_LIGHT = 0xd8dde2;
+const ORANGE = 0xf07d1a;
+const CONFIRM_GREEN = 0x43a832;
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 const MIN_TOUCH = 48;
 
@@ -188,12 +193,11 @@ export function isMenuScreen(screen: string): boolean {
 }
 
 // ------------------------------------------------ sistema visual
-// Painel escuro translúcido arredondado, borda fina dourada/verde,
-// sombra suave. Botões confortáveis com estados claros.
+// Dungeons: quase preto translúcido, borda clara fina, cantos
+// chanfrados (corte reto, não arredondado), laranja selecionado.
 
-type McState = "normal" | "primary" | "active" | "danger" | "disabled";
-const GOLD = 0xe8b84a;
-const GREEN = 0x4e9a51;
+type McState = "normal" | "primary" | "active" | "confirm" | "danger" | "disabled";
+const GOLD = ORANGE;
 
 function shade(color: number, f: number): number {
   const r = clamp(Math.round(((color >> 16) & 0xff) * f), 0, 255);
@@ -202,51 +206,55 @@ function shade(color: number, f: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
+/** Retângulo chanfrado (cantos cortados) — assinatura do Dungeons. */
+function chamfer(g: Graphics, x: number, y: number, w: number, h: number,
+  cut = 9): Graphics {
+  const c = Math.max(2, Math.min(cut, w / 3, h / 3));
+  return g.poly([
+    x + c, y, x + w - c, y, x + w, y + c, x + w, y + h - c,
+    x + w - c, y + h, x + c, y + h, x, y + h - c, x, y + c,
+  ]);
+}
+
 function panelShape(g: Graphics, w: number, h: number, fill: number,
-  alpha: number, border: number, borderAlpha = 0.55, radius = 14,
-  opts: { pressed?: boolean; accentTop?: boolean } = {}): void {
-  const r = Math.min(radius, w / 2, h / 2);
+  alpha: number, border: number, borderAlpha = 0.55, _radius = 14,
+  opts: { pressed?: boolean; accentTop?: boolean; borderWidth?: number } = {}): void {
   const dy = opts.pressed ? 1.5 : 0;
-  // Sombra curta + corpo + fio interno: relevo de jogo sem virar
-  // vidro/madeira. Pressionado desce e perde a sombra (feedback
-  // físico), hover/active mudam cor e borda nas funções abaixo.
   if (!opts.pressed) {
-    g.roundRect(0, 3, w, h, r).fill({ color: 0x000000, alpha: 0.3 });
+    chamfer(g, 0, 3, w, h).fill({ color: 0x000000, alpha: 0.42 });
   }
-  g.roundRect(0, dy, w, h, r).fill({ color: fill, alpha });
-  g.roundRect(1, dy + 1, Math.max(2, w - 2), Math.max(2, h - 2), r)
-    .stroke({ width: 1.5, color: border, alpha: borderAlpha });
-  g.roundRect(3, dy + 3, Math.max(2, w - 6), Math.max(2, h - 6),
-    Math.max(2, r - 3))
-    .stroke({ width: 1, color: 0xffffff, alpha: 0.07 });
-  // Luz só na aresta superior e sombra na inferior (não é brilho
-  // de vidro sobre metade do botão).
-  g.roundRect(4, dy + 2, Math.max(2, w - 8), 3, 2)
-    .fill({ color: 0xffffff, alpha: opts.pressed ? 0.04 : 0.13 });
-  g.roundRect(4, dy + Math.max(4, h - 5), Math.max(2, w - 8), 3, 2)
-    .fill({ color: 0x000000, alpha: opts.pressed ? 0.3 : 0.2 });
+  chamfer(g, 0, dy, w, h).fill({ color: fill, alpha });
+  chamfer(g, 0.75, dy + 0.75, Math.max(2, w - 1.5), Math.max(2, h - 1.5))
+    .stroke({ width: opts.borderWidth ?? 1.6, color: border, alpha: borderAlpha });
+  // Luz fina na aresta superior, sombra na inferior: relevo seco.
+  g.rect(10, dy + 2, Math.max(2, w - 20), 2)
+    .fill({ color: 0xffffff, alpha: opts.pressed ? 0.04 : 0.14 });
+  g.rect(10, dy + Math.max(4, h - 4), Math.max(2, w - 20), 2)
+    .fill({ color: 0x000000, alpha: opts.pressed ? 0.35 : 0.28 });
   if (opts.accentTop && w > 44) {
-    g.roundRect(14, dy + 2, Math.max(12, w - 28), 3, 2)
-      .fill({ color: GOLD, alpha: 0.85 });
+    g.rect(14, dy + 2, Math.max(12, w - 28), 3)
+      .fill({ color: ORANGE, alpha: 0.95 });
   }
 }
 
 function drawDarkPanel(g: Graphics, w: number, h: number,
   opts: { accentTop?: boolean; alpha?: number } = {}): void {
   g.clear();
-  panelShape(g, w, h, PANEL_DARK, opts.alpha ?? 0.9, GOLD, 0.42, 14,
+  panelShape(g, w, h, PANEL_DARK, opts.alpha ?? 0.88, BORDER_LIGHT, 0.5, 14,
     { accentTop: opts.accentTop });
 }
 
 function drawInventoryPanel(g: Graphics, w: number, h: number): void {
   g.clear();
-  panelShape(g, w, h, INV_BG, 0.97, GOLD, 0.62, 18, { accentTop: true });
-  // Rebites discretos nos cantos de painéis grandes: moldura de
-  // jogo, sem textura pesada nem custo por quadro (só no redraw).
+  panelShape(g, w, h, INV_BG, 0.94, BORDER_LIGHT, 0.72, 18,
+    { accentTop: true, borderWidth: 2 });
+  // Cantoneiras laranja discretas nos painéis grandes.
   if (w > 180 && h > 120) {
-    for (const [cx, cy] of [[13, 13], [w - 13, 13], [13, h - 13], [w - 13, h - 13]] as const) {
-      g.circle(cx, cy, 3).fill({ color: GOLD, alpha: 0.55 });
-      g.circle(cx - 1, cy - 1, 1).fill({ color: 0xffffff, alpha: 0.5 });
+    for (const [cx, cy, sx, sy] of [
+      [6, 6, 1, 1], [w - 6, 6, -1, 1], [6, h - 6, 1, -1], [w - 6, h - 6, -1, -1],
+    ] as const) {
+      g.moveTo(cx + sx * 16, cy).lineTo(cx, cy).lineTo(cx, cy + sy * 16)
+        .stroke({ width: 2.4, color: ORANGE, alpha: 0.75 });
     }
   }
 }
@@ -260,72 +268,75 @@ function drawSlot(g: Graphics, w: number, h: number,
   g.clear();
   const hover = !!opts.hover && !opts.disabled && !opts.info;
   const pressed = !!opts.pressed && !opts.disabled && !opts.info;
-  const fill = opts.danger && opts.info ? 0x4a2a24
-    : opts.info ? 0x16241a
-    : opts.disabled ? 0x232b24
-      : opts.danger ? (hover ? 0x9c4436 : 0x7e352b)
-        : opts.selected ? (hover ? 0x386b43 : 0x2f5d3a)
-          : opts.primary ? (hover ? 0x477f4b : 0x3d7042)
-            : opts.dark ? (hover ? 0x263d2c : 0x1a2a1f)
-              : hover ? 0x354c39 : INV_SLOT;
-  panelShape(g, w, h, shade(fill, pressed ? 0.84 : 1),
-    opts.info ? 0.84 : opts.disabled ? 0.78 : 0.97,
-    opts.selected || opts.primary ? GOLD
-      : opts.danger ? 0xe08a76 : 0xffffff,
-    opts.selected ? 0.98 : opts.primary ? 0.8
-      : opts.danger ? 0.65 : opts.info ? 0.1 : hover ? 0.34 : 0.16,
-    14, { pressed });
+  const fill = opts.danger && opts.info ? 0x2c1714
+    : opts.info ? 0x111417
+    : opts.disabled ? 0x14171a
+      : opts.danger ? (hover ? 0x7e2d24 : 0x66231c)
+        : opts.selected ? (hover ? 0x4a2c12 : 0x3d240e)
+          : opts.primary ? (hover ? 0x4a2c12 : 0x38220f)
+            : opts.dark ? (hover ? 0x23282c : 0x14181b)
+              : hover ? 0x262c30 : INV_SLOT;
+  panelShape(g, w, h, shade(fill, pressed ? 0.82 : 1),
+    opts.info ? 0.82 : opts.disabled ? 0.74 : 0.94,
+    opts.selected || opts.primary ? ORANGE
+      : opts.danger ? 0xe07a5f : BORDER_LIGHT,
+    opts.selected ? 1 : opts.primary ? 0.9
+      : opts.danger ? 0.75 : opts.info ? 0.22 : hover ? 0.75 : 0.42,
+    14, { pressed, borderWidth: opts.selected ? 2.6 : 1.6 });
   if (opts.selected) {
-    // Ativo/aba atual: faixa dourada + ponto, legível sem cor só.
-    g.roundRect(8, pressed ? 5.5 : 4, Math.max(2, w - 16), 3.5, 2)
-      .fill({ color: GOLD, alpha: 0.95 });
+    // Selecionado: faixa laranja no topo + tique, legível sem cor só.
+    g.rect(10, pressed ? 5.5 : 4, Math.max(2, w - 20), 3.5)
+      .fill({ color: ORANGE, alpha: 1 });
   } else if (opts.primary && !opts.disabled) {
-    g.roundRect(8, pressed ? 5.5 : 4, 34, 3.5, 2)
-      .fill({ color: GOLD, alpha: 0.9 });
+    g.rect(10, pressed ? 5.5 : 4, 40, 3.5)
+      .fill({ color: ORANGE, alpha: 0.95 });
   }
   if (hover && !pressed) {
-    g.roundRect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4), 11)
-      .stroke({ width: 1.5, color: 0xffffff, alpha: 0.22 });
+    chamfer(g, 2.5, 2.5, Math.max(2, w - 5), Math.max(2, h - 5), 7)
+      .stroke({ width: 1.4, color: 0xffffff, alpha: 0.35 });
   }
 }
 
-function drawMinecraftButton(g: Graphics, w: number, h: number, state: McState,
+function drawDungeonsButton(g: Graphics, w: number, h: number, state: McState,
   opts: { hover?: boolean; pressed?: boolean } = {}): void {
   g.clear();
   const disabled = state === "disabled";
   const hover = !!opts.hover && !disabled;
   const pressed = !!opts.pressed && !disabled;
-  const fill = disabled ? 0x272e28
-    : state === "danger" ? (hover ? 0xa84a3c : 0x8f3a30)
-      : state === "primary" || state === "active"
-        ? (hover ? 0x5cab60 : GREEN)
-        : hover ? 0x3d5742 : 0x2e4234;
-  panelShape(g, w, h, shade(fill, pressed ? 0.84 : 1),
-    disabled ? 0.76 : 0.97,
-    state === "primary" || state === "active" ? GOLD
-      : state === "danger" ? 0xe08a76 : 0xffffff,
-    state === "active" ? 0.98
-      : state === "primary" ? 0.82
-        : state === "danger" ? 0.68 : hover ? 0.36 : 0.18,
-    12, { pressed });
+  const fill = disabled ? 0x171a1d
+    : state === "danger" ? (hover ? 0x8c352a : 0x732a21)
+      : state === "confirm" ? (hover ? 0x53bd3f : CONFIRM_GREEN)
+        : state === "primary" || state === "active"
+          ? (hover ? 0x5a3413 : 0x472a10)
+          : hover ? 0x2a3034 : 0x1b1f22;
+  panelShape(g, w, h, shade(fill, pressed ? 0.82 : 1),
+    disabled ? 0.72 : 0.95,
+    state === "primary" || state === "active" ? ORANGE
+      : state === "confirm" ? 0xbff0ae
+        : state === "danger" ? 0xe07a5f : BORDER_LIGHT,
+    state === "active" ? 1
+      : state === "primary" ? 0.92
+        : state === "confirm" ? 0.8
+          : state === "danger" ? 0.78 : hover ? 0.8 : 0.5,
+    12, { pressed, borderWidth: state === "active" ? 2.6 : 1.7 });
   if (state === "active") {
-    g.roundRect(8, pressed ? 5.5 : 4, Math.max(2, w - 16), 3.5, 2)
-      .fill({ color: GOLD, alpha: 0.95 });
+    g.rect(10, pressed ? 5.5 : 4, Math.max(2, w - 20), 3.5)
+      .fill({ color: ORANGE, alpha: 1 });
   }
   if (hover && !pressed) {
-    g.roundRect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4), 10)
-      .stroke({ width: 1.5, color: 0xffffff, alpha: 0.24 });
+    chamfer(g, 2.5, 2.5, Math.max(2, w - 5), Math.max(2, h - 5), 7)
+      .stroke({ width: 1.4, color: 0xffffff, alpha: 0.38 });
   }
 }
 
 function drawTooltip(g: Graphics, w: number, h: number): void {
   g.clear();
-  panelShape(g, w, h, 0x101a12, 0.94, GOLD, 0.35, 12);
+  panelShape(g, w, h, 0x0a0c0e, 0.92, BORDER_LIGHT, 0.4, 12);
 }
 
 function drawTextField(g: Graphics, w: number, h: number): void {
   g.clear();
-  panelShape(g, w, h, 0x0f1a12, 0.96, GOLD, 0.45, 12);
+  panelShape(g, w, h, 0x050607, 0.96, BORDER_LIGHT, 0.65, 12);
 }
 
 // ------------------------------------------------------------ ícones
@@ -749,20 +760,20 @@ export function iconForUiNode(node: UiNode): UiIconName | null {
 function drawIconChip(g: Graphics, icon: UiIconName, cx: number, cy: number,
   chip: number, opts: { active?: boolean; danger?: boolean; disabled?: boolean } = {}): void {
   const r = chip / 2;
-  g.roundRect(cx - r, cy - r, chip, chip, Math.min(11, r))
+  chamfer(g, cx - r, cy - r, chip, chip, 6)
     .fill({
-      color: opts.danger ? 0x5d2a22 : opts.active ? 0x2f5d3a : 0x16241a,
-      alpha: opts.disabled ? 0.55 : 0.82,
+      color: opts.danger ? 0x4a2019 : opts.active ? 0x3d240e : 0x0d0f11,
+      alpha: opts.disabled ? 0.55 : 0.92,
     });
-  g.roundRect(cx - r + 0.75, cy - r + 0.75, chip - 1.5, chip - 1.5,
-    Math.min(10, r))
+  chamfer(g, cx - r + 0.75, cy - r + 0.75, chip - 1.5, chip - 1.5, 5)
     .stroke({
-      width: 1.2, color: opts.active ? GOLD : 0xffffff,
-      alpha: opts.active ? 0.85 : 0.16,
+      width: opts.active ? 2.2 : 1.3,
+      color: opts.active ? ORANGE : BORDER_LIGHT,
+      alpha: opts.active ? 1 : 0.5,
     });
-  drawUiIcon(g, icon, cx, cy, chip * 0.68, {
-    color: opts.disabled ? 0x9aa79c : 0xf4f1e6,
-    accent: opts.disabled ? 0xa98f57 : GOLD,
+  drawUiIcon(g, icon, cx, cy, chip * 0.72, {
+    color: opts.disabled ? 0x8b949b : 0xffffff,
+    accent: opts.disabled ? 0x9a7a52 : ORANGE,
     alpha: opts.disabled ? 0.75 : 1,
   });
 }
@@ -1148,30 +1159,31 @@ export class RewriteUi {
       }
       if (String(node.id).endsWith("-rule")) {
         item.bg.clear();
-        item.bg.roundRect(0, 0, w, 2, 1).fill({ color: GOLD, alpha: 0.45 });
+        item.bg.rect(0, 0, w, 2).fill({ color: ORANGE, alpha: 0.8 });
         item.text.visible = false;
         return;
       }
-      // progresso limpo: trilho escuro e preenchimento verde/dourado
+      // progresso estilo Dungeons: trilho preto, preenchimento
+      // laranja (verde cheio, vermelho baixo), cantos retos.
       const frac = Number.isFinite(value) && Number.isFinite(max) && max > 0
         ? clamp(value / max, 0, 1) : 0;
       const g = item.bg;
       g.clear();
-      g.roundRect(0, 0, w, h, h/2).fill({ color: 0x000000, alpha: 0.55 });
-      g.roundRect(1, 1, Math.max(2, w - 2), Math.max(2, h - 2), h/2)
-        .fill({ color: 0x223528 });
+      chamfer(g, 0, 0, w, h, 4).fill({ color: 0x050607, alpha: 0.9 });
       if (frac > 0) {
         const color = !enabled ? 0x666666
-          : frac < 0.22 ? 0xe07a5f : 0x7ed37e;
+          : frac < 0.22 ? 0xd94f30 : frac >= 0.999 ? CONFIRM_GREEN : ORANGE;
         const fw = Math.max(Math.min(8, w - 2), (w - 2) * frac);
-        g.roundRect(1, 1, fw, Math.max(2, h - 2), Math.max(2, (h - 2) / 2))
+        g.rect(1, 1, fw, Math.max(2, h - 2))
           .fill({ color: parseColor(obj.bg, color) });
-        g.roundRect(3, 2, Math.max(2, fw - 6), 2, 1)
-          .fill({ color: WHITE, alpha: 0.32 });
+        g.rect(1, 1, fw, 2).fill({ color: WHITE, alpha: 0.35 });
+        for (let sx = 14; sx < fw - 2; sx += 14) {
+          g.rect(sx, 1, 2, Math.max(2, h - 2))
+            .fill({ color: 0x000000, alpha: 0.35 });
+        }
       }
-      g.roundRect(0.75, 0.75, Math.max(2, w - 1.5), Math.max(2, h - 1.5),
-        Math.max(2, h / 2))
-        .stroke({ width: 1, color: GOLD, alpha: 0.28 });
+      chamfer(g, 0.75, 0.75, Math.max(2, w - 1.5), Math.max(2, h - 1.5), 4)
+        .stroke({ width: 1.2, color: BORDER_LIGHT, alpha: 0.55 });
       item.text.visible = label.length > 0;
       if (label) {
         item.text.style.fill = parseColor(obj.color, MC_GREEN);
@@ -1252,8 +1264,8 @@ export class RewriteUi {
         item.text.style.fill = parseColor(
           obj.color,
           !enabled ? MC_GRAY_TEXT
-            : id === "title" ? MC_YELLOW
-              : tooltip ? 0xf4f1e6
+            : id === "title" ? WHITE
+              : tooltip ? 0xffffff
                 : onInventory ? MC_DARK_TEXT
                   : title ? WHITE
                     : name.includes("muted") ? MC_GRAY_TEXT : WHITE,
@@ -1286,7 +1298,10 @@ export class RewriteUi {
             || id.startsWith("caption-") || id === "home-card-title"
             || id === "home-objective" || id === "subtitle"
             || id === "selection-confirm-reason");
-        item.text.style.letterSpacing = id === "title" ? 4 : 0;
+        const upper = id === "title" || id === "menu-title"
+          || id === "create-title" || id === "hud-title"
+          || id.startsWith("caption-") || id === "selection-title";
+        item.text.style.letterSpacing = id === "title" ? 6 : upper ? 1.6 : 0;
         const chip = showIcon ? clamp(h - 4, 20, 30) : 0;
         const reserve = showIcon ? chip + 8 : 0;
         if (showIcon && icon) {
@@ -1296,7 +1311,7 @@ export class RewriteUi {
             disabled: !enabled,
           });
         }
-        fitText(item.text, label,
+        fitText(item.text, upper ? label.toUpperCase() : label,
           w - reserve - (hasBg ? 18 : 4), h - 4, base);
         item.text.position.set(
           align === "left" ? reserve + (hasBg ? 9 : 1)
@@ -1305,35 +1320,35 @@ export class RewriteUi {
           h / 2,
         );
         if (id === "title") {
-          item.text.style.stroke = { color: 0x4a3208, width: 3, alpha: 0.75 };
+          item.text.style.stroke = { color: 0x000000, width: 4, alpha: 0.85 };
           item.text.style.dropShadow = {
             color: 0x000000, alpha: 0.65, blur: 4, distance: 3,
             angle: Math.PI / 4,
           };
-          item.text.style.letterSpacing = 4;
+          item.text.style.letterSpacing = 6;
         } else if (onInventory && !tooltip) {
           item.text.style.stroke = { color: INK, width: 0, alpha: 0 };
-          item.text.style.dropShadow = false;
-          item.text.style.letterSpacing = 0;
+          item.text.style.dropShadow = {
+            color: 0x000000, alpha: 0.7, blur: 1, distance: 1,
+            angle: Math.PI / 4,
+          };
         } else {
           item.text.style.stroke = { color: INK, width: 0, alpha: 0 };
           item.text.style.dropShadow = {
-            color: 0x202020, alpha: 0.9, blur: 0, distance: 2,
+            color: 0x000000, alpha: 0.85, blur: 1, distance: 2,
             angle: Math.PI / 4,
           };
-          item.text.style.letterSpacing = 0;
         }
       }
       return;
     }
 
-    // Botão de jogo: linha de menu vira cartão com ícone + título +
-    // descrição; aba da doca vira slot com ícone sobre o rótulo;
-    // próximo passo é cartão de objetivo. Estados sempre distintos:
-    // normal, hover (borda clara), pressionado (desce/escurece),
-    // ativo (faixa dourada), primário (verde), perigo (vermelho) e
-    // desativado (apagado, sem hover/pressão). Linha "info" não é
-    // botão desativado: é inset informativo legível.
+    // Botão Dungeons: linha de menu vira slot de inventário com
+    // ícone grande + título + descrição; aba da doca/abas superiores
+    // viram slot de artefato; próximo passo é missão. Estados:
+    // normal escuro, hover borda clara, pressionado desce, ativo/
+    // primário laranja, confirmar verde, perigo vermelho, desativado
+    // apagado. Linha "info" é inset informativo legível.
     const id = String(node.id);
     const active = name.includes("active") || name.includes("selected");
     const primary = name.includes("primary") || name.includes("play");
@@ -1343,15 +1358,20 @@ export class RewriteUi {
     const info = name.includes("info") || section || completed
       || node.action === "noop";
     const isRow = id.startsWith("row-") || name.includes("slot") || info;
-    const isTab = id.startsWith("tab-") || id.startsWith("tool-");
+    const isTab = id.startsWith("tab-") || id.startsWith("menu-tab-")
+      || id.startsWith("tool-");
+    const confirm = name.includes("confirm")
+      || node.action === "build_confirm" || node.action === "create_confirm"
+      || /confirmar|fundar reino/i.test(label);
     const isNext = id === "next-step";
     const pressed = enabled && item.pressed;
     const hover = enabled && item.hover;
     const dy = pressed ? 1.5 : 0;
     const state: McState = !enabled ? "disabled"
       : danger ? "danger"
-        : active ? "active"
-          : primary ? "primary" : "normal";
+        : confirm ? "confirm"
+          : active ? "active"
+            : primary ? "primary" : "normal";
     if (isRow) {
       drawSlot(item.bg, w, h, {
         hover, pressed, selected: active, primary, danger,
@@ -1365,11 +1385,11 @@ export class RewriteUi {
     } else if (isNext) {
       drawDarkPanel(item.bg, w, h, { accentTop: true });
       if (hover) {
-        item.bg.roundRect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4), 11)
-          .stroke({ width: 1.5, color: 0xffffff, alpha: 0.24 });
+        chamfer(item.bg, 2.5, 2.5, Math.max(2, w - 5), Math.max(2, h - 5), 7)
+          .stroke({ width: 1.4, color: 0xffffff, alpha: 0.38 });
       }
     } else {
-      drawMinecraftButton(item.bg, w, h, state, { hover, pressed });
+      drawDungeonsButton(item.bg, w, h, state, { hover, pressed });
     }
 
     const pendingBadge = rawLabel.includes("●");
@@ -1390,8 +1410,8 @@ export class RewriteUi {
       if (showIcon && icon) {
         drawUiIcon(item.icon, icon, w / 2, h * 0.36 + dy,
           clamp(h * 0.42, 20, 30), {
-            color: !enabled ? 0x9aa79c : active ? GOLD : 0xf4f1e6,
-            accent: active ? GOLD : 0x7ed37e,
+            color: !enabled ? 0x8b949b : active ? ORANGE : 0xffffff,
+            accent: active ? ORANGE : 0xf5a623,
             alpha: !enabled ? 0.7 : 1,
           });
       }
@@ -1401,7 +1421,7 @@ export class RewriteUi {
       if (iconOnly) {
         drawUiIcon(item.icon, icon, w / 2, h / 2 + dy,
           clamp(Math.min(w, h) * 0.52, 20, 30), {
-            color: !enabled ? 0x9aa79c : 0xffffff,
+            color: !enabled ? 0x8b949b : 0xffffff,
             accent: danger ? 0xffd9d0 : GOLD,
             alpha: !enabled ? 0.7 : 1,
           });
@@ -1425,7 +1445,7 @@ export class RewriteUi {
     }
     if (locked && !isTab) {
       drawUiIcon(item.icon, "lock", w - 17, h / 2 + dy, 20, {
-        color: 0xc9b98a, accent: GOLD, alpha: 0.95,
+        color: 0xd8dde2, accent: ORANGE, alpha: 0.95,
       });
     }
 
@@ -1447,20 +1467,19 @@ export class RewriteUi {
       item.text.style.align = leftAlign ? "left" : "center";
       item.text.style.fill = parseColor(obj.color,
         section ? GOLD : completed ? 0xa8e6a1
-          : danger && info ? 0xffd9d0 : info ? 0xe3efdc
-          : !enabled ? 0x9aa79c
-            : danger ? 0xfff1ec
-              : primary || active ? WHITE : 0xf0f3e8);
+          : danger && info ? 0xffd9d0 : info ? 0xe8ecef
+          : !enabled ? 0x8b949b
+            : WHITE);
       item.text.style.fontFamily = FONT;
       item.text.style.fontWeight = isRow || primary || active ? "800" : "700";
-      item.text.style.letterSpacing = 0;
+      item.text.style.letterSpacing = isTab ? 0.8 : isRow ? 0.5 : 1.4;
       item.text.style.stroke = { color: INK, width: 0, alpha: 0 };
       item.text.style.dropShadow = {
-        color: 0x000000, alpha: 0.5, blur: 1, distance: 1,
+        color: 0x000000, alpha: 0.75, blur: 1, distance: 1,
         angle: Math.PI / 4,
       };
       const titleH = subtitle ? h * 0.48 : h - 10;
-      fitText(item.text, title, textW, titleH,
+      fitText(item.text, info ? title : title.toUpperCase(), textW, titleH,
         num(obj.fontSize, isTab ? 11.5 : isRow ? 14.5 : h >= 56 ? 16.5 : 14.5));
       item.text.position.set(
         leftAlign ? textX : textX + (showIcon && !isTab ? textW / 2 : 0),
@@ -1471,8 +1490,8 @@ export class RewriteUi {
     if (item.subText.visible) {
       item.subText.anchor.set(0, 0.5);
       item.subText.style.align = "left";
-      item.subText.style.fill = info ? 0xb9cbb2
-        : !enabled ? 0x879284 : 0xc7d3c0;
+      item.subText.style.fill = info ? 0xb9c2c9
+        : !enabled ? 0x7d868e : 0xc3ccd3;
       item.subText.style.fontFamily = FONT;
       item.subText.style.fontWeight = "600";
       item.subText.style.letterSpacing = 0;
@@ -1508,8 +1527,9 @@ export class RewriteUi {
     fitText(this.nextStepText, cleanUiLabel(text), w - 58, 44, 12.5);
     const h = clamp(this.nextStepText.height * this.nextStepText.scale.y + 14, 40, 56);
     drawDarkPanel(this.nextStepBg, w, h, { accentTop: true });
-    drawIconChip(this.nextStepBg, "target", 25, h / 2, 34, { active: true });
-    this.nextStepText.position.set(50, h / 2);
+    this.nextStepBg.rect(0, 6, 5, h - 12).fill({ color: ORANGE, alpha: 1 });
+    drawIconChip(this.nextStepBg, "target", 27, h / 2, 34, { active: true });
+    this.nextStepText.position.set(52, h / 2);
     this.nextStepBox.position.set(vp.safe.left + 8, y);
   }
 
@@ -1572,8 +1592,9 @@ export class RewriteUi {
     fitText(this.toastText, cleanUiLabel(msg), w - 58, 52, 12.5);
     const h = clamp(this.toastText.height * this.toastText.scale.y + 14, 42, 66);
     drawDarkPanel(this.toastBg, w, h, { accentTop: true });
-    drawIconChip(this.toastBg, iconFromText(msg) ?? "info", 25, h / 2, 34);
-    this.toastText.position.set(50, h / 2);
+    this.toastBg.rect(0, 6, 5, h - 12).fill({ color: ORANGE, alpha: 1 });
+    drawIconChip(this.toastBg, iconFromText(msg) ?? "info", 27, h / 2, 34);
+    this.toastText.position.set(52, h / 2);
     // acima da hotbar/confirmação, alinhado à direita como no jogo
     const y = reservedTop !== null
       ? reservedTop - h - 8
@@ -1735,9 +1756,10 @@ export function placementValidity(c: PlacementCheck): PlacementValidity {
 
 // --------------------------------- tela inicial "Amanhecer no reino"
 // Nós locais (o fundo — céu/castelo/árvores/tochas — é Pixi no
-// renderer): nome dourado, card do mundo salvo, próximo objetivo e
-// menu de botões confortáveis. Tela grande: painel do nome no topo e
-// menu centralizado embaixo; celular: título no topo, menu embaixo.
+// renderer): título grande branco estilo Dungeons, card do mundo
+// salvo, próximo objetivo e menu vertical de botões chanfrados.
+// Tela grande: painel do nome no topo e menu centralizado embaixo;
+// celular: título no topo, menu embaixo.
 
 export interface HomeInfo {
   hasSave: boolean;
@@ -1781,7 +1803,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       w: Math.min(w - safe.left - safe.right - 16, bw + 120),
       h: titleSize + 14,
       label: "MALORIA",
-      style: { name: "title", fontSize: titleSize, color: "#f2c14e" },
+      style: { name: "title", fontSize: titleSize, color: "#ffffff" },
     },
     {
       id: "subtitle", kind: "label",
@@ -1812,7 +1834,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       id: "home-card-title", kind: "label",
       x: x + 18, y: y + 7, w: bw - 36, h: 28,
       label: cardTitle,
-      style: { name: "bold", fontSize: 17, align: "left", color: "#f4f1e6" },
+      style: { name: "bold", fontSize: 17, align: "left", color: "#ffffff" },
     },
     {
       id: "home-card-detail", kind: "label",
@@ -1824,7 +1846,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
       id: "home-objective", kind: "label",
       x: x + 18, y: y + cardH - 32, w: bw - 36, h: 28,
       label: info.objective || "Funde seu reino para começar.",
-      style: { name: "small", fontSize: 13, align: "left", color: "#f4f1e6" },
+      style: { name: "small", fontSize: 13, align: "left", color: "#ffffff" },
     },
   );
   y += cardH + gap;
@@ -1853,7 +1875,7 @@ export function homeNodes(vp: ViewportInfo, info: HomeInfo): UiNode[] {
 }
 
 // ------------------------------------------- tela de criação própria
-// Painel escuro arredondado Pixi; os campos field-* são âncoras p/ os
+// Painel quase preto chanfrado Pixi; os campos field-* são âncoras p/ os
 // inputs HTML sobrepostos do renderer (teclado virtual do celular,
 // sem window.prompt). Botão de dado ao lado de cada nome e da seed.
 // O Rust (op1) só aceita seed/kingdom/king — sem tamanho/dificuldade.
@@ -1877,7 +1899,7 @@ export function createNodes(vp: ViewportInfo, draft: CreateDraft): UiNode[] {
     nodes.push({
       id: `caption-${id.replace("field-", "")}`, kind: "label",
       x: fx, y: fy, w: fw, h: 24, label: caption,
-      style: { name: "small bold", fontSize: 13, align: "left", color: "#f4f1e6" },
+      style: { name: "small bold", fontSize: 13, align: "left", color: "#ffffff" },
     });
     nodes.push({
       id, kind: "label",

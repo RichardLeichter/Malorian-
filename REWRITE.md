@@ -10,8 +10,9 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
   5=save 6=load. Bridge serial em `src/rewrite/bridge.ts`.
 - `src/rewrite/renderer.ts|ui.ts|textures.ts`: PixiJS — atlas único,
   chunks assados, ParticleContainer, névoa em degradê de camada única,
-  árvores blocadas detalhadas, NPC quadrado, interface limpa e confortável
-  (painéis escuros arredondados, acento dourado/verde, doca inferior), toque.
+  árvores blocadas detalhadas, NPC quadrado, interface estilo
+  Minecraft Dungeons (quase preto chanfrado, borda clara fina,
+  laranja selecionado, verde confirmar, slots/hotbar), toque.
 - Save novo limpo em localStorage (`maloria-rewrite-save`), base64 do codec.
 
 ## Melhorias aprovadas
@@ -59,3 +60,16 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
 - Atlas com arte própria das 46 construções (fundação, parede,
   telhado, porta/janelas, emblema da função, props; canteiro com
   andaime enquanto constrói).
+
+## Rodada 2026-12-17 (interface Minecraft Dungeons)
+- Idioma visual do Dungeons sem copiar assets: painéis quase
+  pretos translúcidos com borda clara fina e cantos chanfrados,
+  botões escuros com texto branco maiúsculo espaçado, laranja no
+  selecionado/primário, verde para confirmar, vermelho para perigo.
+- Slots quadrados de inventário com ícone grande, hotbar inferior
+  de artefatos, objetivo como missão com faixa laranja, menus com
+  abas superiores (Construir/Reino/Mundo/Cartas/Mais) além da
+  hotbar, tela inicial com título grande e menu vertical, criação/
+  configurações/boot/erro no mesmo sistema.
+- Mecânicas intactas: só layout do menu (abas) no Rust e desenho
+  no Pixi/HTML; alvos ≥48px e texto sem corte/quebra de palavra.

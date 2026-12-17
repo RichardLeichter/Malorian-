@@ -50,7 +50,7 @@ const SCREEN_STYLE = [
   "justify-content:center",
   "gap:16px",
   "padding:calc(24px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px))",
-  "background:linear-gradient(180deg,#2e3a5c,#7a5a68 55%,#22301f)",
+  "background:linear-gradient(180deg,#232a33,#3a2c28 55%,#0b0d0f)",
   "color:#ffffff",
   "font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
   "text-align:center",
@@ -62,9 +62,12 @@ const BUTTON_STYLE = [
   "min-width:min(280px, 100%)",
   "max-width:100%",
   "padding:14px 22px",
-  "border:1.5px solid rgba(232,184,74,.8)",
-  "border-radius:14px",
-  "background:#4e9a51",
+  "border:2px solid rgba(191,240,174,.9)",
+  "border-radius:2px",
+  "clip-path:polygon(10px 0,calc(100% - 10px) 0,100% 10px,100% calc(100% - 10px),calc(100% - 10px) 100%,10px 100%,0 calc(100% - 10px),0 10px)",
+  "background:#43a832",
+  "text-transform:uppercase",
+  "letter-spacing:.08em",
   "box-shadow:0 6px 18px rgba(0,0,0,.35)",
   "color:#ffffff",
   "font-size:17px",
@@ -78,7 +81,7 @@ const BUTTON_STYLE = [
 function showLoading(root: HTMLElement): void {
   const screen = el("div", SCREEN_STYLE);
   screen.append(
-    el("div", "font-size:34px;font-weight:700;letter-spacing:0.04em", "Maloria"),
+    el("div", "font-size:40px;font-weight:850;letter-spacing:0.14em;text-transform:uppercase", "Maloria"),
     el("div", "font-size:16px;opacity:0.85", "Carregando o reino…"),
   );
   root.replaceChildren(screen);
@@ -95,7 +98,7 @@ function showError(root: HTMLElement, error: unknown): void {
   const screen = el("div", SCREEN_STYLE);
   const title = el(
     "div",
-    "font-size:26px;font-weight:700;max-width:520px",
+    "font-size:26px;font-weight:850;letter-spacing:.06em;text-transform:uppercase;max-width:520px",
     "Não consegui abrir o Maloria",
   );
   const message = el(
@@ -114,7 +117,7 @@ function showError(root: HTMLElement, error: unknown): void {
 
   const reload = el(
     "button",
-    `${BUTTON_STYLE};background:transparent`,
+    `${BUTTON_STYLE};background:#1b1f22;border-color:rgba(216,221,226,.7)`,
     "Recarregar a página",
   );
   reload.type = "button";

@@ -4437,7 +4437,7 @@ fn row_styled(label: String, action: &str, args: Value, enabled: bool,
 /// fixos, linhas paginadas (2 colunas em tela larga) e
 /// rodapé com altura própria. Nada do HUD é emitido atrás
 /// do menu — só a doca, sob o backdrop, para trocar de aba.
-fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
+fn menu(ui: &mut Ui, screen: &str, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
     // Backdrop primeiro: escurece tudo que está atrás (HUD/mapa/doca).
@@ -4454,15 +4454,31 @@ fn menu(ui: &mut Ui, title: &str, rows: Vec<Row>, page: usize, footer: Option<&s
     let x = (vw - mw) / 2.0;
     let y = if phone { 10.0 } else { ((vh - mh) / 2.0 - 12.0).max(12.0) };
     ui.panel("menu", x, y, mw, mh);
-    ui.label("menu-title", x + 18.0, y + 10.0, mw - 92.0, 44.0, title, "menu-title");
-    ui.button("menu-close", x + mw - 64.0, y + 8.0, 52.0, 52.0, "✕", "close", obj(vec![]), true, "danger");
-    // Linha divisória sob o cabeçalho (nó bar fino, sem texto).
-    ui.node("menu-rule", "bar", x + 16.0, y + 64.0, mw - 32.0, 3.0, "",
+    ui.label("menu-title", x + 18.0, y + 8.0, mw - 92.0, 42.0, title, "menu-title");
+    ui.button("menu-close", x + mw - 64.0, y + 6.0, 52.0, 52.0, "✕", "close", obj(vec![]), true, "danger");
+    // Abas superiores estilo inventário: mesma navegação da hotbar,
+    // sem mudar ação/mecânica nenhuma (screen continua o contrato).
+    let active_tab = match screen {
+        "settings" | "summary" => "more",
+        "economy" => "kingdom",
+        other => other,
+    };
+    let menu_tabs = [("build", "Construir"), ("kingdom", "Reino"),
+        ("world", "Mundo"), ("cards", "Cartas"), ("more", "Mais")];
+    let tab_w = (mw - 28.0 - 32.0) / 5.0;
+    for (i, (id, label)) in menu_tabs.iter().enumerate() {
+        ui.button(&format!("menu-tab-{id}"),
+            x + 14.0 + i as f64 * (tab_w + 8.0), y + 56.0, tab_w, 52.0,
+            label, "screen", obj(vec![("screen", txt(id))]), true,
+            if active_tab == *id { "active" } else { "tab" });
+    }
+    // Linha divisória sob as abas (nó bar fino, sem texto).
+    ui.node("menu-rule", "bar", x + 16.0, y + 116.0, mw - 32.0, 3.0, "",
             None, obj(vec![("progress", num(1.0))]), true, "menu-rule");
-    let list_y = y + 76.0;
+    let list_y = y + 126.0;
     let footer_h = if footer.is_some() { 46.0 } else { 0.0 };
     let nav_h = 62.0;
-    let list_h = (mh - 76.0 - nav_h - footer_h).max(56.0);
+    let list_h = (mh - 126.0 - nav_h - footer_h).max(56.0);
     let row_h = 58.0;
     // grade de slots: 1 coluna no celular, 2 em tablet/PC
     let cols = if mw >= 560.0 { 2usize } else { 1usize };
@@ -4996,17 +5012,17 @@ fn ui_nodes(input: &Value) -> Value {
             }
             hud(&mut ui, &st, &screen);
             match screen.as_str() {
-                "build" => menu(&mut ui, "🔨 Construir", build_rows(&st), page,
+                "build" => menu(&mut ui, "build", "🔨 Construir", build_rows(&st), page,
                                 Some("Escolha uma obra, toque ou arraste no mapa e confirme. A grade só aparece enquanto você constrói.")),
-                "kingdom" => menu(&mut ui, "👑 Reino e moradores", kingdom_rows(&st), page, Some("Contratar traz morador novo com casa e ofício. Mover só troca quem já mora aqui.")),
-                "world" => menu(&mut ui, "🗺 Mundo", world_rows(&st), page,
+                "kingdom" => menu(&mut ui, "kingdom", "👑 Reino e moradores", kingdom_rows(&st), page, Some("Contratar traz morador novo com casa e ofício. Mover só troca quem já mora aqui.")),
+                "world" => menu(&mut ui, "world", "🗺 Mundo", world_rows(&st), page,
                                 Some("Vizinhos expandem toda semana. Comércio paga pedágio em postos.")),
-                "cards" => menu(&mut ui, "🃏 Cartas e crônica", cards_rows(&st), page, None),
-                "settings" => menu(&mut ui, "⚙ Configurações", settings_rows(input), page, Some("Qualidade muda resolução/partículas na hora; som começa desligado.")),
-                "summary" => menu(&mut ui, "📜 Resumo da estação", summary_rows(&st), page, None),
-                "economy" => menu(&mut ui, "💰 Economia e mercado", economy_rows(&st), page,
+                "cards" => menu(&mut ui, "cards", "🃏 Cartas e crônica", cards_rows(&st), page, None),
+                "settings" => menu(&mut ui, "settings", "⚙ Configurações", settings_rows(input), page, Some("Qualidade muda resolução/partículas na hora; som começa desligado.")),
+                "summary" => menu(&mut ui, "summary", "📜 Resumo da estação", summary_rows(&st), page, None),
+                "economy" => menu(&mut ui, "economy", "💰 Economia e mercado", economy_rows(&st), page,
                                 Some("Preço sobe com escassez/inverno e cai com excedente. Venda o que sobra, compre o que falta, cuide da dívida.")),
-                "more" => menu(&mut ui, "☰ Mais", vec![
+                "more" => menu(&mut ui, "more", "☰ Mais", vec![
                     row("💾 Salvar".into(), "save", obj(vec![]), true),
                     row("📂 Carregar".into(), "load", obj(vec![]), has_save),
                     row("⚙ Configurações".into(), "screen", obj(vec![("screen",txt("settings"))]), true),
@@ -5447,6 +5463,8 @@ mod tests {
                         assert!(!overlap, "{screen} slots sobrepostos");
                     }
                 }
+                assert!(nodes.iter().any(|n| gs(n, "id", "") == "menu-tab-build"),
+                        "{screen} sem abas superiores do menu");
                 let menu = nodes.iter().find(|n| gs(n, "id", "") == "menu").unwrap();
                 assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= h - 80.0 + 1.0,
                         "{screen} menu sobre a doca");
