@@ -59,6 +59,7 @@ import {
 } from "../src/rewrite/save";
 
 import {
+  BUILD_VERSION,
   clockLabel,
   createNodes,
   DAY_LENGTH_SECONDS,
@@ -1148,5 +1149,43 @@ describe("rodada UI 10 pontos (barra, dock, painel lateral, badges, tooltips)", 
     const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
     expect(ui).toContain("floatText");
     expect(ui).toContain("longPressConsumed");
+  });
+});
+
+
+describe("rodada blocos/sem quadrados vermelhos", () => {
+  it("ghost pendente sem ferramenta de obra não vaza; versão carimbada", () => {
+    const base = {
+      screen: "game", tool: "select", stroke: false, pending: true,
+      pointerActive: false, pointerType: "touch", msSinceMove: 0,
+    };
+    expect(ghostVisible(base)).toBe(false);
+    expect(ghostVisible({ ...base, tool: "field" })).toBe(true);
+    expect(BUILD_VERSION).toContain("blocos");
+  });
+
+  it("mundo/UI sem vermelho de ghost e tudo em bloco de 40", () => {
+    const renderer = readFileSync(join(repoRoot, "src/rewrite/renderer.ts"), "utf8");
+    const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
+    const textures = readFileSync(join(repoRoot, "src/rewrite/textures.ts"), "utf8");
+    const vercel = readFileSync(join(repoRoot, "vercel.json"), "utf8");
+    const index = readFileSync(join(repoRoot, "index.html"), "utf8");
+    for (const src of [renderer, ui]) {
+      expect(src).not.toContain("0xe05a3c");
+      expect(src).not.toContain("0xa83a3a");
+      expect(src).not.toContain("0xd97757");
+      expect(src).not.toContain("0xc23b2a");
+    }
+    expect(renderer).toContain("const TILE = 40");
+    expect(renderer).toContain("blockCell");
+    expect(renderer).toContain("roadBlock");
+    expect(renderer).toContain("fenceBlock");
+    expect(renderer).toContain("Planta\u00e7\u00e3o em blocos");
+    expect(renderer).toContain("pointerOverUi:");
+    expect(textures).toContain("Chanfro de BLOCO em todo material");
+    expect(ui).toContain("__version");
+    expect(index).toContain("maloria-build");
+    expect(vercel).toContain("no-store");
+    expect(vercel).toContain("immutable");
   });
 });

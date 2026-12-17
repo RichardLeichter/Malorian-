@@ -5,7 +5,7 @@
 // entalhe assimétrico (corta só o canto superior-direito e o
 // inferior-esquerdo), moldura dupla com rebites em losango, medalhão
 // circular recessado para o ícone, selecionado/primário em âmbar
-// sólido com texto escuro, confirmar verde sólido, perigo vermelho
+// sólido com texto escuro, confirmar verde sólido, perigo âmbar queimado
 // sólido, slots de inventário como poços recessados e hotbar de
 // artefatos com aba ativa âmbar. Nada do visual anterior foi mantido:
 // nem paleta, nem forma, nem hierarquia de texto.
@@ -23,7 +23,7 @@
 // args opcionais lidos pelo cliente (só apresentação):
 //   tooltip: string | { title, body }  (hover do mouse / toque longo;
 //     toque longo mostra a dica e NÃO dispara a ação ao soltar)
-//   badge: número > 0 (círculo vermelho/dourado no canto; substitui
+//   badge: número > 0 (círculo âmbar/ardósia no canto; substitui
 //     o ponto "●" do rótulo)
 //   resource/value/rate/cap/full: chip de recurso (resource-* ou
 //     hud-resources com args.resources[]) — tooltip de taxa/estoque
@@ -79,6 +79,7 @@ type StyleObj = {
 
 // ------------------------------------------------------------ tempo
 /** Ciclo dia/noite: 10 minutos reais em 1x (600s), amanhecer 07:00. */
+export const BUILD_VERSION = "v17.12-blocos";
 export const DAY_LENGTH_SECONDS = 600;
 export const DAY_START_HOUR = 7;
 
@@ -125,10 +126,13 @@ export function ghostVisible(opts: {
   pointerOverUi?: boolean; pointerInside?: boolean;
 }): boolean {
   if (opts.screen !== "game") return false;
-  if (opts.pending) return true;
   if (!isBuildToolName(opts.tool)) return false;
-  if (opts.stroke) return true;
+  // Prévia pendente é a única exceção ao ponteiro: ela já é a
+  // confirmação ativa da obra. Traço/hover/toque sobre UI, fora da
+  // tela ou sem ferramenta de obra nunca desenham grade/ghost.
+  if (opts.pending) return true;
   if (opts.pointerOverUi === true || opts.pointerInside === false) return false;
+  if (opts.stroke) return true;
   if (opts.pointerActive) return true;
   return opts.pointerType === "mouse"
     && Number.isFinite(opts.msSinceMove)
@@ -207,9 +211,9 @@ const ORANGE_LO = 0xc46a0a;
 const CONFIRM_GREEN = 0x4da653;
 const GREEN_HI = 0x6cc474;
 const GREEN_LO = 0x35793d;
-const DANGER = 0xb23a30;
-const DANGER_HI = 0xcf5142;
-const DANGER_LO = 0x8c2a21;
+const DANGER = 0x9a4a12;
+const DANGER_HI = 0xc46a0a;
+const DANGER_LO = 0x6e3408;
 const FRAME = 0x39415a;
 const FRAME_HI = 0x55617e;
 const FIELD = 0x171c28;
@@ -1477,7 +1481,7 @@ export class RewriteUi {
       this.layout(this.obtain(id), node, i);
     });
     for (const [id, item] of this.items) {
-      if (!seen.has(id) && id !== "__close") {
+      if (!seen.has(id) && id !== "__close" && id !== "__version") {
         item.root.destroy({ children: true });
         this.items.delete(id);
       }
@@ -1496,6 +1500,25 @@ export class RewriteUi {
       this.closeBtn.root.visible = false;
       this.closeBtn.hit.width = 0;
       this.closeBtn.hit.height = 0;
+    }
+    // Carimbo discreto só dentro do jogo/menus: confirma no aparelho
+    // qual bundle abriu, sem tocar na tela inicial aprovada.
+    if (!HOME_SCREENS.has(meta.screen) && meta.screen !== "create") {
+      const stamp = this.obtain("__version");
+      seen.add("__version");
+      this.layout(stamp, {
+        id: "__version", kind: "label",
+        x: viewport.safe.left + 8,
+        y: viewport.h - viewport.safe.bottom - 92,
+        w: 92, h: 18, label: BUILD_VERSION,
+        style: { name: "small muted", fontSize: 10.5, align: "left" },
+      }, 9998);
+      stamp.root.zIndex = 1300;
+      stamp.root.alpha = 0.62;
+      stamp.root.eventMode = "none";
+    } else {
+      const stamp = this.items.get("__version");
+      if (stamp) stamp.root.visible = false;
     }
     // Nó next-step do Rust já é a missão: não duplicar com a faixa.
     const hasNextNode = nodes.some((n) => n && n.id === "next-step");
@@ -1835,7 +1858,7 @@ export class RewriteUi {
     }
   }
 
-  /** Badge args.badge>0: círculo vermelho, anel dourado, número. */
+  /** Badge args.badge>0: círculo ardósia, anel âmbar, número. */
   private drawBadge(item: UiItem, node: UiNode, w: number, dy = 0): void {
     const count = badgeCountForNode(node);
     if (count <= 0) return;
@@ -1845,7 +1868,7 @@ export class RewriteUi {
     const cy = r - 1 + dy;
     item.icon.circle(cx, cy + 1.5, r).fill({ color: 0x000000, alpha: 0.45 });
     item.icon.circle(cx, cy, r).fill({ color: ORANGE, alpha: 1 });
-    item.icon.circle(cx, cy, r - 2.2).fill({ color: 0xc23b2a, alpha: 1 });
+    item.icon.circle(cx, cy, r - 2.2).fill({ color: 0x232a3c, alpha: 1 });
     item.icon.circle(cx - r * 0.32, cy - r * 0.36, r * 0.3)
       .fill({ color: 0xffffff, alpha: 0.35 });
     setTextStyle(item.badgeText, 0xffffff, "900", "center");
@@ -1885,7 +1908,7 @@ export class RewriteUi {
     if (item.subText.visible) {
       const rateNum = typeof args.rate === "number" ? args.rate : 0;
       setTextStyle(item.subText,
-        rateNum > 0 ? GREEN_HI : rateNum < 0 ? 0xe07a5f : MUTED,
+        rateNum > 0 ? GREEN_HI : rateNum < 0 ? 0xffb84d : MUTED,
         "700", "right");
       item.subText.style.dropShadow = false;
       fitText(item.subText, rate, rateW - 4, h - 8, 11.5);
@@ -1983,7 +2006,7 @@ export class RewriteUi {
       id === "hud-title" ? 14.5
         : id === "menu-title" ? 19
           : id === "selection-title" ? 16.5
-            : id === "menu-footer" ? 12.5
+            : id === "menu-footer" ? 13.5
               : id === "page-info" ? 14
                 : title ? 28 : name.includes("small") ? 12.5 : 14);
     const bullet = id === "hud-title" ? 14 : 0;
@@ -2100,13 +2123,13 @@ export class RewriteUi {
       valueText.visible = true;
       setTextStyle(valueText, e.full ? ORANGE_HI : CREAM, "800", "left");
       fitText(valueText, e.value,
-        groupW - iconSize - 14 - rateW, h - 4, 12.5);
+        groupW - iconSize - 14 - rateW, h - 4, 13.5);
       valueText.position.set(gx + 10 + iconSize, h / 2);
       const rateText = ensureText(count + i);
       rateText.visible = showRate;
       if (showRate) {
         setTextStyle(rateText,
-          e.rate! > 0 ? GREEN_HI : 0xe07a5f, "700", "right");
+          e.rate! > 0 ? GREEN_HI : 0xffb84d, "700", "right");
         rateText.style.dropShadow = false;
         fitText(rateText, signedRate(e.rate), rateW - 4, h - 8, 10.5);
         rateText.position.set(gx + groupW - 6, h / 2);
@@ -2262,7 +2285,7 @@ export class RewriteUi {
     }
     if (pending) {
       item.icon.circle(w - 12, 12 + dy, 6.5)
-        .fill({ color: 0xe05a3c, alpha: 1 });
+        .fill({ color: 0xf59a23, alpha: 1 });
       item.icon.circle(w - 12, 12 + dy, 6.5)
         .stroke({ width: 2.2, color: CREAM, alpha: 0.95 });
       diamond(item.icon, w - 12, 12 + dy, 2.4, CREAM);
@@ -2331,7 +2354,7 @@ export class RewriteUi {
       fitText(item.text, shown, textW,
         verticalCard ? 30 : subtitle ? h * 0.48 : h - 10,
         num(obj.fontSize,
-          isTab ? 11.5 : buildCard ? 13.5 : isRow ? 14.5 : h >= 56 ? 16.5 : 14.5));
+          isTab ? 12 : buildCard ? 14 : isRow ? 15.5 : h >= 56 ? 16.5 : 14.5));
       item.text.position.set(
         leftAlign ? textX
           : verticalCard ? textX
@@ -2343,13 +2366,13 @@ export class RewriteUi {
     if (item.subText.visible) {
       setTextStyle(item.subText,
         buildCard && cost
-          ? affordable ? ORANGE_HI : 0xe07a5f
+          ? affordable ? ORANGE_HI : 0xffb84d
           : completed ? 0x8fd694 : info ? MUTED : !enabled ? FAINT : 0xc3ccd9,
         buildCard ? "700" : "600",
         verticalCard ? "center" : "left");
       item.subText.style.dropShadow = false;
       fitText(item.subText, subtitle, textW,
-        verticalCard ? 24 : h * 0.42, verticalCard ? 11.5 : 12);
+        verticalCard ? 24 : h * 0.42, verticalCard ? 12 : 13);
       item.subText.position.set(
         verticalCard ? w / 2 : textX,
         subY ?? h * 0.72 + dy);
@@ -2379,7 +2402,7 @@ export class RewriteUi {
       .fill({ color: ORANGE, alpha: 0.95 });
     drawMedallion(this.missionBg, "target", 44, h / 2, 38, { active: true });
     setTextStyle(this.missionText, CREAM, "800", "left", 0.2);
-    fitText(this.missionText, title, w - 86, hint ? 26 : h - 12, 14);
+    fitText(this.missionText, title, w - 86, hint ? 26 : h - 12, 15);
     this.missionText.position.set(70, hint ? h * 0.3 : h / 2);
     this.missionSub.visible = hint.length > 0;
     if (hint) {
@@ -2475,7 +2498,7 @@ export class RewriteUi {
     this.tooltipBody.style.dropShadow = false;
     this.tooltipBody.visible = tip.body.length > 0;
     if (tip.body) {
-      fitText(this.tooltipBody, tip.body, maxW - pad * 2 - 8, 160, 13);
+      fitText(this.tooltipBody, tip.body, maxW - pad * 2 - 8, 160, 14);
     }
     const titleH = tip.title
       ? this.tooltipTitle.height * this.tooltipTitle.scale.y : 0;

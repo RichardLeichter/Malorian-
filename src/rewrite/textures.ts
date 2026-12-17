@@ -348,14 +348,16 @@ export function tilePixel(
     }
   }
 
-  // Chanfro do bloco: só materiais sólidos ganham aresta; água,
-  // areia, neve e pântano emendam sem grade visível.
-  if (!SOFT_TILES.has(kind)) {
-    if (py === 0) f *= 1.09;
-    if (py === TILE_PX - 1) f *= 0.88;
-    if (px === 0) f *= 1.04;
-    if (px === TILE_PX - 1) f *= 0.94;
-  }
+  // Chanfro de BLOCO em todo material (inclusive água/areia/neve):
+  // o mundo lê como grade de blocos encaixados estilo Minecraft,
+  // com luz no topo/esquerda e sombra no pé/direita de cada tile.
+  const soft = SOFT_TILES.has(kind);
+  if (py === 0) f *= soft ? 1.05 : 1.1;
+  if (py === 1) f *= soft ? 1.02 : 1.04;
+  if (py === TILE_PX - 1) f *= soft ? 0.92 : 0.86;
+  if (py === TILE_PX - 2) f *= soft ? 0.97 : 0.94;
+  if (px === 0) f *= soft ? 1.03 : 1.05;
+  if (px === TILE_PX - 1) f *= soft ? 0.95 : 0.92;
   return scaled(rgb, f);
 }
 

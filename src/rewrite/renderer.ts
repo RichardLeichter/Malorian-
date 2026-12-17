@@ -74,7 +74,7 @@ function hashString(s: string): number {
 
 // ------------------------------------------------------- constantes
 const CHUNK = 320; // unidades de mundo por chunk (igual ao jogo)
-const TILE = 32; // unidades por tile blocado
+const TILE = 40; // bloco do mundo = grade de construção (40)
 const BAKE_PX = 320; // canvas do chunk assado (1px/unidade)
 const CHUNK_CACHE_CAP = 96;
 const BAKE_PER_FRAME = 3;
@@ -919,10 +919,7 @@ class WorldRenderer {
           if (blotch > 0.62) {
             ctx.fillStyle = blotch > 0.82
               ? "rgba(255,248,205,0.07)" : "rgba(24,44,26,0.08)";
-            ctx.beginPath();
-            ctx.ellipse(tx * TILE + 16, ty * TILE + 16, 30, 19,
-              blotch * 3, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.fillRect(tx * TILE + 4, ty * TILE + 4, TILE - 8, TILE - 8);
           }
           // relevo miúdo: luz no topo do tile, sombra no pé
           ctx.fillStyle = "rgba(255,250,225,0.06)";
@@ -961,11 +958,11 @@ class WorldRenderer {
         if ((info.kind === "pedra" || info.kind === "pedregulho") && h > 0.66) {
           const gx = tx * TILE + 5 + h * 16, gy = ty * TILE + 12 + h * 12;
           ctx.fillStyle = "rgba(18,22,28,0.4)";
-          ctx.beginPath(); ctx.ellipse(gx + 4, gy + 5, 8, 3, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillRect(gx - 3, gy + 3, 14, 4);
           ctx.fillStyle = "rgba(168,174,182,0.95)";
-          ctx.beginPath(); ctx.ellipse(gx, gy, 7, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillRect(gx - 6, gy - 5, 13, 10);
           ctx.fillStyle = "rgba(235,240,246,0.8)";
-          ctx.beginPath(); ctx.ellipse(gx - 2, gy - 2.4, 3.6, 2.2, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillRect(gx - 4, gy - 4, 6, 4);
         }
         // Margem natural: areia clara onde a água encosta na terra,
         // junco verde onde a terra encosta na água.
@@ -994,10 +991,7 @@ class WorldRenderer {
         if (info.kind === "grama" && h > 0.62) {
           ctx.fillStyle = h > 0.85
             ? "rgba(122,84,48,0.16)" : "rgba(255,250,200,0.10)";
-          ctx.beginPath();
-          ctx.ellipse(tx * TILE + 8 + h * 16, ty * TILE + 10 + h * 12,
-            9 + h * 7, 5 + h * 4, h * 3, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.fillRect(tx * TILE + 6, ty * TILE + 8, TILE - 12, TILE - 16);
         }
         if ((info.kind === "pedra" || info.kind === "pedregulho") && h > 0.6) {
           ctx.fillStyle = "rgba(40,44,52,0.35)";
@@ -1218,7 +1212,7 @@ class WorldRenderer {
     const ownerColor = (owner: string) =>
       owner === "coroa" || owner === "1" || owner === s.kingdomName || owner === "player"
         ? 0xe8b84a
-        : [0xb45f3c, 0x5d6a8a, 0x7a4a7a, 0x4f8a6a, 0xa83a3a][
+        : [0x5d6a8a, 0x7a6a9a, 0x4f8a6a, 0x3f7d8c, 0x8a7a4a][
           Math.floor(hashString(owner) * 5) % 5
         ]!;
     const claimMap = new Map<string, string>();
@@ -1242,10 +1236,33 @@ class WorldRenderer {
       }
     }
 
-    // Terreno de construção polido: fundação de terra batida com
-    // borda de pedras, sombra suave e caminho até a porta — encaixa
-    // na grama em vez de ser um quadrado solto no mundo.
+    // Mundo em BLOCOS de 40 (mesma grade da construção): fundação,
+    // campo/plantação, estrada, cerca, muro, praça e ponte são
+    // células quadradas com chanfro luz/sombra e textura própria
+    // por bloco — nada de retângulo arredondado ou faixa contínua.
     const L = this.light;
+    const BLOCK = 40;
+    const snapBlock = (v: number) => Math.floor(v / BLOCK) * BLOCK;
+    const blockCell = (
+      bx: number, by: number, base: number, light: number, dark: number,
+      alpha = 1,
+    ) => {
+      g.rect(bx, by, BLOCK, BLOCK).fill({ color: base, alpha });
+      g.rect(bx, by, BLOCK, 3).fill({ color: light, alpha: alpha * 0.9 });
+      g.rect(bx, by, 3, BLOCK).fill({ color: light, alpha: alpha * 0.55 });
+      g.rect(bx, by + BLOCK - 3, BLOCK, 3).fill({ color: dark, alpha: alpha * 0.9 });
+      g.rect(bx + BLOCK - 3, by, 3, BLOCK).fill({ color: dark, alpha: alpha * 0.65 });
+    };
+    const blockRect = (
+      x: number, y: number, w: number, h: number,
+      base: number, light: number, dark: number, alpha = 1,
+    ) => {
+      for (let by = snapBlock(y); by < y + h; by += BLOCK) {
+        for (let bx = snapBlock(x); bx < x + w; bx += BLOCK) {
+          blockCell(bx, by, base, light, dark, alpha);
+        }
+      }
+    };
     const longShadow = (cx: number, baseY: number, w: number, hgt: number) => {
       const dx = L.sunX * hgt * L.shadowLen * 0.9;
       const dy = 6 + L.sunY * hgt * 0.22;
@@ -1253,105 +1270,105 @@ class WorldRenderer {
         cx - w / 2, baseY - 4, cx + w / 2, baseY - 4,
         cx + w / 2 + dx, baseY + dy, cx - w / 2 + dx, baseY + dy,
       ]).fill({ color: 0x14241c, alpha: 0.1 + L.shadowAlpha * 0.34 });
-      g.ellipse(cx + dx * 0.55, baseY + dy * 0.6, w * 0.62, 11)
-        .fill({ color: 0x14241c, alpha: 0.12 + L.shadowAlpha * 0.3 });
     };
     const foundation = (cx: number, baseY: number, w: number, d: number) => {
-      const x = cx - w / 2 - 14, y = baseY - d - 8;
-      const fw = w + 28, fh = d + 30;
-      longShadow(cx, baseY + 8, fw * 0.92, d + 34);
-      g.roundRect(x + 3, y + 5, fw, fh, 16)
-        .fill({ color: 0x2e4020, alpha: 0.28 });
-      g.roundRect(x, y, fw, fh, 16)
-        .fill({ color: 0x9a7a4e, alpha: 0.92 });
-      g.roundRect(x + 5, y + 5, fw - 10, fh - 10, 12)
-        .fill({ color: 0xb08d5a, alpha: 0.9 });
-      // pedrinhas da borda + tufos encostando na grama
-      const stones = Math.max(6, Math.floor(fw / 22));
-      for (let i = 0; i <= stones; i++) {
-        const sx = x + 6 + (i * (fw - 12)) / stones;
-        g.circle(sx, y + 4, 2.6).fill({ color: 0x8d9299, alpha: 0.85 });
-        g.circle(sx, y + fh - 4, 2.6).fill({ color: 0x7d8288, alpha: 0.85 });
+      const x = cx - w / 2 - 20, y = baseY - d - 12;
+      longShadow(cx, baseY + 8, w + 28, d + 34);
+      // Plataforma de blocos de terra/pedra sob a construção
+      // (textura da construção intacta; só o chão vira bloco).
+      blockRect(x, y, w + 40, d + 40, 0x9a7a4e, 0xc9a86a, 0x6e5233, 0.96);
+      for (let by = snapBlock(y); by < y + d + 40; by += BLOCK) {
+        for (let bx = snapBlock(x); bx < x + w + 40; bx += BLOCK) {
+          const hsh = tileHash(bx / BLOCK, by / BLOCK, s.seedNum + 61);
+          if (hsh > 0.55) {
+            g.rect(bx + 7 + hsh * 18, by + 9 + hsh * 16, 7, 5)
+              .fill({ color: 0x8d9299, alpha: 0.75 });
+          }
+          if (hsh < 0.3) {
+            g.rect(bx + 6, by + 26, 3, 9).fill({ color: 0x5d8a46, alpha: 0.9 });
+            g.rect(bx + 11, by + 23, 3, 12).fill({ color: 0x6fae4e, alpha: 0.9 });
+          }
+        }
       }
-      // caminho de terra da porta para o sul
-      g.roundRect(cx - 11, baseY + 2, 22, 30, 9)
-        .fill({ color: 0xc9a86a, alpha: 0.85 });
-      g.circle(cx - 5, baseY + 14, 2.4).fill({ color: 0xa87e52, alpha: 0.8 });
-      g.circle(cx + 6, baseY + 24, 2.4).fill({ color: 0xa87e52, alpha: 0.8 });
+      // Caminho de blocos da porta para o sul.
+      blockRect(cx - 20, baseY + 4, BLOCK, BLOCK, 0xc9a86a, 0xe0c48a, 0x9a7a4e, 0.95);
     };
     foundation(s.homeX, s.homeY + 28, 96, 58);
     for (const b of s.buildings) {
       const [bw, bh] = buildingSize(b.type, b.level);
       if (b.type === "curral" || b.type === "praca-fonte"
         || b.type === "canais" || b.type === "aqueduto") {
-        // o próprio sprite traz o chão (terra do curral, bacia,
-        // canal): só uma sombra de contato, sem platô quadrado
-        g.ellipse(b.x, b.y + 6, bw * 0.62, 13)
-          .fill({ color: 0x2e4020, alpha: 0.22 });
+        blockRect(b.x - bw / 2, b.y - 20, bw, BLOCK,
+          0x8a6a45, 0xb08d5a, 0x5d4630, 0.35);
       } else if (b.type === "muralha" || b.type === "portao-muralha") {
-        g.roundRect(b.x - bw / 2 - 8, b.y - 6, bw + 16, 20, 8)
-          .fill({ color: 0x8a7a5e, alpha: 0.8 });
+        blockRect(b.x - bw / 2 - 20, b.y - 20, bw + 40, BLOCK,
+          0x8a7a5e, 0xb3a37e, 0x5f5340, 0.9);
       } else if (bh <= 36) {
-        // prop pequeno (poço, colmeia...): base de pedra enxuta
-        g.ellipse(b.x, b.y + 4, bw * 0.72, 14)
-          .fill({ color: 0x9a7a4e, alpha: 0.85 });
-        g.ellipse(b.x, b.y + 2, bw * 0.6, 11)
-          .fill({ color: 0xb08d5a, alpha: 0.9 });
+        blockRect(b.x - 20, b.y - 20, BLOCK, BLOCK,
+          0x9a7a4e, 0xc9a86a, 0x6e5233, 0.92);
       } else {
         foundation(b.x, b.y + 4, bw, Math.min(52, bh * 0.8));
       }
     }
     for (const st of s.settlements) foundation(st.x, st.y + 18, 92, 52);
 
-    // Campos: terra arada com borda natural, fileiras e cultura.
+    // Plantação em blocos: cada célula de 40 é um bloco de terra
+    // arada com sulcos; a cultura cresce por estágio dentro do
+    // bloco (muda -> talo -> espiga dourada), como no Minecraft.
     for (const f of s.fields) {
       longShadow(f.x + f.w / 2, f.y + f.h + 2, f.w, 26);
-      g.roundRect(f.x - 5, f.y - 5, f.w + 10, f.h + 10, 12)
-        .fill({ color: 0x5d7d3c, alpha: 0.55 });
-      g.roundRect(f.x, f.y, f.w, f.h, 9)
-        .fill({ color: 0x7a5430, alpha: 0.97 });
-      g.roundRect(f.x + 4, f.y + 4, f.w - 8, f.h - 8, 7)
-        .fill({ color: 0x86603a, alpha: 0.9 });
-      const cropColor = f.stage === "pronto" ? 0xe8c84a
-        : f.stage === "pousio" || f.stage === "vazio" ? 0x9a7044
-          : 0x6fae4e;
-      const rows = Math.max(3, Math.floor(f.h / 13));
-      for (let i = 0; i < rows; i++) {
-        const y = f.y + 8 + (i * (f.h - 16)) / Math.max(1, rows - 1);
-        g.moveTo(f.x + 6, y + 3).lineTo(f.x + f.w - 6, y + 3)
-          .stroke({ width: 3 + f.growth * 4, color: 0x3a2812, alpha: 0.4 });
-        g.moveTo(f.x + 6, y).lineTo(f.x + f.w - 6, y)
-          .stroke({
-            width: 3 + f.growth * 4, color: cropColor,
-            alpha: 0.35 + f.growth * 0.6,
-          });
+      const ready = f.stage === "pronto";
+      const fallow = f.stage === "pousio" || f.stage === "vazio";
+      const crop = ready ? 0xe8c84a : fallow ? 0x9a7044 : 0x6fae4e;
+      const cropDark = ready ? 0xb8932e : fallow ? 0x7a5430 : 0x4c7d34;
+      for (let by = snapBlock(f.y); by < f.y + f.h; by += BLOCK) {
+        for (let bx = snapBlock(f.x); bx < f.x + f.w; bx += BLOCK) {
+          blockCell(bx, by, 0x7a5430, 0x9a7044, 0x4e3418, 0.98);
+          // sulcos do bloco
+          for (let r = 0; r < 4; r++) {
+            g.rect(bx + 4, by + 6 + r * 9, BLOCK - 8, 3)
+              .fill({ color: 0x3a2812, alpha: 0.55 });
+            g.rect(bx + 4, by + 9 + r * 9, BLOCK - 8, 2)
+              .fill({ color: 0x86603a, alpha: 0.8 });
+          }
+          if (!fallow) {
+            // 4 fileiras de cultura por bloco; altura/cor = estágio
+            const tall = 5 + f.growth * 17;
+            for (let r = 0; r < 4; r++) {
+              for (let c = 0; c < 5; c++) {
+                const hsh = tileHash(
+                  bx / BLOCK * 5 + c, by / BLOCK * 4 + r, s.seedNum + 31);
+                if (hsh < 0.12) continue; // falha natural na fileira
+                const px = bx + 6 + c * 7;
+                const py = by + 10 + r * 9;
+                const hh = tall * (0.75 + hsh * 0.45);
+                g.rect(px, py - hh, 3, hh).fill({ color: cropDark, alpha: 0.95 });
+                g.rect(px - 2, py - hh - 3, 7, ready ? 6 : 4)
+                  .fill({ color: crop, alpha: 0.95 });
+                if (ready) {
+                  g.rect(px - 1, py - hh - 7, 5, 4)
+                    .fill({ color: 0xf6e27a, alpha: 0.95 });
+                }
+              }
+            }
+          }
+        }
       }
-      // mudas/pontos da cultura por crescimento + postes dos cantos
-      const cropDots = Math.floor(10 + f.growth * 34);
-      for (let i = 0; i < cropDots; i++) {
-        const hx = tileHash(i * 7 + Math.round(f.x), Math.round(f.y), s.seedNum + 31);
-        const hy = tileHash(i * 11 + Math.round(f.y), Math.round(f.x), s.seedNum + 47);
-        g.circle(f.x + 8 + hx * (f.w - 16), f.y + 8 + hy * (f.h - 16),
-          1.8 + f.growth * 2.2).fill({ color: cropColor, alpha: 0.75 });
-      }
-      g.roundRect(f.x, f.y, f.w, f.h, 9)
-        .stroke({ width: 3, color: 0x5d4028, alpha: 0.9 });
+      // postes quadrados nos cantos do canteiro
       for (const [px, py] of [[f.x, f.y], [f.x + f.w, f.y],
         [f.x, f.y + f.h], [f.x + f.w, f.y + f.h]] as const) {
-        g.rect(px - 3, py - 9, 6, 14).fill({ color: 0x6e5233 });
+        g.rect(px - 4, py - 12, 8, 16).fill({ color: 0x6e5233 });
+        g.rect(px - 4, py - 12, 8, 3).fill({ color: 0xa87e52 });
       }
     }
 
-    // Estradas/cercas/muros desenhados pelo jogador (+ portão onde
-    // cerca/muro cruza estrada).
+    // Estrada/cerca/muro em blocos: células de 40 ao longo do traço.
     const roadPts: [number, number][] = [];
     for (const d of s.drawings) {
       if (d.kind.startsWith("estrada") || d.kind === "road") {
         for (const p of d.points) roadPts.push(p);
       }
     }
-    // Pontos soltos (Rust) -> segmentos entre vizinhos próximos,
-    // com grade espacial p/ não virar O(n²) em estrada longa.
     const expanded: DrawingView[] = [];
     for (const d of s.drawings) {
       if (!d.kind.endsWith("-pontos")) { expanded.push(d); continue; }
@@ -1377,121 +1394,121 @@ class WorldRenderer {
             }
           }
         }
-        // ponto isolado ainda aparece (disco/poste)
         expanded.push({ kind: `${base}-ponto`, points: [pt, pt] });
       }
     }
+    const drawnBlocks = new Set<string>();
+    const roadBlock = (cx: number, cy: number) => {
+      const bx = snapBlock(cx), by = snapBlock(cy);
+      const key = `r${bx},${by}`;
+      if (drawnBlocks.has(key)) return;
+      drawnBlocks.add(key);
+      blockCell(bx, by, 0xc9a86a, 0xe0c48a, 0x8a6a45, 0.98);
+      const hsh = tileHash(bx / BLOCK, by / BLOCK, s.seedNum + 83);
+      g.rect(bx + 6 + hsh * 20, by + 8 + hsh * 18, 8, 5)
+        .fill({ color: 0xa87e52, alpha: 0.85 });
+      g.rect(bx + 24 - hsh * 12, by + 26 - hsh * 10, 6, 4)
+        .fill({ color: 0x8d9299, alpha: 0.8 });
+      // sulcos de carroça do bloco de estrada
+      g.rect(bx + 4, by + 11, BLOCK - 8, 3).fill({ color: 0x9a7a4e, alpha: 0.55 });
+      g.rect(bx + 4, by + 27, BLOCK - 8, 3).fill({ color: 0x9a7a4e, alpha: 0.55 });
+    };
+    const fenceBlock = (cx: number, cy: number, wall: boolean) => {
+      const bx = snapBlock(cx), by = snapBlock(cy);
+      const key = `${wall ? "w" : "f"}${bx},${by}`;
+      if (drawnBlocks.has(key)) return;
+      drawnBlocks.add(key);
+      if (wall) {
+        // bloco de muro: pedra com fiadas + ameias no topo
+        blockCell(bx, by, 0x8d99a6, 0xb3bfca, 0x48525e, 1);
+        g.rect(bx + 3, by + 13, BLOCK - 6, 3).fill({ color: 0x59646e, alpha: 0.9 });
+        g.rect(bx + 3, by + 26, BLOCK - 6, 3).fill({ color: 0x59646e, alpha: 0.9 });
+        g.rect(bx + 18, by + 3, 3, 10).fill({ color: 0x59646e, alpha: 0.8 });
+        g.rect(bx + 8, by + 16, 3, 10).fill({ color: 0x59646e, alpha: 0.8 });
+        g.rect(bx + 28, by + 16, 3, 10).fill({ color: 0x59646e, alpha: 0.8 });
+        for (const mx of [2, 15, 28]) {
+          g.rect(bx + mx, by - 8, 10, 10).fill({ color: 0x7d8288 });
+          g.rect(bx + mx, by - 8, 10, 3).fill({ color: 0xb3bfca });
+        }
+      } else {
+        // bloco de cerca: dois trilhos + postes quadrados
+        g.rect(bx + 2, by + 13, BLOCK - 4, 5).fill({ color: 0xa87e52 });
+        g.rect(bx + 2, by + 25, BLOCK - 4, 5).fill({ color: 0x8a6844 });
+        for (const px of [4, 17, 30]) {
+          g.rect(bx + px, by + 6, 7, 28).fill({ color: 0x6e5233 });
+          g.rect(bx + px, by + 6, 7, 3).fill({ color: 0xa87e52 });
+        }
+      }
+    };
+    const blocksAlong = (
+      pts: [number, number][], draw: (x: number, y: number) => void,
+      skip?: (x: number, y: number) => boolean,
+    ) => {
+      for (let i = 1; i < pts.length; i++) {
+        const [x0, y0] = pts[i - 1]!;
+        const [x1, y1] = pts[i]!;
+        const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 20));
+        for (let k = 0; k <= steps; k++) {
+          const x = lerp(x0, x1, k / steps);
+          const y = lerp(y0, y1, k / steps);
+          if (!skip?.(x, y)) draw(x, y);
+        }
+      }
+      if (pts.length === 1) draw(pts[0]![0], pts[0]![1]);
+    };
     for (const d of expanded) {
       const pts = d.points;
       if (d.kind === "estrada" || d.kind === "road") {
-        g.moveTo(pts[0]![0] + L.sunX * 9, pts[0]![1] + 7);
-        for (const [x, y] of pts.slice(1)) g.lineTo(x + L.sunX * 9, y + 7);
-        g.stroke({ width: 27, color: 0x1c2c1c, alpha: 0.16 + L.shadowAlpha * 0.3 });
-        g.moveTo(pts[0]![0], pts[0]![1]);
-        for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
-        g.stroke({ width: 26, color: 0x8a6a45, alpha: 0.95 });
-        g.moveTo(pts[0]![0], pts[0]![1]);
-        for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
-        g.stroke({ width: 19, color: 0xc9a86a, alpha: 0.98 });
-        // pedrinhas/tábuas do leito
-        for (let i = 1; i < pts.length; i++) {
-          const [x0, y0] = pts[i - 1]!;
-          const [x1, y1] = pts[i]!;
-          const len = Math.hypot(x1 - x0, y1 - y0);
-          const steps = Math.floor(len / 30);
-          for (let k = 1; k <= steps; k++) {
-            const x = lerp(x0, x1, k / (steps + 1));
-            const y = lerp(y0, y1, k / (steps + 1));
-            g.circle(x, y, 3).fill({ color: 0xa87e52, alpha: 0.8 });
-          }
-        }
+        blocksAlong(pts, roadBlock);
       } else if (d.kind === "estrada-ponto") {
-        g.circle(pts[0]![0], pts[0]![1], 13).fill({ color: 0xc9a86a, alpha: 0.95 });
+        roadBlock(pts[0]![0], pts[0]![1]);
       } else if (d.kind === "cerca-ponto") {
-        g.rect(pts[0]![0] - 3, pts[0]![1] - 10, 6, 15).fill({ color: 0x6e5233 });
+        fenceBlock(pts[0]![0], pts[0]![1], false);
       } else if (d.kind === "portao") {
         const [gx, gy] = pts[0]!;
-        g.rect(gx - 20, gy - 22, 9, 28).fill({ color: 0x5d4630 });
-        g.rect(gx + 11, gy - 22, 9, 28).fill({ color: 0x5d4630 });
-        g.rect(gx - 22, gy - 28, 44, 7).fill({ color: 0xa84a2a });
+        g.rect(gx - 20, gy - 24, 10, 30).fill({ color: 0x5d4630 });
+        g.rect(gx + 10, gy - 24, 10, 30).fill({ color: 0x5d4630 });
+        g.rect(gx - 22, gy - 30, 44, 8).fill({ color: 0x8a6844 });
+        g.rect(gx - 22, gy - 30, 44, 3).fill({ color: 0xb08d5a });
       } else if (d.kind === "praca") {
-        g.moveTo(pts[0]![0], pts[0]![1]);
-        for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
-        g.closePath().fill({ color: 0xc9a86a, alpha: 0.85 });
+        const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+        blockRect(Math.min(...xs), Math.min(...ys),
+          Math.max(...xs) - Math.min(...xs),
+          Math.max(...ys) - Math.min(...ys),
+          0xc9a86a, 0xe0c48a, 0x8a6a45, 0.9);
       } else {
         const wall = d.kind === "muralha" || d.kind === "wall" || d.kind === "muro";
-        for (let i = 1; i < pts.length; i++) {
-          const [x0, y0] = pts[i - 1]!;
-          const [x1, y1] = pts[i]!;
-          const len = Math.hypot(x1 - x0, y1 - y0);
-          const ux = (x1 - x0) / (len || 1);
-          const uy = (y1 - y0) / (len || 1);
-          // portão: trecho perto de estrada vira abertura com postes
-          const gateAt = roadPts.find(([rx, ry]) => {
-            const t = clamp(((rx - x0) * ux + (ry - y0) * uy), 0, len);
-            return Math.hypot(rx - (x0 + ux * t), ry - (y0 + uy * t)) < 20;
-          });
-          const gateT = gateAt
-            ? clamp((gateAt[0] - x0) * ux + (gateAt[1] - y0) * uy, 0, len)
-            : -999;
-          const seg = (a: number, b: number) => {
-            if (b - a < 4) return;
-            const ax = x0 + ux * a, ay = y0 + uy * a;
-            const bx = x0 + ux * b, by = y0 + uy * b;
-            g.moveTo(ax + L.sunX * 12, ay + 8).lineTo(bx + L.sunX * 12, by + 8)
-              .stroke({ width: wall ? 15 : 7, color: 0x16241a, alpha: 0.14 + L.shadowAlpha * 0.34 });
-            if (wall) {
-              g.moveTo(ax, ay).lineTo(bx, by)
-                .stroke({ width: 15, color: 0x7d8288, alpha: 1 });
-              g.moveTo(ax, ay).lineTo(bx, by)
-                .stroke({ width: 9, color: 0x9da2a8, alpha: 1 });
-              const merlons = Math.floor((b - a) / 24);
-              for (let k = 0; k <= merlons; k++) {
-                const x = lerp(ax, bx, merlons ? k / merlons : 0);
-                const y = lerp(ay, by, merlons ? k / merlons : 0);
-                g.rect(x - 5, y - 9, 10, 8).fill({ color: 0x6a6f76 });
-              }
-            } else {
-              g.moveTo(ax, ay - 4).lineTo(bx, by - 4)
-                .stroke({ width: 4, color: 0xa87e52 });
-              g.moveTo(ax, ay + 3).lineTo(bx, by + 3)
-                .stroke({ width: 4, color: 0x8a6844 });
-              const posts = Math.max(1, Math.floor((b - a) / 27));
-              for (let k = 0; k <= posts; k++) {
-                const x = lerp(ax, bx, k / posts);
-                const y = lerp(ay, by, k / posts);
-                g.rect(x - 3, y - 10, 6, 15).fill({ color: 0x6e5233 });
-                g.rect(x - 3, y - 10, 2, 15).fill({ color: 0x8a6a45 });
-              }
-            }
-          };
-          if (gateT > 14 && gateT < len - 14) {
-            seg(0, gateT - 17);
-            seg(gateT + 17, len);
-            // postes do portão + verga (sprite de portão desenhado)
-            const gx = x0 + ux * gateT, gy = y0 + uy * gateT;
-            const pxv = -uy, pyv = ux;
-            for (const side of [-1, 1]) {
-              const x = gx + pxv * 17 * side;
-              const y = gy + pyv * 17 * side;
-              g.rect(x - 5, y - 20, 10, 26).fill({ color: wall ? 0x6a6f76 : 0x5d4630 });
-              g.rect(x - 7, y - 25, 14, 7).fill({ color: 0xa84a2a });
-            }
-            g.moveTo(gx - pxv * 17, gy - pyv * 17 - 18)
-              .lineTo(gx + pxv * 17, gy + pyv * 17 - 18)
-              .stroke({ width: 6, color: 0x7d5f3c });
-          } else {
-            seg(0, len);
-          }
+        // portão: bloco perto de estrada vira abertura com postes
+        const gateCells = new Set<string>();
+        for (const [rx, ry] of roadPts) {
+          gateCells.add(`${snapBlock(rx)},${snapBlock(ry)}`);
         }
+        let gateDrawn = false;
+        blocksAlong(pts, (x, y) => fenceBlock(x, y, wall), (x, y) => {
+          const key = `${snapBlock(x)},${snapBlock(y)}`;
+          if (!gateCells.has(key)) return false;
+          if (!gateDrawn) {
+            gateDrawn = true;
+            const bx = snapBlock(x), by = snapBlock(y);
+            g.rect(bx + 1, by + 2, 9, 34).fill({ color: wall ? 0x6a6f76 : 0x5d4630 });
+            g.rect(bx + BLOCK - 10, by + 2, 9, 34)
+              .fill({ color: wall ? 0x6a6f76 : 0x5d4630 });
+            g.rect(bx, by - 6, BLOCK, 8).fill({ color: 0x8a6844 });
+          }
+          return true;
+        });
       }
     }
-    // Pontes sobre rio: tábuas + corrimão, acima da água.
-    for (const [x,y] of s.bridgePoints) {
-      g.roundRect(x-24,y-15,48,30,4).fill({color:0x8a6844});
-      for(let i=-2;i<=2;i++) g.rect(x+i*9-2,y-15,4,30).fill({color:0x6e5233});
-      g.moveTo(x-24,y-15).lineTo(x+24,y-15).stroke({width:4,color:0x5d4630});
-      g.moveTo(x-24,y+15).lineTo(x+24,y+15).stroke({width:4,color:0x5d4630});
+    // Ponte em blocos de tábua sobre a água.
+    for (const [x, y] of s.bridgePoints) {
+      const bx = snapBlock(x), by = snapBlock(y);
+      blockCell(bx, by, 0xb07a42, 0xcb9a5c, 0x5f3f1f, 1);
+      for (let i = 0; i < 4; i++) {
+        g.rect(bx + 3, by + 4 + i * 9, BLOCK - 6, 3)
+          .fill({ color: 0x6e5233, alpha: 0.9 });
+      }
+      g.rect(bx, by, BLOCK, 5).fill({ color: 0x5d4630 });
+      g.rect(bx, by + BLOCK - 5, BLOCK, 5).fill({ color: 0x5d4630 });
     }
     this.redrawDetails();
   }
@@ -1940,21 +1957,21 @@ class WorldRenderer {
         const alpha = 0.16 + 0.5 * glint * (0.35 + L.dusk + L.warm * 0.4);
         const sunTint = L.night > 0.5 ? 0xbdd4ff
           : L.dusk > 0.3 ? 0xffc98a : 0xffffff;
-        // caminho de brilho do sol: traços longos e finos
-        g.moveTo(px - 11 - glint * 7, py).lineTo(px + 7 + glint * 6, py + 3)
-          .stroke({ width: 2.4, color: sunTint, alpha });
-        g.moveTo(px - 4, py + 8).lineTo(px + 9, py + 11)
-          .stroke({ width: 1.8, color: 0xbdeaf7, alpha: alpha * 0.75 });
-        // correnteza: arco curto descendo
-        const drift = ((time * 14 + h * 40) % 18) - 9;
-        g.moveTo(px - 6, py + 14 + drift * 0.4)
-          .lineTo(px + 2, py + 17 + drift * 0.4)
-          .stroke({ width: 1.6, color: 0xd8f2ff, alpha: 0.2 + glint * 0.2 });
-        // espuma onde a água encosta na terra
+        // Brilho/correnteza em retângulos alinhados ao bloco de 40:
+        // a água também lê como grade de blocos, sem traço diagonal.
+        const bx = Math.floor(px / 40) * 40;
+        const by = Math.floor(py / 40) * 40;
+        g.rect(bx + 5, by + 9, 18 + glint * 10, 3)
+          .fill({ color: sunTint, alpha });
+        g.rect(bx + 12, by + 20, 14, 3)
+          .fill({ color: 0xbdeaf7, alpha: alpha * 0.75 });
+        const drift = Math.floor(((time * 14 + h * 40) % 18) / 6) * 6;
+        g.rect(bx + 7 + drift, by + 30, 12, 3)
+          .fill({ color: 0xd8f2ff, alpha: 0.2 + glint * 0.2 });
         if (!this.isWaterAt(px, py - 26) || !this.isWaterAt(px - 26, py)) {
           const foam = 0.3 + 0.3 * Math.sin(time * 1.8 + h * 17);
-          g.moveTo(px - 13, py - 6).lineTo(px + 12, py - 3)
-            .stroke({ width: 2.6, color: 0xffffff, alpha: Math.max(0.08, foam) });
+          g.rect(bx + 3, by + 3, 34, 3)
+            .fill({ color: 0xffffff, alpha: Math.max(0.08, foam) });
         }
       }
     }
@@ -4088,11 +4105,11 @@ export async function startRewrite(
 
   // ------------------------------------------------- ghost/seleção
   // Ghost pintado conforme a validação local (placementValidity):
-  // verde/dourado = pode, vermelho + X = não pode (chunk alheio,
+  // verde = pode, âmbar + X = não pode (chunk alheio,
   // água do worldgen, sobreposição). O toque continua indo p/ o
   // Rust, que é a autoridade final e explica a recusa.
   // Validação autoritativa do Rust (op 7) com cache por célula de
-  // 10 un.: o ghost pinta verde/vermelho pelo Rust, sem chamar a
+  // 10 un.: o ghost pinta verde/âmbar pelo Rust, sem chamar a
   // cada quadro. Enquanto a resposta não vem, usa a checagem local.
   const validateCache = new Map<string, boolean>();
   function rustValidate(type: string, x: number, y: number): boolean | null {
@@ -4151,7 +4168,9 @@ export async function startRewrite(
     const sel=rec(selected);
     if(tool==="select"&&typeof sel.x==="number"&&typeof sel.y==="number"&&!pending&&!stroke){
       const pulse=1+Math.sin(time*3.2)*0.06;
-      g.circle(sel.x,sel.y-14,44*pulse).stroke({width:3.5,color:0xe8b84a,alpha:0.95});
+      const sr=44*pulse;
+      g.rect(sel.x-sr,sel.y-14-sr,sr*2,sr*2)
+        .stroke({width:3.5,color:0xe8b84a,alpha:0.95});
     }
     // Grade/ghost SÓ durante a interação ativa de construção
     // (arrastar, confirmar, tocar ou mouse pairando com ferramenta
@@ -4160,6 +4179,8 @@ export async function startRewrite(
       screen, tool, stroke: stroke !== null, pending: pending !== null,
       pointerActive, pointerType,
       msSinceMove: performance.now() - lastPointerMoveAt,
+      pointerOverUi: pointerWorld === null && !pending && !stroke,
+      pointerInside: pointerWorld !== null || pending !== null || stroke !== null,
     });
     if (!showGhost) return;
     // Grade alinhada ao snap (40) só ao redor da interação
@@ -4180,10 +4201,13 @@ export async function startRewrite(
       for(let x=x0;x<=x1;x+=40){const major=((x%200)+200)%200===0;g.moveTo(x,y0).lineTo(x,y1).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.38:0.15});}
       for(let y=y0;y<=y1;y+=40){const major=((y%200)+200)%200===0;g.moveTo(x0,y).lineTo(x1,y).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.38:0.15});}
     }
-    const cross=(cx:number,cy:number,r:number)=>{g.moveTo(cx-r,cy-r).lineTo(cx+r,cy+r).stroke({width:5,color:0xe05a3c});g.moveTo(cx+r,cy-r).lineTo(cx-r,cy+r).stroke({width:5,color:0xe05a3c});};
+    const cross=(cx:number,cy:number,r:number)=>{g.moveTo(cx-r,cy-r).lineTo(cx+r,cy+r).stroke({width:5,color:0xf59a23});g.moveTo(cx+r,cy-r).lineTo(cx-r,cy+r).stroke({width:5,color:0xf59a23});};
     const rectPreview=(r:{x:number;y:number;w:number;h:number},ok:boolean)=>{
-      g.roundRect(r.x,r.y,Math.max(40,r.w),Math.max(40,r.h),5).fill({color:ok?0x8cc868:0xe05a3c,alpha:0.32});
-      g.roundRect(r.x,r.y,Math.max(40,r.w),Math.max(40,r.h),5).stroke({width:3.5,color:ok?0x3f7d2e:0xe05a3c,alpha:0.98});
+      for(let by=Math.floor(r.y/40)*40;by<r.y+Math.max(40,r.h);by+=40)
+        for(let bx=Math.floor(r.x/40)*40;bx<r.x+Math.max(40,r.w);bx+=40){
+          g.rect(bx,by,40,40).fill({color:ok?0x8cc868:0xf59a23,alpha:0.3});
+          g.rect(bx,by,40,40).stroke({width:2.5,color:ok?0x3f7d2e:0xb86a0a,alpha:0.98});
+        }
       if(!ok)cross(r.x+r.w/2,r.y+r.h/2,16);
     };
     if(pending){
@@ -4191,8 +4215,8 @@ export async function startRewrite(
       if(pending.points&&pending.points.length>1){
         g.moveTo(pending.points[0]![0],pending.points[0]![1]);
         for(const [x,y] of pending.points.slice(1))g.lineTo(x,y);
-        g.stroke({width:pending.kind==="road"?22:pending.kind==="wall"?15:8,color:pending.ok?(pending.kind==="road"?0xd8bc8a:0xa87e52):0xe05a3c,alpha:0.9});
-        for(const [x,y] of pending.points)g.circle(x,y,5).fill({color:pending.ok?0xe8b84a:0xe05a3c});
+        g.stroke({width:pending.kind==="road"?22:pending.kind==="wall"?15:8,color:pending.ok?(pending.kind==="road"?0xd8bc8a:0xa87e52):0xf59a23,alpha:0.9});
+        for(const [x,y] of pending.points)g.rect(x-5,y-5,10,10).fill({color:pending.ok?0xe8b84a:0xf59a23});
       }
       return;
     }
@@ -4203,8 +4227,8 @@ export async function startRewrite(
       const local=ghostCheck("build",x-w/2,y-40,w,44);const rust=rustValidate(type,x,y);
       const ok=rust===null?local.ok:rust&&local.ok;
       rectPreview({x:x-w/2,y:y-40,w,h:44},ok);
-      g.roundRect(x-w/2,y-h,w,h,6).fill({color:ok?0x8cc868:0xe05a3c,alpha:0.28});
-      g.poly([x-w*0.58,y-h*0.62,x,y-h-12,x+w*0.58,y-h*0.62]).fill({color:ok?0xc05a34:0x8a2a1e,alpha:0.5});
+      g.rect(x-w/2,y-h,w,h).fill({color:ok?0x8cc868:0xf59a23,alpha:0.28});
+      g.poly([x-w*0.58,y-h*0.62,x,y-h-12,x+w*0.58,y-h*0.62]).fill({color:ok?0xc05a34:0x8a5a1e,alpha:0.5});
     }else if(tool==="demolish"){
       const check=ghostCheck("demolish",x-40,y-40,80,80);rectPreview({x:x-40,y:y-40,w:80,h:80},check.ok);
     }
@@ -4219,8 +4243,8 @@ export async function startRewrite(
         const kind=tool==="road"?"road":"fence";
         const check=ghostCheck(kind,Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
         g.moveTo(pts[0]![0],pts[0]![1]);for(const [px,py] of pts.slice(1))g.lineTo(px,py);
-        g.stroke({width:tool==="road"?22:tool==="wall"?15:8,color:!check.ok?0xe05a3c:tool==="road"?0xd8bc8a:0xa87e52,alpha:0.9});
-        for(const [px,py] of pts)g.circle(px,py,5).fill({color:check.ok?0xe8b84a:0xe05a3c});
+        g.stroke({width:tool==="road"?22:tool==="wall"?15:8,color:!check.ok?0xf59a23:tool==="road"?0xd8bc8a:0xa87e52,alpha:0.9});
+        for(const [px,py] of pts)g.rect(px-5,py-5,10,10).fill({color:check.ok?0xe8b84a:0xf59a23});
       }
     }
   }
@@ -4254,9 +4278,9 @@ export async function startRewrite(
     }
     for(const c of world.state.claims){
       const px=sx(c.cx*CHUNK),py=sy(c.cy*CHUNK),cell=size*CHUNK/range;
-      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?1.8:1,color:c.owner==="1"?0xf07d1a:0xd97757,alpha:0.85});
+      g.rect(px,py,cell,cell).stroke({width:c.owner==="1"?1.8:1,color:c.owner==="1"?0xf59a23:0x8fa3c8,alpha:0.85});
     }
-    for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),2.6).fill({color:0xd97757}).stroke({width:1,color:0xffffff,alpha:0.9});
+    for(const st of world.state.settlements)g.circle(sx(st.x),sy(st.y),2.6).fill({color:0x8fa3c8}).stroke({width:1,color:0xffffff,alpha:0.9});
     g.circle(sx(world.state.homeX),sy(world.state.homeY),4).fill({color:0xf07d1a}).stroke({width:1.5,color:0xffffff});
     const vw=viewW()/cam.scale,vh=viewH()/(cam.scale*CAM_TILT);
     g.rect(sx(cam.x-vw/2),sy(cam.y-vh/2),vw/range*size,vh/range*size).stroke({width:1.8,color:0xffffff,alpha:0.95});
@@ -4265,8 +4289,8 @@ export async function startRewrite(
     if(bigMap){
       const close=bigMapCloseRect()!;
       const ccx=close.x+close.w/2, ccy=close.y+close.h/2;
-      g.poly([ccx-17,ccy-24,ccx+17,ccy-24,ccx+24,ccy-17,ccx+24,ccy+17,ccx+17,ccy+24,ccx-17,ccy+24,ccx-24,ccy+17,ccx-24,ccy-17]).fill({color:0x732a21,alpha:0.97});
-      g.poly([ccx-17,ccy-24,ccx+17,ccy-24,ccx+24,ccy-17,ccx+24,ccy+17,ccx+17,ccy+24,ccx-17,ccy+24,ccx-24,ccy+17,ccx-24,ccy-17]).stroke({width:2,color:0xe07a5f,alpha:0.95});
+      g.poly([ccx-17,ccy-24,ccx+17,ccy-24,ccx+24,ccy-17,ccx+24,ccy+17,ccx+17,ccy+24,ccx-17,ccy+24,ccx-24,ccy+17,ccx-24,ccy-17]).fill({color:0x232a3c,alpha:0.97});
+      g.poly([ccx-17,ccy-24,ccx+17,ccy-24,ccx+24,ccy-17,ccx+24,ccy+17,ccx+17,ccy+24,ccx-17,ccy+24,ccx-24,ccy+17,ccx-24,ccy-17]).stroke({width:2,color:0xf59a23,alpha:0.95});
       g.moveTo(ccx-9,ccy-9).lineTo(ccx+9,ccy+9)
         .stroke({width:4.5,color:0xffffff,alpha:1});
       g.moveTo(ccx+9,ccy-9).lineTo(ccx-9,ccy+9)

@@ -112,3 +112,13 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
 - Juicy: ganhos reais de recurso (+15 Ouro, +2 Madeira...) e
   "Obra pronta!" sobem sobre a capital/obra; load/novo jogo não
   disparam números. Responsivo com alvos ≥48px.
+
+## Rodada blocos/sem quadrados vermelhos (2026-12-17)
+- Ghost/grade só com ferramenta de obra ativa; inválido em âmbar (nunca
+  vermelho), seleção quadrada âmbar, fronteiras/minimapa/badge sem
+  vermelho. Carimbo `v17.12-blocos` dentro do jogo + HTML sem cache e
+  assets imutáveis com hash (aparelho não serve bundle velho).
+- Mundo em blocos de 40 alinhados à grade de construção: terreno/água
+  com chanfro por tile, plantação por célula com estágio de cultura,
+  estrada/cerca/muro/praça/ponte/fundação em células quadradas.
+  NPCs/construções e tela inicial intactos.
