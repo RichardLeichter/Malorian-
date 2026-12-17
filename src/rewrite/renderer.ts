@@ -1851,6 +1851,8 @@ export async function startRewrite(
     width: viewW(),
     height: viewH(),
     background: 0xb9c6c2, // cor da névoa: nunca buraco preto
+    backgroundAlpha: 1,
+    autoStart: true,
     preference: "webgl",
     powerPreference: "high-performance",
     antialias: resolutionFor(viewW(), viewH()) < 1.5,
@@ -1860,8 +1862,11 @@ export async function startRewrite(
   const canvas = app.canvas;
   canvas.style.position = "absolute";
   canvas.style.inset = "0";
-  canvas.style.width = "100%";
-  canvas.style.height = "100%";
+  canvas.style.display = "block";
+  // Tamanho CSS explícito em px: porcentagem contra root que ainda
+  // está assentando já colapsou o canvas p/ 0 no Chrome Android.
+  canvas.style.width = `${viewW()}px`;
+  canvas.style.height = `${viewH()}px`;
   canvas.style.touchAction = "none";
   canvas.setAttribute("aria-label", "Mapa do reino de Maloria");
   root.appendChild(canvas);
@@ -1895,6 +1900,13 @@ export async function startRewrite(
     world.world, nightGfx, world.glowWorld, dawn.container,
     weatherLayer, ui.container,
   );
+  // Home é a tela inicial: amanhecer visível desde o primeiro frame,
+  // sem depender de refreshUi/save/ticker para aparecer.
+  dawn.container.visible = true;
+  world.world.visible = false;
+  world.glowWorld.visible = false;
+  app.ticker.start();
+  app.render();
 
   // ---- inputs da criação: HTML sobreposto aos campos Pixi, vidro
   // fosco no mesmo visual; é o teclado virtual do celular que digita
@@ -2929,6 +2941,8 @@ export async function startRewrite(
     cachedSafe = null;
     // sem piscar: mesmo canvas, só backing/transform mudam
     app.renderer.resize(w, h, resolutionFor(w, h));
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
     lastNightKey = "";
     dawn.draw(w, h);
     applyCamera();
@@ -2949,6 +2963,12 @@ export async function startRewrite(
     e.preventDefault();
     ui.toast("A tela piscou — restaurando o reino…");
   });
+  canvas.addEventListener("webglcontextrestored", () => {
+    app.renderer.resize(viewW(), viewH(), resolutionFor(viewW(), viewH()));
+    dawn.draw(viewW(), viewH());
+    void refreshUi(true);
+    app.render();
+  });
 
   holder.__maloriaRewriteDestroy = () => {
     destroyed = true;
@@ -2964,9 +2984,14 @@ export async function startRewrite(
     try { app.destroy(true, { children: true }); } catch { /* já caiu */ }
   };
 
-  // Card da home com reino/objetivo reais (espiada silenciosa).
+  // Home pinta já, sem esperar save/WASM de espiada; depois o card
+  // ganha reino/objetivo reais e repinta.
+  await refreshUi(true);
+  app.render();
   await peekSavedWorld();
   await refreshUi(true);
+  app.ticker.start();
+  app.render();
   // Contrato é Promise<void>; devolver o dispose como bônus p/ o
   // main.ts conseguir limpar num re-boot no mesmo root.
   return holder.__maloriaRewriteDestroy as unknown as void;
