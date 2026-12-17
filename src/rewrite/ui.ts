@@ -103,43 +103,6 @@ export function secondsPerDay(speed: number): number {
   return speed > 0 ? DAY_LENGTH_SECONDS / speed : Infinity;
 }
 
-// ------------------------------------------------- ferramentas/ghost
-const BUILD_TOOLS = new Set([
-  "field", "road", "fence", "fence-gate", "wall", "demolish",
-  "found_daughter", "border_post",
-]);
-
-export function isBuildToolName(tool: string): boolean {
-  return tool.startsWith("build:") || BUILD_TOOLS.has(tool);
-}
-
-/**
- * Grade/ghost de construção só durante a interação ativa: prévia
- * pendente, traço arrastando, ponteiro pressionado no mapa com
- * ferramenta de obra, ou mouse pairando há pouco. Menu aberto,
- * ferramenta de selecionar/desconhecida, ponteiro sobre a UI ou
- * fora da tela nunca vazam grade no mapa.
- */
-export function ghostVisible(opts: {
-  screen: string; tool: string; stroke: boolean; pending: boolean;
-  pointerActive: boolean; pointerType: string; msSinceMove: number;
-  pointerOverUi?: boolean; pointerInside?: boolean;
-}): boolean {
-  if (opts.screen !== "game") return false;
-  if (!isBuildToolName(opts.tool)) return false;
-  // Prévia pendente é a única exceção ao ponteiro: ela já é a
-  // confirmação ativa da obra. Traço/hover/toque sobre UI, fora da
-  // tela ou sem ferramenta de obra nunca desenham grade/ghost.
-  if (opts.pending) return true;
-  if (opts.pointerOverUi === true || opts.pointerInside === false) return false;
-  if (opts.stroke) return true;
-  if (opts.pointerActive) return true;
-  return opts.pointerType === "mouse"
-    && Number.isFinite(opts.msSinceMove)
-    && opts.msSinceMove >= 0
-    && opts.msSinceMove < 2500;
-}
-
 // ------------------------------------------------------------ utils
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
@@ -2792,53 +2755,6 @@ export function randomKingName(
 
 export function randomSeedText(rng: () => number = Math.random): string {
   return `maloria-${Math.floor(rng() * 90000 + 10000)}`;
-}
-
-// ------------------------------------------ validação local do ghost
-// Espelha as regras óbvias (o Rust continua sendo a autoridade):
-// chunk reivindicado p/ obra/campo, sem sobrepor construção/campo,
-// sem água. Estrada/cerca cruzam o mapa — só trecho curto é inválido.
-
-export interface PlacementCheck {
-  kind: "build" | "field" | "road" | "fence" | "demolish";
-  x: number; y: number; w: number; h: number;
-  claimed: boolean | null;
-  water: boolean;
-  obstacles: { x: number; y: number; w: number; h: number }[];
-  hasTarget?: boolean;
-}
-
-export interface PlacementValidity { ok: boolean; reason: string }
-
-export function placementValidity(c: PlacementCheck): PlacementValidity {
-  if (c.kind === "demolish") {
-    return c.hasTarget
-      ? { ok: true, reason: "" }
-      : { ok: false, reason: "Nada para demolir aqui." };
-  }
-  if (c.kind === "road" || c.kind === "fence") {
-    return Math.max(c.w, c.h) >= 24
-      ? { ok: true, reason: "" }
-      : { ok: false, reason: "Arraste um trecho maior." };
-  }
-  if (c.kind === "field" && (c.w < 36 || c.h < 36)) {
-    return { ok: false, reason: "Campo pequeno demais — arraste mais." };
-  }
-  if (c.claimed === false) {
-    return {
-      ok: false,
-      reason: "Só constrói em chunk reivindicado — abra estrada até lá.",
-    };
-  }
-  if (c.water) {
-    return { ok: false, reason: "Água aqui — escolha terra firme." };
-  }
-  const overlap = c.obstacles.some((o) =>
-    c.x < o.x + o.w && c.x + c.w > o.x && c.y < o.y + o.h && c.y + c.h > o.y);
-  if (overlap) {
-    return { ok: false, reason: "Já há uma construção ou campo aí." };
-  }
-  return { ok: true, reason: "" };
 }
 
 // ------------------------------------------------------ tela inicial

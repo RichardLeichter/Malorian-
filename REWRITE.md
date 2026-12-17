@@ -122,3 +122,10 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
   com chanfro por tile, plantação por célula com estágio de cultura,
   estrada/cerca/muro/praça/ponte/fundação em células quadradas.
   NPCs/construções e tela inicial intactos.
+
+## Rodada sem ghost (2026-12-17)
+- Ghost e grade de construção removidos por completo, em todos os
+  estados, inclusive arrastando: sem camada, sem função de desenho,
+  sem prévia/seleção quadrada no mapa. Construção é toque/desenho
+  direto com confirmação em painel e validação/motivo/custo do
+  Rust (op 7). Tela inicial, NPCs e construções intactos.

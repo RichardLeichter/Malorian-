@@ -64,7 +64,6 @@ import {
   createNodes,
   DAY_LENGTH_SECONDS,
   dayPhaseForHour,
-  ghostVisible,
   homeNodes,
   hourForDayPhase,
   secondsPerDay,
@@ -74,7 +73,6 @@ import {
   isBuildCardNode,
   isResourceChipNode,
   isSidePanelNode,
-  placementValidity,
   tooltipTextForNode,
   randomKingName,
   randomKingdomName,
@@ -814,8 +812,8 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
 });
 
 
-// ---------------------------------- interface: amanhecer/criação/ghost
-describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bioma)", () => {
+// ---------------------------------- interface: amanhecer/criação
+describe("interface Pixi (amanhecer, criação, sistema visual limpo, bioma)", () => {
   const vp = (w: number, h: number): ViewportInfo => ({
     w, h, dpr: 2, mobile: w < 700, tablet: w >= 700 && w < 1200,
     safe: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -937,31 +935,6 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     }
   });
 
-  it("ghost: válido só em chunk seu, terra firme, sem sobrepor", () => {
-    const base = {
-      kind: "build" as const, x: 0, y: 0, w: 56, h: 40,
-      claimed: true, water: false, obstacles: [],
-    };
-    expect(placementValidity(base).ok).toBe(true);
-    expect(placementValidity({ ...base, claimed: false }).ok).toBe(false);
-    expect(placementValidity({ ...base, water: true }).reason).toContain("Água");
-    expect(placementValidity({
-      ...base, obstacles: [{ x: 20, y: 10, w: 56, h: 40 }],
-    }).ok).toBe(false);
-    expect(placementValidity({
-      ...base, obstacles: [{ x: 200, y: 200, w: 56, h: 40 }],
-    }).ok).toBe(true);
-    expect(placementValidity({
-      ...base, kind: "field", w: 20, h: 80,
-    }).ok).toBe(false);
-    expect(placementValidity({
-      ...base, kind: "road", w: 400, h: 10, claimed: false, water: true,
-    }).ok).toBe(true); // estrada expande: cruza névoa/água
-    expect(placementValidity({
-      ...base, kind: "demolish", hasTarget: false,
-    }).ok).toBe(false);
-  });
-
   it("bioma do worldgen vira tile/árvore sem fórmula paralela", () => {
     const climate = { elev: 0.5, moisture: 0.5, temp: 0.5 };
     expect(tileForBiome("oceano", climate, 0, 0.5).kind).toBe("agua");
@@ -1004,23 +977,25 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(clockLabel(22.5)).toContain("noite");
   });
 
-  it("ghost/grade só durante a interação (sem quadrado vermelho vazando)", () => {
-    const base = {
-      screen: "game", tool: "fence", stroke: false, pending: false,
-      pointerActive: false, pointerType: "touch", msSinceMove: 99999,
-    };
-    expect(ghostVisible(base)).toBe(false);
-    expect(ghostVisible({ ...base, stroke: true })).toBe(true);
-    expect(ghostVisible({ ...base, pending: true })).toBe(true);
-    expect(ghostVisible({ ...base, pointerActive: true })).toBe(true);
-    expect(ghostVisible({
-      ...base, pointerType: "mouse", msSinceMove: 100,
-    })).toBe(true);
-    expect(ghostVisible({
-      ...base, pointerType: "mouse", msSinceMove: 9000,
-    })).toBe(false);
-    expect(ghostVisible({ ...base, screen: "build", stroke: true })).toBe(false);
-    expect(ghostVisible({ ...base, tool: "select", pointerActive: true })).toBe(false);
+  it("sem ghost nem grade em nenhum estado, inclusive arrastando", () => {
+    const renderer = readFileSync(
+      join(repoRoot, "src/rewrite/renderer.ts"), "utf8",
+    );
+    const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
+    for (const src of [renderer, ui]) {
+      expect(src.toLowerCase()).not.toContain("ghost");
+      expect(src).not.toContain("rectPreview");
+      expect(src).not.toContain("placementValidity");
+    }
+    // Construção sem prévia desenhada: toque/desenho direto,
+    // confirmação em painel com validação/motivo do Rust (op 7).
+    expect(renderer).toContain("pendingNodes");
+    expect(renderer).toContain("selection-confirm");
+    expect(renderer).toContain("validatePending");
+    expect(renderer).toContain("host.call(7");
+    expect(renderer).toContain("build_confirm");
+    expect(renderer).toContain("finishStroke");
+    expect(renderer).toContain("tapWorld");
   });
 
   it("contratos de fonte: sem prompt, cena cinematográfica Pixi, bioma do worldgen", () => {
@@ -1034,7 +1009,6 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(renderer).toContain("worldgenBiomeAt");
     expect(renderer).toContain("worldgenRiverAt");
     expect(renderer).toContain("seedHashNum");
-    expect(renderer).toContain("placementValidity");
     // idioma Dungeons: quase preto chanfrado, borda clara fina,
     // laranja selecionado, verde confirmar, texto maiúsculo espaçado
     expect(ui).toContain("drawDungeonsButton");
@@ -1062,29 +1036,13 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(renderer).toContain("drawMinimap");
     expect(renderer).toContain("setting:quality");
     expect(renderer).toContain("DAY_LENGTH_SECONDS");
-    expect(renderer).toContain("ghostVisible");
+    expect(renderer.toLowerCase()).not.toContain("ghost");
     expect(renderer).toContain("foundation(");
     expect(renderer).not.toContain("0.5; // 1 dia a cada 2s");
   });
 });
 
 describe("rodada economia/interface/overlays", () => {
-  it("ghost nunca vaza fora do jogo nem com ferramenta inválida", () => {
-    const base = {
-      screen: "game", tool: "fence", stroke: true, pending: false,
-      pointerActive: true, pointerType: "touch", msSinceMove: 0,
-    };
-    for (const screen of ["home", "create", "build", "kingdom", "world",
-      "cards", "more", "settings", "economy", "summary"]) {
-      expect(ghostVisible({ ...base, screen })).toBe(false);
-      expect(ghostVisible({ ...base, screen, pending: true })).toBe(false);
-    }
-    expect(ghostVisible({ ...base, tool: "select" })).toBe(false);
-    expect(ghostVisible({ ...base, tool: "desconhecida" })).toBe(false);
-    expect(ghostVisible({ ...base, pointerOverUi: true, stroke: false })).toBe(false);
-    expect(ghostVisible({ ...base, pointerInside: false, stroke: false })).toBe(false);
-  });
-
   it("mapa grande fecha por X, fora, Esc e voltar; economia acessível", () => {
     const renderer = readFileSync(join(repoRoot, "src/rewrite/renderer.ts"), "utf8");
     const game = readFileSync(join(repoRoot, "rust/src/game.rs"), "utf8");
@@ -1154,17 +1112,17 @@ describe("rodada UI 10 pontos (barra, dock, painel lateral, badges, tooltips)", 
 
 
 describe("rodada blocos/sem quadrados vermelhos", () => {
-  it("ghost pendente sem ferramenta de obra não vaza; versão carimbada", () => {
-    const base = {
-      screen: "game", tool: "select", stroke: false, pending: true,
-      pointerActive: false, pointerType: "touch", msSinceMove: 0,
-    };
-    expect(ghostVisible(base)).toBe(false);
-    expect(ghostVisible({ ...base, tool: "field" })).toBe(true);
+  it("sem ghost/grade/prévia no mapa; versão carimbada", () => {
+    const renderer = readFileSync(join(repoRoot, "src/rewrite/renderer.ts"), "utf8");
+    const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
+    for (const src of [renderer, ui]) {
+      expect(src.toLowerCase()).not.toContain("ghost");
+    }
+    expect(renderer).not.toContain("Grade 40");
     expect(BUILD_VERSION).toContain("blocos");
   });
 
-  it("mundo/UI sem vermelho de ghost e tudo em bloco de 40", () => {
+  it("mundo/UI sem vermelho de prévia e tudo em bloco de 40", () => {
     const renderer = readFileSync(join(repoRoot, "src/rewrite/renderer.ts"), "utf8");
     const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
     const textures = readFileSync(join(repoRoot, "src/rewrite/textures.ts"), "utf8");
@@ -1181,7 +1139,7 @@ describe("rodada blocos/sem quadrados vermelhos", () => {
     expect(renderer).toContain("roadBlock");
     expect(renderer).toContain("fenceBlock");
     expect(renderer).toContain("Planta\u00e7\u00e3o em blocos");
-    expect(renderer).toContain("pointerOverUi:");
+    expect(renderer).not.toContain("pointerOverUi");
     expect(textures).toContain("Chanfro de BLOCO em todo material");
     expect(ui).toContain("__version");
     expect(index).toContain("maloria-build");

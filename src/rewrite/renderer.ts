@@ -5,7 +5,7 @@
 // hora com grade de cor + vinheta cinematográfica, névoa em degradê
 // orgânico, partículas ambiente (pólen/folhas/vagalumes/chuva/neve),
 // água com brilho de sol e correnteza, câmera suave com inércia,
-// leve inclinação e dolly cinematográfico (grade/construção
+// leve inclinação e dolly cinematográfico (construção
 // intactas: screenToWorld inverte a inclinação), tela inicial e
 // criação cinematográficas em parallax sobre a UI existente,
 // transições suaves, feedback de clique/construção/contratação,
@@ -31,8 +31,8 @@ import {
 } from "./textures";
 import {
   RewriteUi, createNodes, dayPhaseForHour, emergencyHudNodes,
-  ghostVisible, homeNodes, hourForDayPhase, isMenuScreen,
-  nextStepText, placementValidity, randomKingName, randomKingdomName,
+  homeNodes, hourForDayPhase, isMenuScreen,
+  nextStepText, randomKingName, randomKingdomName,
   randomSeedText, DAY_LENGTH_SECONDS,
   type CreateDraft, type UiNode, type ViewportInfo,
 } from "./ui";
@@ -74,7 +74,7 @@ function hashString(s: string): number {
 
 // ------------------------------------------------------- constantes
 const CHUNK = 320; // unidades de mundo por chunk (igual ao jogo)
-const TILE = 40; // bloco do mundo = grade de construção (40)
+const TILE = 40; // bloco do mundo (40)
 const BAKE_PX = 320; // canvas do chunk assado (1px/unidade)
 const CHUNK_CACHE_CAP = 96;
 const BAKE_PER_FRAME = 3;
@@ -558,7 +558,6 @@ class WorldRenderer {
   private detailGfx = new Graphics();
   private labelLayer = new Container();
   private fogLayer = new Container();
-  readonly ghostGfx = new Graphics();
   private chunks = new Map<string, ChunkEntry>();
   private freeSprites: Sprite[] = [];
   private buildingPool: BuildingSprite[] = [];
@@ -608,8 +607,7 @@ class WorldRenderer {
   constructor(private atlas: TileAtlas) {
     this.world.addChild(
       this.terrainLayer, this.groundGfx, this.waterGfx,
-      this.buildingLayer, this.detailGfx, this.labelLayer,
-      this.fogLayer, this.ghostGfx,
+      this.buildingLayer, this.detailGfx, this.labelLayer, this.fogLayer,
     );
     this.buildingLayer.addChild(this.buildingSprites);
     this.shadowPool = makePool(this.buildingLayer, 430, atlas.util.shadow);
@@ -1236,7 +1234,7 @@ class WorldRenderer {
       }
     }
 
-    // Mundo em BLOCOS de 40 (mesma grade da construção): fundação,
+    // Mundo em BLOCOS de 40: fundação,
     // campo/plantação, estrada, cerca, muro, praça e ponte são
     // células quadradas com chanfro luz/sombra e textura própria
     // por bloco — nada de retângulo arredondado ou faixa contínua.
@@ -2904,9 +2902,9 @@ export async function startRewrite(
 
   // ---- overlays nunca prendem o jogador -------------------------
   // Toda saída de estado (menu, configurações, mapa grande, home,
-  // criação) cancela a interação de construção: grade/ghost/
-  // quadrado vermelho só existem DURANTE a interação ativa no
-  // mapa do jogo. Fechar overlay: X desenhado, toque fora, Esc e
+  // criação) cancela a interação de construção. Construção não
+  // desenha prévia nenhuma no mapa: toque/desenho direto e a
+  // confirmação/validação/motivo ficam só no painel. Fechar overlay: X desenhado, toque fora, Esc e
   // botão voltar (sentinela no history p/ o popstate fechar o
   // overlay em vez de sair do jogo).
   let lastUiNodes: UiNode[] = [];
@@ -2932,15 +2930,12 @@ export async function startRewrite(
     stroke = null;
     strokeStart = null;
     pointerWorld = null;
-    pointerActive = false;
     if (resetTool) tool = "select";
-    world.ghostGfx.clear();
   }
   function closeBigMap(fromPop = false): void {
     if (!bigMap) return;
     bigMap = false;
     minimapGfx.clear();
-    world.ghostGfx.clear();
     if (fromPop) overlayHistoryArmed = false;
     else if (screen === "game" && !pending) disarmOverlayHistory();
   }
@@ -3099,7 +3094,7 @@ export async function startRewrite(
   // Suave com inércia e leve inclinação (scaleY): o alvo (camT)
   // recebe a entrada, a câmera exibida (cam) persegue com
   // amortecimento exponencial. screenToWorld inverte inclinação e
-  // escala da câmera EXIBIDA — grade/construção batem com o pixel.
+  // escala da câmera EXIBIDA — construção bate com o pixel.
   const cam = { x: 700, y: 520, scale: 0.9 };
   const camT = { x: 700, y: 520, scale: 0.9 };
   const camVel = { x: 0, y: 0 };
@@ -3532,7 +3527,7 @@ export async function startRewrite(
       found_daughter: "Toque num chunk seu para fundar a cidade-filha.",
       border_post: "Toque dentro do seu território para erguer o posto.",
     };
-    ui.toast((hints[tool] ?? "Toque no mapa para construir.")+" Grade 40: confirme ou cancele.");
+    ui.toast((hints[tool] ?? "Toque no mapa para construir.")+" Confirme ou cancele no painel.");
   }
 
   function pendingNodes(vp: ViewportInfo): UiNode[] {
@@ -3688,7 +3683,6 @@ export async function startRewrite(
         return;
       case "deselect":
         selected = null;
-        world.ghostGfx.clear();
         await refreshUi(true);
         return;
       case "page":
@@ -3779,9 +3773,6 @@ export async function startRewrite(
   let pinchDist = 0;
   let pinchActive=false;
   let pointerWorld: [number, number] | null = null;
-  let pointerActive = false;
-  let pointerType = "";
-  let lastPointerMoveAt = 0;
   let stroke: [number, number][] | null = null;
   let strokeStart: [number, number] | null = null;
 
@@ -3823,15 +3814,15 @@ export async function startRewrite(
     const b=nearestBuilding(rawX,rawY);
     const f=world.state.fields.find(fd=>rawX>=fd.x&&rawX<=fd.x+fd.w&&rawY>=fd.y&&rawY<=fd.y+fd.h);
     const biome=world.biomeAtPoint(rawX,rawY);
-    selected=b?{kind:"building",id:Number(b.id),type:b.type,x:b.x,y:b.y,label:`${b.type} · nível ${b.level}`,desc:b.built<1?`Em obra: ${Math.round(b.built*100)}%. Construtores trabalham todo dia.`:`Pronta e trabalhando. Bioma: ${biome}.`,detail:`Posição (${Math.round(b.x)}, ${Math.round(b.y)}) · grade 40 · toque Demolir para remover com reembolso parcial.`}
+    selected=b?{kind:"building",id:Number(b.id),type:b.type,x:b.x,y:b.y,label:`${b.type} · nível ${b.level}`,desc:b.built<1?`Em obra: ${Math.round(b.built*100)}%. Construtores trabalham todo dia.`:`Pronta e trabalhando. Bioma: ${biome}.`,detail:`Posição (${Math.round(b.x)}, ${Math.round(b.y)}) · toque Demolir para remover com reembolso parcial.`}
       :f?{kind:"field",id:f.id,x:f.x+f.w/2,y:f.y+f.h/2,label:`Campo de ${f.crop||"cultura"}`,desc:`Crescimento ${Math.round(f.growth*100)}% · ${f.stage}. Bioma: ${biome}.`,detail:`Área ${Math.round(f.w)}×${Math.round(f.h)} · agricultores cuidam e colhem.`}
-      :{kind:"place",x:snap(rawX),y:snap(rawY),label:`Terreno · ${biome}`,desc:world.isWaterAt(rawX,rawY)?"Água: pescador trabalha na margem; estrada vira ponte sobre rio, oceano não.":"Terra firme. Use Construir com grade e confirmação.",detail:`Chunk (${Math.floor(rawX/CHUNK)}, ${Math.floor(rawY/CHUNK)}) · posição (${snap(rawX)}, ${snap(rawY)})`};
+      :{kind:"place",x:snap(rawX),y:snap(rawY),label:`Terreno · ${biome}`,desc:world.isWaterAt(rawX,rawY)?"Água: pescador trabalha na margem; estrada vira ponte sobre rio, oceano não.":"Terra firme. Use Construir e confirme no painel.",detail:`Chunk (${Math.floor(rawX/CHUNK)}, ${Math.floor(rawY/CHUNK)}) · posição (${snap(rawX)}, ${snap(rawY)})`};
     await refreshUi(true);
   }
 
   async function finishStroke(): Promise<void> {
     if(!stroke||!strokeStart||!state||screen!=="game"||bigMap){
-      stroke=null;strokeStart=null;world.ghostGfx.clear();return;
+      stroke=null;strokeStart=null;return;
     }
     const pts=stroke.map(([x,y])=>snapPt(x,y)).filter((pt,i,a)=>i===0||pt[0]!==a[i-1]![0]||pt[1]!==a[i-1]![1]);
     const start=snapPt(strokeStart[0],strokeStart[1]);
@@ -3843,7 +3834,7 @@ export async function startRewrite(
       setPending({kind:"field",label:`Demarcar campo ${w}×${h}`,args:{crop:"trigo",x:x0+w/2,y:y0+h/2,w,h},rect:{x:x0,y:y0,w,h},ok:true,reason:"Conferindo fertilidade, água e sobreposição…"});
       return;
     }
-    if(pts.length<2){disarmOverlayHistory();ui.toast("Arraste um trecho maior na grade.");return;}
+    if(pts.length<2){disarmOverlayHistory();ui.toast("Arraste um trecho maior.");return;}
     const kind=tool==="road"?"road":tool==="wall"?"wall":"fence";
     const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
     setPending({kind,label:kind==="road"?"Abrir estrada/ponte neste traço?":kind==="wall"?"Levantar muro neste traço?":"Levantar cerca neste traço?",args:{gate:tool==="fence-gate",points:pts,path:pts.map(([x,y])=>({x,y}))},points:pts,rect:{x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys)},ok:true,reason:"Conferindo traço, água e custo…"});
@@ -3869,7 +3860,6 @@ export async function startRewrite(
         closeBigMap();
         void refreshUi(true);
       }
-      pointerActive = false;
       pointerWorld = null;
       return;
     }
@@ -3883,12 +3873,8 @@ export async function startRewrite(
         && inRect(x, y, n));
       pointerWorld = null;
       if (inside || isDawnScreen()) {
-        pointerActive = false;
         return;
       }
-      pointerActive = true;
-      pointerType = e.pointerType || "";
-      lastPointerMoveAt = performance.now();
       canvas.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x, y });
       dragMoved = 0;
@@ -3905,13 +3891,9 @@ export async function startRewrite(
     }
     // Painel de confirmação/HUD: toque no painel não é toque no mundo.
     if (lastUiNodes.some((n) => n.kind === "panel" && inRect(x, y, n))) {
-      pointerActive = false;
       pointerWorld = null;
       return;
     }
-    pointerActive = true;
-    pointerType = e.pointerType || "";
-    lastPointerMoveAt = performance.now();
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x, y });
     dragMoved = 0;
@@ -3920,7 +3902,7 @@ export async function startRewrite(
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinchDist = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-      pinchActive=true; // pinça preserva desenho/preview pendente
+      pinchActive=true; // pinça preserva o traço
     } else if (isStrokeTool() && state && screen === "game" && !bigMap) {
       const snapped=snapPt(pointerWorld[0],pointerWorld[1]);
       stroke=[snapped];strokeStart=snapped;pending=null;
@@ -3929,12 +3911,12 @@ export async function startRewrite(
 
   canvas.addEventListener("pointermove", (e) => {
     if (bigMap) {
-      pointerWorld = null; // hover não acende ghost atrás de overlay
+      pointerWorld = null;
       return;
     }
     if (screen !== "game") {
       // Arrastar fora do painel lateral move a câmera (reino vivo
-      // ao fundo), sem acender ghost nem construir atrás do menu.
+      // ao fundo), sem construir atrás do menu.
       pointerWorld = null;
       const prevMenu = pointers.get(e.pointerId);
       if (!prevMenu || isDawnScreen()) return;
@@ -3952,8 +3934,6 @@ export async function startRewrite(
       }
       return;
     }
-    pointerType = e.pointerType || pointerType;
-    lastPointerMoveAt = performance.now();
     const [x, y] = canvasPos(e);
     const mini = minimapRect();
     pointerWorld = ui.hitTest(x, y)
@@ -4006,8 +3986,9 @@ export async function startRewrite(
   });
 
   const endPointer = (e: PointerEvent) => {
-    pointerActive = false;
-    if (e.pointerType !== "mouse") pointerWorld = null;
+    // Soltou/cancelou: nada fica desenhado no mapa; a
+    // confirmação/validação/motivo ficam só no painel.
+    pointerWorld = null;
     const wasStroke = stroke !== null;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchDist = 0;
@@ -4036,9 +4017,7 @@ export async function startRewrite(
   canvas.addEventListener("pointerup", endPointer);
   canvas.addEventListener("pointercancel", endPointer);
   canvas.addEventListener("pointerleave", () => {
-    pointerActive = false;
     pointerWorld = null;
-    world.ghostGfx.clear();
   });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
@@ -4102,152 +4081,6 @@ export async function startRewrite(
   };
   window.addEventListener("keydown", onKey);
   window.addEventListener("popstate", onPopState);
-
-  // ------------------------------------------------- ghost/seleção
-  // Ghost pintado conforme a validação local (placementValidity):
-  // verde = pode, âmbar + X = não pode (chunk alheio,
-  // água do worldgen, sobreposição). O toque continua indo p/ o
-  // Rust, que é a autoridade final e explica a recusa.
-  // Validação autoritativa do Rust (op 7) com cache por célula de
-  // 10 un.: o ghost pinta verde/âmbar pelo Rust, sem chamar a
-  // cada quadro. Enquanto a resposta não vem, usa a checagem local.
-  const validateCache = new Map<string, boolean>();
-  function rustValidate(type: string, x: number, y: number): boolean | null {
-    const key = `${type}:${Math.round(x / 10)}:${Math.round(y / 10)}:${world.state.totalDays}`;
-    const hit = validateCache.get(key);
-    if (hit !== undefined) return hit;
-    if (validateCache.size > 400) validateCache.clear();
-    validateCache.set(key, true); // placeholder otimista até responder
-    void host.call(7, { state, type, x, y })
-      .then((r: any) => { validateCache.set(key, r?.ok === true); })
-      .catch(() => { validateCache.delete(key); });
-    return null;
-  }
-  function ghostCheck(
-    kind: "build" | "field" | "road" | "fence" | "demolish",
-    x: number, y: number, w: number, h: number,
-  ) {
-    const s = world.state;
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    let claimed: boolean | null = null;
-    if (s.claims.length > 0) {
-      const key = s.chunkKeyAt(cx, cy);
-      claimed = s.claims.some((c) =>
-        `${c.cx},${c.cy}` === key
-        && (c.owner === "1" || c.owner === "coroa"
-          || c.owner === "player" || c.owner === s.kingdomName));
-    }
-    const insetX = Math.min(14, w / 4);
-    const insetY = Math.min(14, h / 4);
-    const water = world.isWaterAt(cx, cy)
-      || world.isWaterAt(x + insetX, y + insetY)
-      || world.isWaterAt(x + w - insetX, y + insetY)
-      || world.isWaterAt(x + insetX, y + h - insetY)
-      || world.isWaterAt(x + w - insetX, y + h - insetY);
-    const obstacles = [
-      ...s.buildings.map((b) => {
-        const [bw] = buildingSize(b.type, b.level);
-        return { x: b.x - bw / 2, y: b.y - 34, w: bw, h: 40 };
-      }),
-      ...s.fields.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h })),
-    ];
-    return placementValidity({
-      kind, x, y, w, h, claimed, water, obstacles,
-      hasTarget: kind === "demolish"
-        ? nearestBuilding(cx, cy) !== null : undefined,
-    });
-  }
-
-  function drawGhost(time: number): void {
-    const g=world.ghostGfx;g.clear();
-    // Portão único e estrito: fora do mapa do jogo (HUD é o jogo;
-    // menu, configurações, mapa grande, home, criação não são)
-    // nada de grade/ghost/seleção — nem resíduo de quadro anterior.
-    if(screen!=="game"||bigMap||!state) return;
-    const sel=rec(selected);
-    if(tool==="select"&&typeof sel.x==="number"&&typeof sel.y==="number"&&!pending&&!stroke){
-      const pulse=1+Math.sin(time*3.2)*0.06;
-      const sr=44*pulse;
-      g.rect(sel.x-sr,sel.y-14-sr,sr*2,sr*2)
-        .stroke({width:3.5,color:0xe8b84a,alpha:0.95});
-    }
-    // Grade/ghost SÓ durante a interação ativa de construção
-    // (arrastar, confirmar, tocar ou mouse pairando com ferramenta
-    // de obra). Ferramenta selecionar nunca acende grade.
-    const showGhost = isBuildTool() && ghostVisible({
-      screen, tool, stroke: stroke !== null, pending: pending !== null,
-      pointerActive, pointerType,
-      msSinceMove: performance.now() - lastPointerMoveAt,
-      pointerOverUi: pointerWorld === null && !pending && !stroke,
-      pointerInside: pointerWorld !== null || pending !== null || stroke !== null,
-    });
-    if (!showGhost) return;
-    // Grade alinhada ao snap (40) só ao redor da interação
-    // (ponteiro/traço/confirmação), nunca a tela inteira: contida
-    // visualmente e mais barata de desenhar a cada quadro.
-    const focus: [number, number] | null = pending?.rect
-      ? [pending.rect.x + pending.rect.w / 2, pending.rect.y + pending.rect.h / 2]
-      : stroke && stroke.length
-        ? stroke[stroke.length - 1]!
-        : pointerWorld;
-    if(focus){
-      const R=340;
-      const vw=viewW()/cam.scale,vh=viewH()/(cam.scale*CAM_TILT);
-      const x0=Math.max(Math.floor((cam.x-vw/2)/40)*40,Math.floor((focus[0]-R)/40)*40);
-      const x1=Math.min(cam.x+vw/2,focus[0]+R);
-      const y0=Math.max(Math.floor((cam.y-vh/2)/40)*40,Math.floor((focus[1]-R)/40)*40);
-      const y1=Math.min(cam.y+vh/2,focus[1]+R);
-      for(let x=x0;x<=x1;x+=40){const major=((x%200)+200)%200===0;g.moveTo(x,y0).lineTo(x,y1).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.38:0.15});}
-      for(let y=y0;y<=y1;y+=40){const major=((y%200)+200)%200===0;g.moveTo(x0,y).lineTo(x1,y).stroke({width:major?2:1,color:major?0xe8b84a:0xffffff,alpha:major?0.38:0.15});}
-    }
-    const cross=(cx:number,cy:number,r:number)=>{g.moveTo(cx-r,cy-r).lineTo(cx+r,cy+r).stroke({width:5,color:0xf59a23});g.moveTo(cx+r,cy-r).lineTo(cx-r,cy+r).stroke({width:5,color:0xf59a23});};
-    const rectPreview=(r:{x:number;y:number;w:number;h:number},ok:boolean)=>{
-      for(let by=Math.floor(r.y/40)*40;by<r.y+Math.max(40,r.h);by+=40)
-        for(let bx=Math.floor(r.x/40)*40;bx<r.x+Math.max(40,r.w);bx+=40){
-          g.rect(bx,by,40,40).fill({color:ok?0x8cc868:0xf59a23,alpha:0.3});
-          g.rect(bx,by,40,40).stroke({width:2.5,color:ok?0x3f7d2e:0xb86a0a,alpha:0.98});
-        }
-      if(!ok)cross(r.x+r.w/2,r.y+r.h/2,16);
-    };
-    if(pending){
-      if(pending.rect)rectPreview(pending.rect,pending.ok);
-      if(pending.points&&pending.points.length>1){
-        g.moveTo(pending.points[0]![0],pending.points[0]![1]);
-        for(const [x,y] of pending.points.slice(1))g.lineTo(x,y);
-        g.stroke({width:pending.kind==="road"?22:pending.kind==="wall"?15:8,color:pending.ok?(pending.kind==="road"?0xd8bc8a:0xa87e52):0xf59a23,alpha:0.9});
-        for(const [x,y] of pending.points)g.rect(x-5,y-5,10,10).fill({color:pending.ok?0xe8b84a:0xf59a23});
-      }
-      return;
-    }
-    if(!pointerWorld)return;
-    const [rawX,rawY]=pointerWorld;const [x,y]=isBuildTool()?snapPt(rawX,rawY):[rawX,rawY];
-    if(tool.startsWith("build:")){
-      const type=tool.slice(6);const [w,h]=buildingSize(type,1);
-      const local=ghostCheck("build",x-w/2,y-40,w,44);const rust=rustValidate(type,x,y);
-      const ok=rust===null?local.ok:rust&&local.ok;
-      rectPreview({x:x-w/2,y:y-40,w,h:44},ok);
-      g.rect(x-w/2,y-h,w,h).fill({color:ok?0x8cc868:0xf59a23,alpha:0.28});
-      g.poly([x-w*0.58,y-h*0.62,x,y-h-12,x+w*0.58,y-h*0.62]).fill({color:ok?0xc05a34:0x8a5a1e,alpha:0.5});
-    }else if(tool==="demolish"){
-      const check=ghostCheck("demolish",x-40,y-40,80,80);rectPreview({x:x-40,y:y-40,w:80,h:80},check.ok);
-    }
-    if(stroke&&stroke.length){
-      const pts=stroke.map(([px,py])=>snapPt(px,py));
-      if(tool==="field"&&strokeStart){
-        const end=pts[pts.length-1]!;const x0=Math.min(strokeStart[0],end[0]),y0=Math.min(strokeStart[1],end[1]);
-        const w=clamp(Math.abs(end[0]-strokeStart[0]),80,200),h=clamp(Math.abs(end[1]-strokeStart[1]),80,160);
-        rectPreview({x:x0,y:y0,w,h},ghostCheck("field",x0,y0,w,h).ok);
-      }else{
-        const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
-        const kind=tool==="road"?"road":"fence";
-        const check=ghostCheck(kind,Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
-        g.moveTo(pts[0]![0],pts[0]![1]);for(const [px,py] of pts.slice(1))g.lineTo(px,py);
-        g.stroke({width:tool==="road"?22:tool==="wall"?15:8,color:!check.ok?0xf59a23:tool==="road"?0xd8bc8a:0xa87e52,alpha:0.9});
-        for(const [px,py] of pts)g.rect(px-5,py-5,10,10).fill({color:check.ok?0xe8b84a:0xf59a23});
-      }
-    }
-  }
 
   function drawMinimap(): void {
     const g=minimapGfx;g.clear();
@@ -4430,9 +4263,8 @@ export async function startRewrite(
 
     if (isDawnScreen()) {
       // Amanhecer: só chama das tochas + clima leve; mundo dorme
-      // (sem assar chunk nem entidade atrás do menu). Ghost e
-      // minimapa são apagados p/ não sobrar resíduo sobre a home.
-      world.ghostGfx.clear();
+      // (sem assar chunk nem entidade atrás do menu). Minimapa
+      // apagado p/ não sobrar resíduo sobre a home.
       minimapGfx.clear();
       dawn.update(elapsed);
       updateWeather(dt, elapsed, light);
@@ -4452,7 +4284,6 @@ export async function startRewrite(
     );
     drawMinimap();
     world.updateWater(elapsed, cam.scale, viewX, viewY, viewWorldW, viewWorldH);
-    drawGhost(elapsed);
     updateWeather(dt, elapsed, light);
     drawFloats(dt);
     ui.update(now);
