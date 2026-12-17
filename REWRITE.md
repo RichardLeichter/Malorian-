@@ -27,3 +27,16 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
 - NPC anda em órbita de âncoras, sem pathfinding; animal perto do curral.
 - Cercado fechado é heurística de área; sem checagem de sobreposição.
 - Balanceamento e fluidez no aparelho ainda não confirmados.
+
+## Rodada 2026-12-17 (tempo, moradores, terrenos)
+- Dia/noite: 1 dia = 600s reais em 1x (x4=150s, x12=50s, x30=20s);
+  relógio HH:MM + fase na HUD; estação = 30 dias.
+- Moradores: crescimento é contratar (`hire`, ouro+comida+moradia
+  livre; especialista exige o prédio do ofício). 12 ofícios com
+  função real, atribuição automática/manual, salários diários,
+  nascimentos lentos. Menu Reino e moradores.
+- Grade/ghost só durante a interação (arrastar/confirmar/tocar/
+  mouse pairando); fora disso o mapa fica limpo.
+- Terrenos: fundação de terra batida com pedras e caminho, campos
+  com borda natural, margem de rio com areia/junco, clareira sem
+  árvore invadindo obra/campo/estrada.

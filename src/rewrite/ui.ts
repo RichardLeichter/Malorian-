@@ -71,6 +71,47 @@ const PANEL_DARK = 0x142118;
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 const MIN_TOUCH = 48;
 
+/** Ciclo dia/noite: 10 minutos reais em 1x (600s). */
+export const DAY_LENGTH_SECONDS = 600;
+export const DAY_START_HOUR = 7;
+/** Fração do dia (0 = amanhecer 07:00) -> hora do relógio. */
+export function hourForDayPhase(phase: number): number {
+  return (DAY_START_HOUR + ((phase % 1) + 1) % 1 * 24) % 24;
+}
+export function dayPhaseForHour(hour: number): number {
+  return (((hour - DAY_START_HOUR) % 24) + 24) % 24 / 24;
+}
+export function clockLabel(hour: number): string {
+  const h = ((hour % 24) + 24) % 24;
+  const hh = Math.floor(h);
+  const mm = Math.floor((h - hh) * 60);
+  const phase = h < 5 ? "madrugada" : h < 7.5 ? "amanhecer"
+    : h < 11.5 ? "manhã" : h < 14 ? "meio-dia" : h < 17.5 ? "tarde"
+      : h < 19.5 ? "entardecer" : "noite";
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")} · ${phase}`;
+}
+/** Segundos reais de um dia inteiro nesta velocidade. */
+export function secondsPerDay(speed: number): number {
+  return speed > 0 ? DAY_LENGTH_SECONDS / speed : Infinity;
+}
+/**
+ * Grade/ghost de construção só aparece durante a interação:
+ * arrastando (stroke), com prévia pendente de confirmação, tocando
+ * no mapa, ou com mouse pairando há pouco. Fora disso é bug visual
+ * (quadrados vermelhos vazando no mapa, print 2026-12-17).
+ */
+export function ghostVisible(opts: {
+  screen: string; tool: string; stroke: boolean; pending: boolean;
+  pointerActive: boolean; pointerType: string; msSinceMove: number;
+}): boolean {
+  if (opts.screen !== "game") return false;
+  if (opts.pending || opts.stroke) return true;
+  const buildTool = opts.tool !== "select";
+  if (!buildTool) return false;
+  if (opts.pointerActive) return true;
+  return opts.pointerType === "mouse" && opts.msSinceMove < 2500;
+}
+
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
 const num = (v: unknown, fb: number): number =>
@@ -146,7 +187,9 @@ function panelShape(g: Graphics, w: number, h: number, fill: number,
   g.roundRect(0.75, 0.75, Math.max(2, w - 1.5), Math.max(2, h - 1.5), r)
     .stroke({ width: 1.5, color: border, alpha: borderAlpha });
   g.roundRect(2, 2, Math.max(2, w - 4), Math.max(6, h * 0.42), r)
-    .fill({ color: 0xffffff, alpha: 0.05 });
+    .fill({ color: 0xffffff, alpha: 0.06 });
+  g.roundRect(3, Math.max(3, h - 7), Math.max(2, w - 6), 4, 2)
+    .fill({ color: 0x000000, alpha: 0.18 });
 }
 
 function drawDarkPanel(g: Graphics, w: number, h: number): void {
@@ -160,10 +203,16 @@ function drawInventoryPanel(g: Graphics, w: number, h: number): void {
 }
 
 function drawSlot(g: Graphics, w: number, h: number,
-  opts: { selected?: boolean; hover?: boolean; dark?: boolean } = {}): void {
+  opts: { selected?: boolean; hover?: boolean; dark?: boolean; info?: boolean } = {}): void {
   g.clear();
-  panelShape(g, w, h, opts.selected ? 0x35543a : opts.dark ? 0x1a2a1f : INV_SLOT,
-    0.94, opts.selected ? GOLD : 0xffffff, opts.selected ? 0.95 : 0.16, 12);
+  panelShape(g, w, h,
+    opts.info ? 0x16241a : opts.selected ? 0x2f5d3a : opts.dark ? 0x1a2a1f : INV_SLOT,
+    opts.info ? 0.82 : 0.96, opts.selected ? GOLD : 0xffffff,
+    opts.selected ? 0.95 : opts.info ? 0.1 : 0.16, 14);
+  if (opts.selected) {
+    g.roundRect(5, 5, Math.max(2, w - 10), 3, 2)
+      .fill({ color: GOLD, alpha: 0.9 });
+  }
   if (opts.hover) {
     g.roundRect(2, 2, Math.max(2, w - 4), Math.max(2, h - 4), 10)
       .fill({ color: 0xffffff, alpha: 0.08 });
@@ -667,7 +716,8 @@ export class RewriteUi {
     if (isRow) {
       drawSlot(item.bg, w, h, {
         hover: enabled && item.hover,
-        selected: active,
+        selected: active || primary,
+        info: name.includes("info"),
       });
     } else if (isTab) {
       drawSlot(item.bg, w, h, {
@@ -692,7 +742,8 @@ export class RewriteUi {
       item.text.style.align = leftAlign ? "left" : "center";
       item.text.style.fill = parseColor(obj.color,
         isRow
-          ? (enabled ? MC_DARK_TEXT : 0x6f6f6f)
+          ? (name.includes("info") ? 0xcfe3c8
+            : enabled ? MC_DARK_TEXT : 0x8a958a)
           : !enabled ? MC_GRAY_TEXT
             : primary || active ? WHITE : 0xe8e8e8);
       item.text.style.fontFamily = FONT;

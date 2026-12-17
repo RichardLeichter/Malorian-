@@ -59,8 +59,14 @@ import {
 } from "../src/rewrite/save";
 
 import {
+  clockLabel,
   createNodes,
+  DAY_LENGTH_SECONDS,
+  dayPhaseForHour,
+  ghostVisible,
   homeNodes,
+  hourForDayPhase,
+  secondsPerDay,
   layerOf,
   placementValidity,
   randomKingName,
@@ -961,6 +967,39 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     }
   });
 
+  it("tempo: dia de 10 minutos em 1x, velocidades proporcionais", () => {
+    expect(DAY_LENGTH_SECONDS).toBe(600);
+    expect(secondsPerDay(1)).toBe(600);
+    expect(secondsPerDay(4)).toBe(150);
+    expect(secondsPerDay(12)).toBe(50);
+    expect(secondsPerDay(30)).toBe(20);
+    expect(hourForDayPhase(0)).toBe(7);
+    expect(hourForDayPhase(0.5)).toBe(19);
+    expect(dayPhaseForHour(7)).toBe(0);
+    expect(clockLabel(7)).toContain("07:00");
+    expect(clockLabel(7)).toContain("amanhecer");
+    expect(clockLabel(22.5)).toContain("noite");
+  });
+
+  it("ghost/grade só durante a interação (sem quadrado vermelho vazando)", () => {
+    const base = {
+      screen: "game", tool: "fence", stroke: false, pending: false,
+      pointerActive: false, pointerType: "touch", msSinceMove: 99999,
+    };
+    expect(ghostVisible(base)).toBe(false);
+    expect(ghostVisible({ ...base, stroke: true })).toBe(true);
+    expect(ghostVisible({ ...base, pending: true })).toBe(true);
+    expect(ghostVisible({ ...base, pointerActive: true })).toBe(true);
+    expect(ghostVisible({
+      ...base, pointerType: "mouse", msSinceMove: 100,
+    })).toBe(true);
+    expect(ghostVisible({
+      ...base, pointerType: "mouse", msSinceMove: 9000,
+    })).toBe(false);
+    expect(ghostVisible({ ...base, screen: "build", stroke: true })).toBe(false);
+    expect(ghostVisible({ ...base, tool: "select", pointerActive: true })).toBe(false);
+  });
+
   it("contratos de fonte: sem prompt, amanhecer Pixi, bioma do worldgen", () => {
     const renderer = readFileSync(
       join(repoRoot, "src/rewrite/renderer.ts"), "utf8",
@@ -996,5 +1035,9 @@ describe("interface Pixi (amanhecer, criação, sistema visual limpo, ghost, bio
     expect(renderer).toContain("BUILD_GRID=40");
     expect(renderer).toContain("drawMinimap");
     expect(renderer).toContain("setting:quality");
+    expect(renderer).toContain("DAY_LENGTH_SECONDS");
+    expect(renderer).toContain("ghostVisible");
+    expect(renderer).toContain("foundation(");
+    expect(renderer).not.toContain("0.5; // 1 dia a cada 2s");
   });
 });

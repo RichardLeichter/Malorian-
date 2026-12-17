@@ -30,9 +30,10 @@
 //!
 //! Balanceamento (1ª passada, simulação em teste
 //! `balanceamento_simulacao_ritmo_de_era`, jogador sensato sem cheat):
-//! Aldeia dia 58, Vila 138, Cidade 195, Capital 242, Reino 280
-//! (estação = 30 dias). População cresce ~0,8%/dia + imigração com
-//! comida/teto/esperança; campo rende ~95×fertilidade×área por
+//! Aldeia dia 21, Vila 134, Cidade 211, Capital 331, Reino 462
+//! (estação = 30 dias; 1 dia = 600s reais em 1x). A cidade cresce
+//! contratando moradores (ouro+comida+moradia livre); nascimentos
+//! são lentos (~0,22%/dia). Campo rende ~95×fertilidade×área por
 //! colheita; mercado 0,9/comerciante + 1,6; lenhador 0,85 madeira/dia.
 //! Comida sobra no fim (generoso), madeira aperta no começo.
 //!
@@ -74,10 +75,15 @@ pub const BIOME_NAMES: [&str; 8] = [
 pub const WEATHER_NAMES: [&str; 8] = [
     "Sol", "Chuva", "Calor", "Vento", "Geada", "Nevasca", "Neblina", "Tempestade de areia",
 ];
-pub const JOB_IDS: [&str; 10] = [
+pub const JOB_IDS: [&str; 12] = [
     "agricultores", "lenhadores", "mineiros", "construtores", "ferreiros",
-    "escribas", "sacerdotes", "comerciantes", "vaqueiros", "pescadores",
+    "escribas", "professores", "sacerdotes", "comerciantes", "vaqueiros",
+    "pescadores", "soldados",
 ];
+/// Um dia completo (amanhecer -> noite -> amanhecer) em segundos
+/// reais na velocidade 1x. As velocidades multiplicam este ritmo.
+pub const DAY_LENGTH_SECONDS: f64 = 600.0;
+pub const DAY_START_HOUR: f64 = 7.0;
 pub const RESOURCE_IDS: [&str; 6] = ["ouro", "comida", "madeira", "pedra", "ferro", "sementes"];
 
 struct BDef {
@@ -834,6 +840,7 @@ fn nav_destinations(st: &Value) -> Vec<(String, f64, f64)> {
     push(&mut out, "construtores", unfinished.or_else(|| ready("casa")));
     push(&mut out, "ferreiros", any_building(&["forja", "pedreira", "casa"]));
     push(&mut out, "escribas", any_building(&["escola", "biblioteca", "casa"]));
+    push(&mut out, "professores", any_building(&["escola", "biblioteca", "casa"]));
     push(&mut out, "sacerdotes", any_building(&["templo", "praca-fonte", "poco"]));
     push(&mut out, "comerciantes", any_building(&["mercado", "celeiro", "casa"]));
     // Vaqueiro vai ao portão do cercado (ou ao curral, ou à cerca).
@@ -1142,6 +1149,125 @@ fn has_tech(st: &Value, id: &str) -> bool {
 fn job(st: &Value, id: &str) -> f64 {
     st.get("jobs").map(|j| gf(j, id, 0.0)).unwrap_or(0.0)
 }
+fn job_name(id: &str) -> &'static str {
+    match id {
+        "agricultores" => "Fazendeiro",
+        "lenhadores" => "Lenhador",
+        "mineiros" => "Mineiro",
+        "construtores" => "Construtor",
+        "ferreiros" => "Ferreiro",
+        "escribas" => "Escriba",
+        "professores" => "Professor",
+        "sacerdotes" => "Sacerdote",
+        "comerciantes" => "Comerciante",
+        "vaqueiros" => "Vaqueiro",
+        "pescadores" => "Pescador",
+        "soldados" => "Soldado",
+        _ => "Morador",
+    }
+}
+fn job_icon(id: &str) -> &'static str {
+    match id {
+        "agricultores" => "🌾", "lenhadores" => "🪓", "mineiros" => "⛏",
+        "construtores" => "🔨", "ferreiros" => "⚒", "escribas" => "📜",
+        "professores" => "🎓", "sacerdotes" => "🕯", "comerciantes" => "⚖",
+        "vaqueiros" => "🐄", "pescadores" => "🎣", "soldados" => "🛡",
+        _ => "👤",
+    }
+}
+fn job_desc(id: &str) -> &'static str {
+    match id {
+        "agricultores" => "planta, cuida e colhe nos campos",
+        "lenhadores" => "corta madeira na floresta",
+        "mineiros" => "extrai pedra e ferro",
+        "construtores" => "levanta obras mais depressa",
+        "ferreiros" => "forja barras e ferramentas (precisa de forja)",
+        "escribas" => "acelera pesquisas e registros",
+        "professores" => "ensina crianças e acelera a pesquisa (precisa de escola)",
+        "sacerdotes" => "cuida da esperança do povo",
+        "comerciantes" => "vende excedentes no mercado",
+        "vaqueiros" => "cuida e captura animais do cercado",
+        "pescadores" => "pesca na margem do rio",
+        "soldados" => "patrulha, guarda e afasta ladrões",
+        _ => "ajuda onde o reino precisa",
+    }
+}
+/// Prédio que destrava a contratação do especialista (None = ofício
+/// de campo, pode contratar desde o acampamento).
+fn job_workplace(id: &str) -> Option<(&'static [&'static str], &'static str)> {
+    match id {
+        "ferreiros" => Some((&["forja"], "forja")),
+        "professores" => Some((&["escola", "biblioteca"], "escola ou biblioteca")),
+        "comerciantes" => Some((&["mercado"], "mercado")),
+        "sacerdotes" => Some((&["templo", "praca-fonte"], "templo ou praça da fonte")),
+        "soldados" => Some((&["quartel", "centro-treinamento"], "quartel")),
+        "vaqueiros" => Some((&["curral"], "curral ou cercado fechado")),
+        _ => None,
+    }
+}
+fn job_unlocked(st: &Value, id: &str) -> bool {
+    if id == "vaqueiros" && pen_enclosed(st) { return true; }
+    match job_workplace(id) {
+        None => true,
+        Some((types, _)) => types.iter().any(|t| count_buildings(st, t) > 0),
+    }
+}
+/// Preço de trazer um morador novo: ouro (viagem/contrato) + comida
+/// (primeiros dias). Especialista custa mais; reino maior paga mais.
+fn hire_cost(st: &Value, id: &str) -> (f64, f64) {
+    let premium = match id {
+        "ferreiros" | "professores" | "soldados" => 14.0,
+        "comerciantes" | "sacerdotes" | "escribas" => 9.0,
+        "mineiros" | "construtores" => 5.0,
+        _ => 0.0,
+    };
+    let scale = 1.0 + gf(st, "pop", 0.0) / 220.0;
+    (((8.0 + premium) * scale).ceil(), 8.0)
+}
+fn assigned_workers(st: &Value) -> f64 {
+    JOB_IDS.iter().map(|j| job(st, j)).sum()
+}
+fn free_housing(st: &Value) -> f64 {
+    (housing_cap(st) - gf(st, "pop", 0.0)).max(0.0)
+}
+/// Ofício que o reino mais precisa agora (contratação automática).
+fn suggested_job(st: &Value) -> &'static str {
+    let fields = arr_of(st, "fields").len() as f64;
+    let unfinished = arr_of(st, "buildings").iter()
+        .filter(|b| gf(b, "progress", 0.0) < 1.0).count() as f64;
+    let mut best: (&'static str, f64) = ("agricultores", f64::MIN);
+    for id in JOB_IDS {
+        if !job_unlocked(st, id) { continue; }
+        let want = match id {
+            "agricultores" => 4.0 + fields * 2.5,
+            "lenhadores" => 4.0 + count_buildings(st, "lenhadora") as f64 * 3.0,
+            "mineiros" => 2.0 + count_buildings(st, "pedreira") as f64 * 3.0,
+            "construtores" => 3.0 + unfinished * 2.0,
+            "ferreiros" => count_buildings(st, "forja") as f64 * 3.0,
+            "escribas" => count_buildings(st, "biblioteca") as f64 * 2.0,
+            "professores" => count_buildings(st, "escola") as f64 * 3.0,
+            "sacerdotes" => count_buildings(st, "templo") as f64 * 2.0,
+            "comerciantes" => count_buildings(st, "mercado") as f64 * 3.0,
+            "vaqueiros" => if pen_enclosed(st) { 2.0 } else { 0.0 },
+            "pescadores" => 3.0,
+            "soldados" => count_buildings(st, "quartel") as f64 * 4.0,
+            _ => 0.0,
+        };
+        let deficit = want - job(st, id);
+        if deficit > best.1 { best = (id, deficit); }
+    }
+    best.0
+}
+fn clock_label(hour: f64) -> String {
+    let h = hour.rem_euclid(24.0);
+    let hh = h.floor() as i64;
+    let mm = ((h - hh as f64) * 60.0).floor() as i64;
+    let phase = if h < 5.0 { "madrugada" } else if h < 7.5 { "amanhecer" }
+        else if h < 11.5 { "manhã" } else if h < 14.0 { "meio-dia" }
+        else if h < 17.5 { "tarde" } else if h < 19.5 { "entardecer" }
+        else { "noite" };
+    format!("{hh:02}:{mm:02} · {phase}")
+}
 fn herd_total(st: &Value) -> f64 {
     let h = st.get("herd").cloned().unwrap_or(Value::Null);
     ["vacas", "ovelhas", "cabras", "porcos", "galinhas", "cavalos"]
@@ -1157,10 +1283,12 @@ fn seed_utf16(st: &Value) -> Vec<u16> {
 }
 fn date_label(st: &Value) -> String {
     format!(
-        "{} · dia {} · ano {}",
+        "{} · dia {}/{} · ano {} · {}",
         SEASON_NAMES[(gf(st, "season", 0.0) as usize).min(3)],
         gf(st, "day", 1.0) as i64,
-        gf(st, "year", 1.0) as i64
+        SEASON_DAYS,
+        gf(st, "year", 1.0) as i64,
+        clock_label(gf(st, "hour", DAY_START_HOUR))
     )
 }
 
@@ -1583,6 +1711,9 @@ fn new_game(input: &Value) -> Value {
         ("day", num(1.0)),
         ("totalDays", num(0.0)),
         ("seasonDays", num(SEASON_DAYS as f64)),
+        ("hour", num(DAY_START_HOUR)),
+        ("dayPhase", num(DAY_START_HOUR / 24.0)),
+        ("dayLengthSeconds", num(DAY_LENGTH_SECONDS)),
         ("era", num(0.0)),
         ("pop", num(26.0)),
         ("hope", num(58.0)),
@@ -1616,6 +1747,8 @@ fn new_game(input: &Value) -> Value {
                 ("comerciantes", num(0.0)),
                 ("vaqueiros", num(1.0)),
                 ("pescadores", num(2.0)),
+                ("professores", num(0.0)),
+                ("soldados", num(0.0)),
             ]),
         ),
         ("fields", Value::Arr(vec![
@@ -1657,6 +1790,7 @@ fn new_game(input: &Value) -> Value {
             "people",
             obj(vec![
                 ("families", num(7.0)), ("children", num(6.0)), ("elders", num(2.0)),
+                ("hired", num(0.0)), ("autoAssign", Value::Bool(true)),
                 ("births", num(0.0)), ("deaths", num(0.0)),
                 ("scouts", num(1.0)), ("thievesCaught", num(0.0)), ("thievesEscaped", num(0.0)),
                 ("soldiers", obj(vec![
@@ -1831,6 +1965,15 @@ fn normalize(st: &mut Value) -> Result<(), String> {
             st.set(k, Value::Arr(vec![]));
         }
     }
+    for j in JOB_IDS {
+        if st.get("jobs").and_then(|m| m.num(j)).is_none() {
+            sf(subm(st, "jobs"), j, 0.0);
+        }
+    }
+    if st.num("hour").is_none() { sf(st, "hour", DAY_START_HOUR); }
+    if st.num("dayLengthSeconds").is_none() {
+        sf(st, "dayLengthSeconds", DAY_LENGTH_SECONDS);
+    }
     // Cercado é fato espacial, não flag salva: recalcula se o layout
     // mudou (save antigo com heurística errada é corrigido aqui).
     refresh_pen(st);
@@ -1909,6 +2052,11 @@ fn compute_next_step(st: &Value) -> Value {
     if houses < 3.0 {
         return step("casas", "Levante 3 casas".into(),
             "Famílias novas só ficam com teto. Construir → Casa.".into(), houses / 3.0, "build");
+    }
+    if gf(st, "pop", 0.0) < 34.0 && houses >= 3.0 {
+        return step("contratar", "Contrate moradores".into(),
+            "Reino → Moradores: pague ouro e comida, com casa livre, para a cidade crescer.".into(),
+            gf(st, "pop", 0.0) / 34.0, "kingdom");
     }
     if count_any_buildings(st, "celeiro") < 1 {
         return step("celeiro", "Levante um celeiro".into(),
@@ -1993,7 +2141,10 @@ fn refresh_people_intelligence(st: &mut Value) {
     ]));
     ss(people, "routine", routine);
     people.set("danger", Value::Bool(danger));
-    sf(st, "hour", 8.0);
+    let hour = gf(st, "hour", DAY_START_HOUR).rem_euclid(24.0);
+    sf(st, "hour", hour);
+    sf(st, "dayPhase", hour / 24.0);
+    sf(st, "dayLengthSeconds", DAY_LENGTH_SECONDS);
 }
 
 fn update_layers(st: &mut Value) {
@@ -2027,6 +2178,7 @@ fn update_layers(st: &mut Value) {
     let mut cohorts: Vec<Value> = Vec::new();
     let mut assigned = 0.0;
     for j in JOB_IDS {
+        if j == "soldados" { assigned += job(st, j); continue; }
         let n = job(st, j);
         if n > 0.0 {
             assigned += n;
@@ -2077,7 +2229,7 @@ fn update_layers(st: &mut Value) {
             "pescadores" => (5.0,6.0,11.0,15.0,21.0),
             "soldados" => (6.0,7.0,12.0,19.0,22.0),
             "famílias" => (7.0,9.0,12.0,17.0,21.0),
-            "sacerdotes"|"escribas" => (6.0,8.0,12.0,17.0,22.0),
+            "sacerdotes"|"escribas"|"professores" => (6.0,8.0,12.0,17.0,22.0),
             _ => (6.0,7.0,12.0,18.0,22.0),
         };
         c.set("schedule", obj(vec![("wake",num(wake)),("work",num(work)),("lunch",num(lunch)),("end",num(end)),("sleep",num(sleep))]));
@@ -2447,6 +2599,9 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     sf(st, "day", day as f64);
     sf(st, "season", season as f64);
     sf(st, "year", year as f64);
+    sf(st, "hour", DAY_START_HOUR);
+    sf(st, "dayPhase", DAY_START_HOUR / 24.0);
+    sf(st, "dayLengthSeconds", DAY_LENGTH_SECONDS);
 
     // Clima/rio (rules.rs, determinístico por seed).
     let seed = seed_utf16(st);
@@ -2571,10 +2726,28 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
         add_res(st, "ouro", gold * if has_law(st, "feiras") { 1.3 } else { 1.0 });
         add_stat(st, "goodsSoldGold", gold);
     }
+    // Professores: crianças aprendem (esperança) e a pesquisa anda.
+    if job(st, "professores") > 0.0 && count_buildings(st, "escola") > 0 {
+        let hope = gf(st, "hope", 50.0);
+        sf(st, "hope", clamp(hope + job(st, "professores") * 0.04, 0.0, 100.0));
+    }
+    // Salários: quem trabalha recebe um pouco de ouro todo dia.
+    // Sem ouro, a esperança cai — contratar sem caixa tem custo.
+    let wages = assigned_workers(st) * 0.07;
+    if wages > 0.0 {
+        if res(st, "ouro") >= wages {
+            add_res(st, "ouro", -wages);
+        } else {
+            add_res(st, "ouro", -res(st, "ouro"));
+            let hope = gf(st, "hope", 50.0);
+            sf(st, "hope", clamp(hope - 0.6, 0.0, 100.0));
+        }
+    }
     // Pesquisa.
     let research = st.get("research").cloned().unwrap_or(Value::Null);
     if !research.is_null() {
-        let speed = 0.8 + job(st, "escribas") * 0.5 + count_buildings(st, "escola") as f64 * 0.7
+        let speed = 0.8 + job(st, "escribas") * 0.5 + job(st, "professores") * 0.45
+            + count_buildings(st, "escola") as f64 * 0.7
             + count_buildings(st, "biblioteca") as f64 * 0.8;
         let progress = gf(&research, "progress", 0.0) + speed;
         if progress >= gf(&research, "cost", 30.0) {
@@ -2664,25 +2837,22 @@ fn tick_day(st: &mut Value, msgs: &mut Vec<String>) {
     let people = st.get("people").cloned().unwrap_or(Value::Null);
     let (mut births, mut deaths) = (gf(&people, "births", 0.0), gf(&people, "deaths", 0.0));
     let mut pop = pop;
-    // Crescimento proporcional à população (antes: ~0,2/dia fixo, o que
-    // travava as eras altas por centenas de dias). Com comida, teto e
-    // esperança razoável: ~0,8%/dia de nascimentos + ~0,3%/dia de
-    // imigração se há moradia livre — 26→45 em ~7 semanas, sem grind.
+    // A cidade cresce principalmente CONTRATANDO moradores novos
+    // (ação hire: custo + moradia livre). Nascimentos são lentos
+    // (~0,22%/dia com comida e esperança) e não há imigração grátis:
+    // sem contratar, a população quase não sobe.
     if !starving && hope > 42.0 && pop < cap {
         let food_days = res(st, "comida") / (pop * rules::FOOD_PER_POP_DAY).max(1.0);
         let food_factor = if food_days >= 18.0 { 1.0 } else if food_days >= 8.0 { 0.6 } else { 0.3 };
         let hope_factor = clamp((hope - 35.0) / 40.0, 0.25, 1.15);
-        let mut rate = 0.008 * food_factor * hope_factor;
-        if hope > 55.0 && pop < cap * 0.85 {
-            rate += 0.003 * food_factor;
-        }
+        let rate = 0.0022 * food_factor * hope_factor;
         let acc = gf(&people, "birthAcc", 0.0) + pop * rate;
         let born = acc.floor().min((cap - pop).max(0.0));
         if born > 0.0 {
             pop += born;
             births += born;
             if born >= 3.0 && rng(st) < 0.3 {
-                say(st, msgs, "Famílias novas chegaram atraídas pela esperança.".to_string());
+                say(st, msgs, "Nasceram crianças no reino. Para crescer depressa, contrate moradores em Reino → Moradores.".to_string());
             }
         }
         sf(subm(st, "people"), "birthAcc", (acc - born).max(0.0));
@@ -3162,6 +3332,77 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             add_res(st, "madeira", refund);
             Ok(format!("Demolido. Recuperou {refund:.0} madeira."))
         }
+        "hire" => {
+            // Comprar/contratar NPC: paga ouro+comida, exige moradia
+            // livre e (p/ especialista) o prédio do ofício pronto.
+            // Sem job nos args, atribui o ofício mais necessário.
+            let count = clamp(gf(&args, "count", 1.0), 1.0, 10.0).floor();
+            let requested = gs(&args, "job", "");
+            let chosen: &'static str = if requested.is_empty() || requested == "auto" {
+                suggested_job(st)
+            } else {
+                match JOB_IDS.iter().find(|j| **j == requested) {
+                    Some(j) => j,
+                    None => return Err("Esse ofício não existe. Escolha um da lista de moradores.".into()),
+                }
+            };
+            if !job_unlocked(st, chosen) {
+                let need = job_workplace(chosen).map(|(_, n)| n).unwrap_or("prédio do ofício");
+                return Err(format!(
+                    "Para contratar {}, construa primeiro: {need}.",
+                    job_name(chosen).to_lowercase()
+                ));
+            }
+            if free_housing(st) < count {
+                return Err(format!(
+                    "Sem moradia livre ({:.0}/{:.0}). Levante casas em Construir antes de contratar.",
+                    gf(st, "pop", 0.0), housing_cap(st)
+                ));
+            }
+            let (gold_each, food_each) = hire_cost(st, chosen);
+            pay(st, &[("ouro", gold_each * count), ("comida", food_each * count)])
+                .map_err(|e| format!("Contratar {count:.0} {} custa {:.0} ouro e {:.0} comida — {e}.",
+                    job_name(chosen).to_lowercase(), gold_each * count, food_each * count))?;
+            sf(st, "pop", gf(st, "pop", 0.0) + count);
+            let cur = job(st, chosen);
+            sf(subm(st, "jobs"), chosen, cur + count);
+            if chosen == "soldados" {
+                let soldiers = subm(subm(st, "people"), "soldiers");
+                let r0 = gf(soldiers, "recruta", 0.0);
+                sf(soldiers, "recruta", r0 + count);
+            }
+            let hired = st.get("people").map(|p| gf(p, "hired", 0.0)).unwrap_or(0.0);
+            sf(subm(st, "people"), "hired", hired + count);
+            add_stat(st, "hired", count);
+            Ok(format!(
+                "{} {} chegou ao reino e já tem casa e trabalho. População: {:.0}.",
+                count as i64,
+                if count > 1.0 { format!("{}s", job_name(chosen).to_lowercase()) }
+                    else { job_name(chosen).to_lowercase() },
+                gf(st, "pop", 0.0)
+            ))
+        }
+        "auto_assign" => {
+            // Redistribui quem está livre pelos ofícios que faltam,
+            // respeitando prédio destravado; quem já trabalha fica.
+            let pop = gf(st, "pop", 0.0);
+            let mut moved = 0.0;
+            while assigned_workers(st) < pop {
+                let j = suggested_job(st);
+                // suggested sempre devolve alguém; para não lotar um
+                // ofício só, para quando o déficit some.
+                let before = job(st, j);
+                sf(subm(st, "jobs"), j, before + 1.0);
+                moved += 1.0;
+                if moved >= pop { break; }
+                // trava de segurança: no máximo metade da pop num ofício
+                if job(st, j) > pop * 0.5 + 4.0 { break; }
+            }
+            Ok(format!(
+                "Atribuição automática: {moved:.0} moradores entraram em ofícios que faltavam ({:.0}/{:.0} trabalhando).",
+                assigned_workers(st), pop
+            ))
+        }
         "jobs" => {
             // Trabalhadores não passam da população (sem exército de
             // agricultores fantasma produzindo do nada).
@@ -3183,6 +3424,10 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
                 let j = gs(&args, "job", "");
                 if !JOB_IDS.contains(&j) {
                     return Err("Esse trabalho não está disponível.".to_string());
+                }
+                if gf(&args, "delta", 1.0) > 0.0 && !job_unlocked(st, j) {
+                    let need = job_workplace(j).map(|(_, n)| n).unwrap_or("prédio do ofício");
+                    return Err(format!("{} precisa de {need} pronto para trabalhar.", job_name(j)));
                 }
                 let delta = gf(&args, "delta", 1.0);
                 let assigned: f64 = JOB_IDS.iter().map(|k| job(st, k)).sum();
@@ -3353,6 +3598,8 @@ fn do_action(st: &mut Value, action: &Value, msgs: &mut Vec<String>) -> Result<S
             let soldiers = subm(subm(st, "people"), "soldiers");
             let cur = gf(soldiers, "recruta", 0.0);
             sf(soldiers, "recruta", cur + count);
+            let cur_job = job(st, "soldados");
+            sf(subm(st, "jobs"), "soldados", cur_job + count);
             Ok(format!("{count:.0} recrutas alistados. Centro de treinamento promove patentes."))
         }
         "event_choice" => {
@@ -3469,6 +3716,10 @@ struct Row {
 fn row(label: String, action: &str, args: Value, enabled: bool) -> Row {
     Row { label, action: action.into(), args, enabled, style: "slot" }
 }
+fn row_styled(label: String, action: &str, args: Value, enabled: bool,
+              style: &'static str) -> Row {
+    Row { label, action: action.into(), args, enabled, style }
+}
 
 /// Menu modal organizado: backdrop escurece HUD/mapa, título + X
 /// fixos, linhas paginadas (2 colunas em tela larga) e
@@ -3553,8 +3804,8 @@ fn hud(ui: &mut Ui, st: &Value, screen: &str) {
         ui.panel("hud-top", 8.0, 8.0, top_w, top_h);
         ui.label("hud-title", 18.0, 11.0, top_w - 20.0, 22.0,
             &format!("{} · {} · {}", gs(st,"kingdom","Reino"), ERA_NAMES[(gf(st,"era",0.0) as usize).min(5)], date_label(st)), "hud-title");
-        let res_line = format!("🪙{:.0} 🍞{:.0} 🪵{:.0} 🪨{:.0} ⛏{:.0} 🌱{:.0} 👥{:.0} ❤{:.0}%",
-            res(st,"ouro"),res(st,"comida"),res(st,"madeira"),res(st,"pedra"),res(st,"ferro"),res(st,"sementes"),gf(st,"pop",0.0),gf(st,"hope",0.0));
+        let res_line = format!("🪙{:.0}  🍞{:.0}  🪵{:.0}  🪨{:.0}  ⛏{:.0}  🌱{:.0}  👥{:.0}/{:.0}  ❤{:.0}%",
+            res(st,"ouro"),res(st,"comida"),res(st,"madeira"),res(st,"pedra"),res(st,"ferro"),res(st,"sementes"),gf(st,"pop",0.0),housing_cap(st),gf(st,"hope",0.0));
         ui.label("hud-resources", 18.0, 34.0, top_w - 20.0, 22.0, &res_line, "hud-resources");
         // Velocidades discretas e integradas; tablet/PC no topo
         // direito, celular acima da doca à direita.
@@ -3579,7 +3830,7 @@ fn hud(ui: &mut Ui, st: &Value, screen: &str) {
             ui.bar("next-step-bar", 16.0, ny+56.0, nw-16.0, gf(&next,"progress",0.0), "");
         }
     }
-    let tabs = [("build","🔨\nObras"),("kingdom","👑\nReino"),("world","🗺\nMundo"),("cards","🃏\nCartas"),("more","☰\nMais")];
+    let tabs = [("build","🔨\nConstruir"),("kingdom","👑\nReino"),("world","🗺\nMundo"),("cards","🃏\nCartas"),("more","☰\nMais")];
     ui.panel("dock", dock_x, dock_y, dock_w, dock_h);
     for (i,(id,label)) in tabs.iter().enumerate() {
         let pending = *id=="cards" && !matches!(st.get("pendingEvent"),None|Some(Value::Null));
@@ -3638,11 +3889,45 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
                   "action", obj(vec![("kind", txt("tax")), ("args", obj(vec![("level", num((gf(st, "tax", 1.0) + 1.0) % 3.0))]))]), true));
     rows.push(row(format!("Ração: {} (toque para trocar)", ["farta", "normal", "apertada"][(gf(st, "ration", 1.0) as usize).min(2)]),
                   "action", obj(vec![("kind", txt("ration")), ("args", obj(vec![("level", num((gf(st, "ration", 1.0) + 1.0) % 3.0))]))]), true));
+    // Moradores: contratar é o motor do crescimento.
+    let free = free_housing(st);
+    let suggested = suggested_job(st);
+    let (sg, sf_) = hire_cost(st, suggested);
+    rows.push(row_styled(
+        format!("👥 Moradores {:.0}/{:.0} · {} trabalhando · {} vagas em casas",
+                gf(st, "pop", 0.0), housing_cap(st), assigned_workers(st) as i64, free as i64),
+        "noop", obj(vec![]), false, "info"));
+    rows.push(row_styled(
+        format!("➕ Contratar {} (sugerido) · {:.0} ouro + {:.0} comida",
+                job_name(suggested).to_lowercase(), sg, sf_),
+        "action",
+        obj(vec![("kind", txt("hire")), ("args", obj(vec![("job", txt("auto")), ("count", num(1.0))]))]),
+        free >= 1.0 && res(st, "ouro") >= sg && res(st, "comida") >= sf_, "primary"));
+    rows.push(row_styled(
+        "✨ Atribuir moradores livres automaticamente".into(),
+        "action", obj(vec![("kind", txt("auto_assign")), ("args", obj(vec![]))]),
+        assigned_workers(st) < gf(st, "pop", 0.0), "slot"));
     for j in JOB_IDS {
-        let name = catalog::JOBS.iter().find(|e| e.id == j).map(|e| e.name).unwrap_or(j);
-        rows.push(row(format!("{name}: {:.0}  (+1)", job(st, j)), "action",
-                      obj(vec![("kind", txt("jobs")), ("args", obj(vec![("job", txt(j)), ("delta", num(1.0))]))]), true));
-        rows.push(row(format!("{name}: {:.0}  (−1)", job(st, j)), "action",
+        let (gold, food) = hire_cost(st, j);
+        let unlocked = job_unlocked(st, j);
+        let lock = if unlocked { String::new() } else {
+            format!(" · 🔒 precisa de {}", job_workplace(j).map(|(_, n)| n).unwrap_or("prédio"))
+        };
+        rows.push(row_styled(
+            format!("{} {} · {:.0} trabalhando — {}{}",
+                    job_icon(j), job_name(j), job(st, j), job_desc(j), lock),
+            "noop", obj(vec![]), false, "info"));
+        rows.push(row_styled(
+            format!("➕ Contratar {} · {:.0} ouro + {:.0} comida",
+                    job_name(j).to_lowercase(), gold, food),
+            "action",
+            obj(vec![("kind", txt("hire")), ("args", obj(vec![("job", txt(j)), ("count", num(1.0))]))]),
+            unlocked && free >= 1.0 && res(st, "ouro") >= gold && res(st, "comida") >= food,
+            "primary"));
+        rows.push(row(format!("↔ Mover 1 morador livre para {}", job_name(j).to_lowercase()), "action",
+                      obj(vec![("kind", txt("jobs")), ("args", obj(vec![("job", txt(j)), ("delta", num(1.0))]))]),
+                      unlocked && assigned_workers(st) < gf(st, "pop", 0.0)));
+        rows.push(row(format!("↩ Tirar 1 de {} (fica livre)", job_name(j).to_lowercase()), "action",
                       obj(vec![("kind", txt("jobs")), ("args", obj(vec![("job", txt(j)), ("delta", num(-1.0))]))]),
                       job(st, j) > 0.0));
     }
@@ -3782,7 +4067,12 @@ fn ui_nodes(input: &Value) -> Value {
     let h = clamp(gf(&viewport, "h", 844.0), 360.0, 4096.0);
     let screen = gs(input, "screen", "home").to_string();
     let page = gf(input, "page", 0.0).max(0.0) as usize;
-    let st = input.get("state").cloned().unwrap_or(Value::Null);
+    let mut st = input.get("state").cloned().unwrap_or(Value::Null);
+    if let Some(hour) = input.num("clockHour") {
+        if matches!(st, Value::Obj(_)) {
+            sf(&mut st, "hour", hour.rem_euclid(24.0));
+        }
+    }
     let has_state = st.num("version") == Some(1.0);
     let has_save = input.boolean("hasSave").unwrap_or(has_state);
     let mut ui = Ui { nodes: Vec::new(), w, h };
@@ -3835,8 +4125,8 @@ fn ui_nodes(input: &Value) -> Value {
             hud(&mut ui, &st, &screen);
             match screen.as_str() {
                 "build" => menu(&mut ui, "🔨 Construir", build_rows(&st), page,
-                                Some("Escolha uma obra e toque no mapa, dentro do seu território. Estradas ampliam o reino.")),
-                "kingdom" => menu(&mut ui, "👑 Reino", kingdom_rows(&st), page, None),
+                                Some("Escolha uma obra, toque ou arraste no mapa e confirme. A grade só aparece enquanto você constrói.")),
+                "kingdom" => menu(&mut ui, "👑 Reino e moradores", kingdom_rows(&st), page, Some("Contratar traz morador novo com casa e ofício. Mover só troca quem já mora aqui.")),
                 "world" => menu(&mut ui, "🗺 Mundo", world_rows(&st), page,
                                 Some("Vizinhos expandem toda semana. Comércio paga pedágio em postos.")),
                 "cards" => menu(&mut ui, "🃏 Cartas e crônica", cards_rows(&st), page, None),
@@ -4683,6 +4973,66 @@ mod tests {
     }
 
     #[test]
+    fn contratar_npc_custa_exige_casa_e_oficio() {
+        let st = new_state();
+        assert_eq!(DAY_LENGTH_SECONDS, 600.0);
+        assert_eq!(gf(&st, "hour", 0.0), DAY_START_HOUR);
+        let pop0 = gf(&st, "pop", 0.0);
+        let gold0 = res(&st, "ouro");
+        let food0 = res(&st, "comida");
+        let (st, ok, msg) = act(st, "hire", obj(vec![
+            ("job", txt("agricultores")), ("count", num(1.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert_eq!(gf(&st, "pop", 0.0), pop0 + 1.0);
+        // custo cobrado (objetivo pode pagar bônus junto da ação)
+        assert!(res(&st, "comida") < food0);
+        assert_eq!(stat(&st, "hired"), 1.0);
+        let _ = gold0;
+        assert_eq!(job(&st, "agricultores"), 7.0);
+        // Especialista sem prédio não contrata.
+        let (_, ok, msg) = act(st.clone(), "hire", obj(vec![
+            ("job", txt("ferreiros")), ("count", num(1.0)),
+        ]));
+        assert!(!ok && msg.contains("forja"), "{msg}");
+        let (_, ok, msg) = act(st.clone(), "hire", obj(vec![
+            ("job", txt("professores")), ("count", num(1.0)),
+        ]));
+        assert!(!ok && msg.contains("escola"), "{msg}");
+        // Sem moradia livre não contrata.
+        let mut full = st.clone();
+        let cap = housing_cap(&full);
+        sf(&mut full, "pop", cap);
+        let (_, ok, msg) = act(full, "hire", obj(vec![
+            ("job", txt("agricultores")), ("count", num(1.0)),
+        ]));
+        assert!(!ok && msg.contains("moradia"), "{msg}");
+        // Automático escolhe ofício destravado e atribui.
+        let (st, ok, msg) = act(st, "hire", obj(vec![
+            ("job", txt("auto")), ("count", num(2.0)),
+        ]));
+        assert!(ok, "{msg}");
+        assert_eq!(gf(&st, "pop", 0.0), pop0 + 3.0);
+        // Menu Reino mostra contratação e relógio na HUD.
+        let out = game_call(4, &obj(vec![
+            ("state", st.clone()), ("screen", txt("kingdom")),
+            ("viewport", obj(vec![("w", num(390.0)), ("h", num(844.0))])),
+            ("clockHour", num(18.5)),
+        ])).unwrap();
+        let labels: Vec<String> = arr_of(&out, "nodes").iter()
+            .map(|n| gs(n, "label", "").to_string()).collect();
+        assert!(labels.iter().any(|l| l.contains("Contratar")), "{labels:?}");
+        let out = game_call(4, &obj(vec![
+            ("state", st), ("screen", txt("game")),
+            ("viewport", obj(vec![("w", num(390.0)), ("h", num(844.0))])),
+            ("clockHour", num(18.5)),
+        ])).unwrap();
+        let title = arr_of(&out, "nodes").into_iter()
+            .find(|n| gs(n, "id", "") == "hud-title").unwrap();
+        assert!(gs(&title, "label", "").contains("18:30"), "{}", gs(&title, "label", ""));
+    }
+
+    #[test]
     fn balanceamento_simulacao_ritmo_de_era() {
         // Jogador sensato, sem cheat de recurso: constrói o básico,
         // cerca, ajusta empregos e segue o próximo passo. Mede em que
@@ -4744,6 +5094,18 @@ mod tests {
                     res(&st, "comida"), res(&st, "madeira"), res(&st, "ouro"));
             }
             if day % 10 == 0 {
+                // Crescimento é contratar: traz moradores quando há
+                // casa livre e caixa (como um jogador sensato).
+                for _ in 0..12 {
+                    let pop_target = [52.0, 122.0, 232.0, 352.0, 552.0, 600.0][era.min(5)];
+                    if res(&st, "ouro") < 18.0 || free_housing(&st) < 2.0
+                        || gf(&st, "pop", 0.0) >= pop_target { break; }
+                    let (next, ok, _) = act(st.clone(), "hire", obj(vec![
+                        ("job", txt("auto")), ("count", num(1.0)),
+                    ]));
+                    if !ok { break; }
+                    st = next;
+                }
                 // Segue a progressão: casas, mercado, forja, vendas.
                 if count_any_buildings(&st, "casa") < 20 {
                     st = build(st, "casa");
@@ -4771,7 +5133,7 @@ mod tests {
                     let (next, _, _) = act(st, "research", obj(vec![("id", txt("sementes"))]));
                     st = next;
                 }
-                if stat(&st, "goodsSoldGold") < 160.0 && res(&st, "comida") > 260.0 {
+                if res(&st, "comida") > 320.0 {
                     let nb = arr_of(&st, "neighbors").into_iter()
                         .max_by(|a, b| gf(a, "relation", 0.0)
                             .partial_cmp(&gf(b, "relation", 0.0))
@@ -4779,7 +5141,7 @@ mod tests {
                     if let Some(nb) = nb {
                         let (next, _, _) = act(st, "trade", obj(vec![
                             ("neighbor", num(gf(&nb, "id", 0.0))),
-                            ("resource", txt("comida")), ("amount", num(120.0)),
+                            ("resource", txt("comida")), ("amount", num(200.0)),
                         ]));
                         st = next;
                     }
@@ -4819,7 +5181,9 @@ mod tests {
                 if era >= 2 && arr_of(&st, "techs").len() < 2
                     && matches!(st.get("research"), None | Some(Value::Null))
                 {
-                    let (next, _, _) = act(st, "research", obj(vec![("id", txt("rodizio"))]));
+                    let tech = ["sementes", "rodizio", "canais2"].iter()
+                        .find(|t| !has_tech(&st, t)).unwrap_or(&"canais2");
+                    let (next, _, _) = act(st, "research", obj(vec![("id", txt(tech))]));
                     st = next;
                 }
                 if era >= 3 && geo_arr(&st, "daughterCities").len() < 2 {
@@ -4851,17 +5215,17 @@ mod tests {
                 break;
             }
         }
-        eprintln!("simulação: era_dias={era_day:?} pop={:.0} comida_min={min_food:.0} rebanho={:.0}",
-            gf(&st, "pop", 0.0), herd_total(&st));
-        assert!(era_day[1].map(|d| d <= 75).unwrap_or(false),
+        eprintln!("simulação: era_dias={era_day:?} pop={:.0} comida_min={min_food:.0} rebanho={:.0} techs={:?} research={:?} ouro={:.0}",
+            gf(&st, "pop", 0.0), herd_total(&st), arr_of(&st, "techs"), st.get("research"), res(&st, "ouro"));
+        assert!(era_day[1].map(|d| d <= 45).unwrap_or(false),
             "Aldeia demorou demais: {:?}", era_day[1]);
-        assert!(era_day[2].map(|d| d <= 190).unwrap_or(false),
+        assert!(era_day[2].map(|d| d <= 170).unwrap_or(false),
             "Vila demorou demais: {:?}", era_day[2]);
-        assert!(era_day[3].map(|d| d <= 270).unwrap_or(false),
+        assert!(era_day[3].map(|d| d <= 260).unwrap_or(false),
             "Cidade demorou demais: {:?}", era_day[3]);
-        assert!(era_day[4].map(|d| d <= 340).unwrap_or(false),
+        assert!(era_day[4].map(|d| d <= 390).unwrap_or(false),
             "Capital demorou/inacessível: {:?} reqs={:?}", era_day[4], era_requirements(&st));
-        assert!(era_day[5].map(|d| d <= 430).unwrap_or(false),
+        assert!(era_day[5].map(|d| d <= 540).unwrap_or(false),
             "Reino demorou/inacessível: {:?} reqs={:?}", era_day[5], era_requirements(&st));
         assert!(herd_total(&st) > 0.0, "rebanho não vingou na simulação");
         assert!(gf(&st, "pop", 0.0) > 60.0, "população estagnou");

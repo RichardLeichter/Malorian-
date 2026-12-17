@@ -50,9 +50,10 @@ import {
   type TileAtlas, type TileKind,
 } from "./textures";
 import {
-  RewriteUi, createNodes, emergencyHudNodes, homeNodes, isMenuScreen,
+  RewriteUi, createNodes, dayPhaseForHour, emergencyHudNodes,
+  ghostVisible, homeNodes, hourForDayPhase, isMenuScreen,
   nextStepText, placementValidity, randomKingName, randomKingdomName,
-  randomSeedText,
+  randomSeedText, DAY_LENGTH_SECONDS,
   type CreateDraft, type UiNode, type ViewportInfo,
 } from "./ui";
 import {
@@ -99,7 +100,7 @@ const CHUNK_CACHE_CAP = 96;
 const BAKE_PER_FRAME = 3;
 const PIXEL_BUDGET = 3_400_000; // teto de backing p/ tela grande
 const SPEEDS = [0, 1, 2, 4, 12, 30];
-const DAYS_PER_SEC_AT_X1 = 0.5; // 1 dia a cada 2s no ×1
+const DAYS_PER_SEC_AT_X1 = 1 / DAY_LENGTH_SECONDS; // 1 dia = 10 min reais no ×1
 
 interface BuildingView {
   type: string; x: number; y: number; built: number; level: number;
@@ -437,7 +438,8 @@ const JOB_COLORS: Record<string, number> = {
   agricultores: 0x7a9a3c, lenhadores: 0x5d7a3a, mineiros: 0x6a6f76,
   construtores: 0xb07a3c, ferreiros: 0x4e4e58, escribas: 0x5d6a8a,
   sacerdotes: 0xe8dcc0, comerciantes: 0xa84a6a, vaqueiros: 0x8a6844,
-  pescadores: 0x4f8a94, soldados: 0x8a3a3a, crianca: 0xe8a8bf,
+  pescadores: 0x4f8a94, soldados: 0x8a3a3a, professores: 0x7a5aa8,
+  crianca: 0xe8a8bf,
   ocioso: 0x9a8a72,
 };
 const ANIMAL_STYLE: Record<string, { color: number; w: number; h: number }> = {
@@ -618,8 +620,18 @@ class WorldRenderer {
     const info = tileForBiome(
       biome, climate, s.season, h, distHome >= 185 && distHome < 460,
     );
-    // Clareira da capital: sem árvore colada nas casas iniciais.
-    if (distHome < 185) info.tree = null;
+    // Clareira organizada: árvore nunca invade prédio, campo,
+    // estrada, cerca ou muro — a vila respira e o mapa lê bem.
+    if (distHome < 210) info.tree = null;
+    if (info.tree) {
+      const nearBuilding = s.buildings.some((b) =>
+        Math.abs(b.x - x) < 62 && Math.abs(b.y - y) < 58);
+      const inField = s.fields.some((f) =>
+        x > f.x - 26 && x < f.x + f.w + 26 && y > f.y - 26 && y < f.y + f.h + 26);
+      const nearDrawing = s.drawings.some((d) => d.points.some(([px, py]) =>
+        Math.abs(px - x) < 34 && Math.abs(py - y) < 34));
+      if (nearBuilding || inField || nearDrawing) info.tree = null;
+    }
     return info;
   }
 
@@ -823,6 +835,38 @@ class WorldRenderer {
           ctx.fillStyle = "rgba(255,255,255,0.35)";
           ctx.fillRect(tx * TILE + 4 + h * 14, ty * TILE + 8 + h * 12, 9, 2);
         }
+        // Margem natural: areia clara onde a água encosta na terra,
+        // junco verde onde a terra encosta na água.
+        const wetHere = info.kind === "agua";
+        const wetN = this.isWaterAt(wx, wy - TILE);
+        const wetS = this.isWaterAt(wx, wy + TILE);
+        const wetW = this.isWaterAt(wx - TILE, wy);
+        const wetE = this.isWaterAt(wx + TILE, wy);
+        if (wetHere && (!wetN || !wetS || !wetW || !wetE)) {
+          ctx.fillStyle = "rgba(238,220,170,0.55)";
+          if (!wetN) ctx.fillRect(tx * TILE, ty * TILE, TILE, 5);
+          if (!wetS) ctx.fillRect(tx * TILE, ty * TILE + TILE - 5, TILE, 5);
+          if (!wetW) ctx.fillRect(tx * TILE, ty * TILE, 5, TILE);
+          if (!wetE) ctx.fillRect(tx * TILE + TILE - 5, ty * TILE, 5, TILE);
+        }
+        if (!wetHere && (wetN || wetS || wetW || wetE) && h > 0.35) {
+          ctx.fillStyle = "rgba(74,122,62,0.8)";
+          for (let k = 0; k < 3; k++) {
+            const rx = tx * TILE + 5 + ((h * 97 + k * 11) % 22);
+            const ry = ty * TILE + 6 + ((h * 57 + k * 13) % 20);
+            ctx.fillRect(rx, ry, 2, 7);
+            ctx.fillRect(rx + 3, ry + 2, 2, 5);
+          }
+        }
+        // Manchas de grama/terra: quebra o xadrez, mundo natural.
+        if (info.kind === "grama" && h > 0.62) {
+          ctx.fillStyle = h > 0.85
+            ? "rgba(122,84,48,0.16)" : "rgba(255,250,200,0.10)";
+          ctx.beginPath();
+          ctx.ellipse(tx * TILE + 8 + h * 16, ty * TILE + 10 + h * 12,
+            9 + h * 7, 5 + h * 4, h * 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
         if ((info.kind === "pedra" || info.kind === "pedregulho") && h > 0.6) {
           ctx.fillStyle = "rgba(40,44,52,0.35)";
           ctx.fillRect(tx * TILE, ty * TILE + TILE - 5, TILE, 5); // sombra de encosta
@@ -881,8 +925,14 @@ class WorldRenderer {
 
   private chunkSig(): string {
     const s = this.state;
-    // Assinatura do terreno assado: seed do worldgen + estação + casa.
-    return `${s.seedHashNum}|${s.season}|${Math.round(s.homeX)},${Math.round(s.homeY)}|${s.chunkOffsetX},${s.chunkOffsetY}`;
+    // Terreno assado depende de seed/estação e da clareira ao redor
+    // de obras/campos/estradas: layout novo reassenta as árvores.
+    const layout = [
+      ...s.buildings.map((b) => `${b.type}@${Math.round(b.x)},${Math.round(b.y)}`),
+      ...s.fields.map((f) => `f@${Math.round(f.x)},${Math.round(f.y)},${Math.round(f.w)}x${Math.round(f.h)}`),
+      ...s.drawings.map((d) => `${d.kind}:${d.points.length}`),
+    ].join(";");
+    return `${s.seedHashNum}|${s.season}|${Math.round(s.homeX)},${Math.round(s.homeY)}|${s.chunkOffsetX},${s.chunkOffsetY}|${layout}`;
   }
 
   /**
@@ -1024,7 +1074,8 @@ class WorldRenderer {
     for (const c of s.claims) {
       const [ox, oy] = s.chunkOrigin(c.cx, c.cy);
       const color = ownerColor(c.owner);
-      g.rect(ox, oy, CHUNK, CHUNK).fill({ color, alpha: 0.045 });
+      const mine = c.owner === "1" || c.owner === "coroa" || c.owner === "player";
+      g.rect(ox, oy, CHUNK, CHUNK).fill({ color, alpha: mine ? 0.035 : 0.018 });
       const edges: [string, number, number, number, number][] = [
         [`${c.cx},${c.cy - 1}`, ox, oy, ox + CHUNK, oy],
         [`${c.cx},${c.cy + 1}`, ox, oy + CHUNK, ox + CHUNK, oy + CHUNK],
@@ -1034,15 +1085,51 @@ class WorldRenderer {
       for (const [nk, x0, y0, x1, y1] of edges) {
         if (claimMap.get(nk) !== c.owner) {
           g.moveTo(x0, y0).lineTo(x1, y1)
-            .stroke({ width: 2.5, color, alpha: 0.38 });
+            .stroke({ width: 2, color, alpha: mine ? 0.3 : 0.16 });
         }
       }
     }
 
-    // Campos: terra arada, fileiras da cultura por crescimento.
+    // Terreno de construção polido: fundação de terra batida com
+    // borda de pedras, sombra suave e caminho até a porta — encaixa
+    // na grama em vez de ser um quadrado solto no mundo.
+    const foundation = (cx: number, baseY: number, w: number, d: number) => {
+      const x = cx - w / 2 - 14, y = baseY - d - 8;
+      const fw = w + 28, fh = d + 30;
+      g.roundRect(x + 3, y + 5, fw, fh, 16)
+        .fill({ color: 0x2e4020, alpha: 0.28 });
+      g.roundRect(x, y, fw, fh, 16)
+        .fill({ color: 0x9a7a4e, alpha: 0.92 });
+      g.roundRect(x + 5, y + 5, fw - 10, fh - 10, 12)
+        .fill({ color: 0xb08d5a, alpha: 0.9 });
+      // pedrinhas da borda + tufos encostando na grama
+      const stones = Math.max(6, Math.floor(fw / 22));
+      for (let i = 0; i <= stones; i++) {
+        const sx = x + 6 + (i * (fw - 12)) / stones;
+        g.circle(sx, y + 4, 2.6).fill({ color: 0x8d9299, alpha: 0.85 });
+        g.circle(sx, y + fh - 4, 2.6).fill({ color: 0x7d8288, alpha: 0.85 });
+      }
+      // caminho de terra da porta para o sul
+      g.roundRect(cx - 11, baseY + 2, 22, 30, 9)
+        .fill({ color: 0xc9a86a, alpha: 0.85 });
+      g.circle(cx - 5, baseY + 14, 2.4).fill({ color: 0xa87e52, alpha: 0.8 });
+      g.circle(cx + 6, baseY + 24, 2.4).fill({ color: 0xa87e52, alpha: 0.8 });
+    };
+    foundation(s.homeX, s.homeY + 28, 96, 58);
+    for (const b of s.buildings) {
+      const [bw] = buildingSize(b.type, b.level);
+      foundation(b.x, b.y + 4, bw, 46);
+    }
+    for (const st of s.settlements) foundation(st.x, st.y + 18, 92, 52);
+
+    // Campos: terra arada com borda natural, fileiras e cultura.
     for (const f of s.fields) {
-      g.roundRect(f.x, f.y, f.w, f.h, 6)
-        .fill({ color: 0x7a5430, alpha: 0.95 });
+      g.roundRect(f.x - 5, f.y - 5, f.w + 10, f.h + 10, 12)
+        .fill({ color: 0x5d7d3c, alpha: 0.55 });
+      g.roundRect(f.x, f.y, f.w, f.h, 9)
+        .fill({ color: 0x7a5430, alpha: 0.97 });
+      g.roundRect(f.x + 4, f.y + 4, f.w - 8, f.h - 8, 7)
+        .fill({ color: 0x86603a, alpha: 0.9 });
       const cropColor = f.stage === "pronto" ? 0xe8c84a
         : f.stage === "pousio" || f.stage === "vazio" ? 0x9a7044
           : 0x6fae4e;
@@ -1055,8 +1142,20 @@ class WorldRenderer {
             alpha: 0.35 + f.growth * 0.6,
           });
       }
-      g.roundRect(f.x, f.y, f.w, f.h, 6)
+      // mudas/pontos da cultura por crescimento + postes dos cantos
+      const cropDots = Math.floor(10 + f.growth * 34);
+      for (let i = 0; i < cropDots; i++) {
+        const hx = tileHash(i * 7 + Math.round(f.x), Math.round(f.y), s.seedNum + 31);
+        const hy = tileHash(i * 11 + Math.round(f.y), Math.round(f.x), s.seedNum + 47);
+        g.circle(f.x + 8 + hx * (f.w - 16), f.y + 8 + hy * (f.h - 16),
+          1.8 + f.growth * 2.2).fill({ color: cropColor, alpha: 0.75 });
+      }
+      g.roundRect(f.x, f.y, f.w, f.h, 9)
         .stroke({ width: 3, color: 0x5d4028, alpha: 0.9 });
+      for (const [px, py] of [[f.x, f.y], [f.x + f.w, f.y],
+        [f.x, f.y + f.h], [f.x + f.w, f.y + f.h]] as const) {
+        g.rect(px - 3, py - 9, 6, 14).fill({ color: 0x6e5233 });
+      }
     }
 
     // Estradas/cercas/muros desenhados pelo jogador (+ portão onde
@@ -2038,6 +2137,10 @@ export async function startRewrite(
   let screen = "home";
   let speed = 1;
   let prevSpeed = 1;
+  // Relógio do reino: fração do dia (0 = amanhecer 07:00).
+  // 1 dia = 600s reais em 1x; velocidades multiplicam o ritmo.
+  let dayPhase = 0;
+  const clockHour = () => hourForDayPhase(dayPhase);
   let tool = "select";
   let selected: unknown = null;
   let page = 0;
@@ -2237,10 +2340,14 @@ export async function startRewrite(
         setTimeout(() => reject(new Error("timeout")), ms)),
     ]);
 
-  function adoptState(next: unknown): void {
+  function adoptState(next: unknown, syncClock = false): void {
     if (next && typeof next === "object") {
       state = next;
       world.onState(next);
+      if (syncClock) {
+        const hour = num(rec(next).hour, NaN);
+        if (Number.isFinite(hour)) dayPhase = dayPhaseForHour(hour);
+      }
     }
   }
   function toastMessages(messages: unknown): void {
@@ -2311,7 +2418,7 @@ export async function startRewrite(
           w: vp.w, h: vp.h, width: vp.w, height: vp.h, dpr: vp.dpr,
           mobile: vp.mobile, tablet: vp.tablet, safe: vp.safe,
         },
-        selected, settings,
+        selected, settings, clockHour: clockHour(),
       }), 3500);
       if (destroyed || seq !== uiSeq) return;
       const nodesRaw = Array.isArray(result) ? result : arr(rec(result).nodes);
@@ -2342,7 +2449,11 @@ export async function startRewrite(
   async function doSave(quiet = false): Promise<void> {
     if (!state) { if (!quiet) ui.toast("Nenhum reino para salvar ainda."); return; }
     await enqueue(async () => {
-      const result = await host.call(5, { state });
+      const toSave = state && typeof state === "object"
+        ? { ...(state as Record<string, unknown>), hour: clockHour(),
+            dayPhase, dayLengthSeconds: DAY_LENGTH_SECONDS }
+        : state;
+      const result = await host.call(5, { state: toSave });
       const save = typeof result === "string" ? result : rec(result).save;
       if (typeof save === "string" && save) {
         host.storeSave(save);
@@ -2363,7 +2474,7 @@ export async function startRewrite(
     hideCreateInputs();
     await enqueue(async () => {
       const result = await host.call(1, { seed, kingdom, king });
-      adoptState(rec(result).state ?? result);
+      adoptState(rec(result).state ?? result, true);
     });
     screen = "game";
     speed = 1;
@@ -2387,7 +2498,7 @@ export async function startRewrite(
     try {
       await withTimeout(enqueue(async () => {
         const result = await host.call(6, { save });
-        adoptState(rec(result).state ?? result);
+        adoptState(rec(result).state ?? result, true);
       }), 3500);
       centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     } catch {
@@ -2435,6 +2546,15 @@ export async function startRewrite(
       return;
     }
     screen = next === "hud" || next === "map" ? "game" : next;
+    if (screen !== "game") {
+      // Sair do mapa limpa grade/ghost/traço: nada vaza p/ o menu
+      // nem fica desenhado quando voltar (quadrados vermelhos).
+      pending = null;
+      pointerWorld = null;
+      stroke = null;
+      strokeStart = null;
+      world.ghostGfx.clear();
+    }
     page = 0;
     await refreshUi(true);
   }
@@ -2552,7 +2672,10 @@ export async function startRewrite(
         await setScreen(str(a.screen, "game"));
         return;
       case "build_confirm": await confirmPending(); return;
-      case "build_cancel": pending=null; ui.toast("Obra cancelada."); await refreshUi(true); return;
+      case "build_cancel":
+        pending = null; pointerWorld = null; stroke = null; strokeStart = null;
+        world.ghostGfx.clear();
+        ui.toast("Obra cancelada."); await refreshUi(true); return;
       case "setting:quality": {
         const order:Quality[]=["auto","high","balanced","performance"];
         settings.quality=order[(order.indexOf(settings.quality)+1)%order.length]!; saveSettings();
@@ -2587,6 +2710,8 @@ export async function startRewrite(
         screen = state ? "game" : "home";
         tool = "select";
         selected = null;
+        pending = null; pointerWorld = null; stroke = null; strokeStart = null;
+        world.ghostGfx.clear();
         await refreshUi(true);
         return;
       case "deselect":
@@ -2652,6 +2777,9 @@ export async function startRewrite(
   let pinchDist = 0;
   let pinchActive=false;
   let pointerWorld: [number, number] | null = null;
+  let pointerActive = false;
+  let pointerType = "";
+  let lastPointerMoveAt = 0;
   let stroke: [number, number][] | null = null;
   let strokeStart: [number, number] | null = null;
 
@@ -2721,6 +2849,9 @@ export async function startRewrite(
   };
 
   canvas.addEventListener("pointerdown", (e) => {
+    pointerActive = true;
+    pointerType = e.pointerType || "";
+    lastPointerMoveAt = performance.now();
     const [x, y] = canvasPos(e);
     if (ui.hitTest(x, y)) return; // botão Pixi cuida do toque
     if (isDawnScreen()) return; // amanhecer: sem câmera/toque no mundo
@@ -2740,6 +2871,8 @@ export async function startRewrite(
   });
 
   canvas.addEventListener("pointermove", (e) => {
+    pointerType = e.pointerType || pointerType;
+    lastPointerMoveAt = performance.now();
     const [x, y] = canvasPos(e);
     pointerWorld = screenToWorld(x, y);
     const prev = pointers.get(e.pointerId);
@@ -2779,6 +2912,8 @@ export async function startRewrite(
   });
 
   const endPointer = (e: PointerEvent) => {
+    pointerActive = false;
+    if (e.pointerType !== "mouse") pointerWorld = null;
     const wasStroke = stroke !== null;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchDist = 0;
@@ -2797,6 +2932,11 @@ export async function startRewrite(
   };
   canvas.addEventListener("pointerup", endPointer);
   canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("pointerleave", () => {
+    pointerActive = false;
+    pointerWorld = null;
+    world.ghostGfx.clear();
+  });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     if (isDawnScreen()) return;
@@ -2899,12 +3039,20 @@ export async function startRewrite(
 
   function drawGhost(time: number): void {
     const g=world.ghostGfx;g.clear();
+    if(screen!=="game") return;
     const sel=rec(selected);
-    if(typeof sel.x==="number"&&typeof sel.y==="number"){
+    if(typeof sel.x==="number"&&typeof sel.y==="number"&&!pending&&!stroke){
       const pulse=1+Math.sin(time*3.2)*0.06;
       g.circle(sel.x,sel.y-14,44*pulse).stroke({width:3.5,color:0xe8b84a,alpha:0.95});
     }
-    if(screen!=="game") return;
+    // Grade/ghost SÓ durante a interação (arrastar, confirmar,
+    // tocar ou mouse pairando). Fora disso, mapa limpo.
+    const showGhost = ghostVisible({
+      screen, tool, stroke: stroke !== null, pending: pending !== null,
+      pointerActive, pointerType,
+      msSinceMove: performance.now() - lastPointerMoveAt,
+    });
+    if (!showGhost) return;
     // Grade de construção alinhada ao snap (40), forte a cada 200.
     if(isBuildTool()){
       const vw=viewW()/cam.scale,vh=viewH()/cam.scale;
@@ -3036,8 +3184,8 @@ export async function startRewrite(
   }
 
   // ---------------------------------------------------- tempo/noite
-  let dayPhase = 0.12; // fração do dia (manhã)
   let tickInFlight = false;
+  let lastClockUiAt = 0;
   let autosaveAt = performance.now() + 25000;
   let dirtyDays = 0;
 
@@ -3096,12 +3244,17 @@ export async function startRewrite(
     const now = performance.now();
 
     if (state && screen !== "home" && screen !== "create" && speed > 0) {
-      dayPhase = Math.min(30, dayPhase + dt * speed * DAYS_PER_SEC_AT_X1);
-      const batch = speed >= 12 ? 5 : speed >= 4 ? 2 : 1;
-      if (!tickInFlight && dayPhase >= batch) {
+      // 1 dia = 600s em 1x (x4=150s, x12=50s, x30=20s por dia).
+      dayPhase += dt * speed * DAYS_PER_SEC_AT_X1;
+      if (dayPhase >= 1) {
         const days = Math.min(30, Math.floor(dayPhase));
         dayPhase -= days;
-        void runTick(days);
+        if (!tickInFlight) void runTick(days);
+      }
+      // Relógio da HUD anda sem esperar o tick do dia.
+      if (screen === "game" && now - lastClockUiAt > 5000) {
+        lastClockUiAt = now;
+        void refreshUi();
       }
     }
     if (state && dirtyDays > 0 && now >= autosaveAt) {
@@ -3110,10 +3263,7 @@ export async function startRewrite(
       void doSave(true);
     }
 
-    const hourRaw = state ? num(rec(state).hour, NaN) : NaN;
-    const hour = Number.isFinite(hourRaw)
-      ? (hourRaw + dayPhase * 2) % 24
-      : (8 + dayPhase * 24) % 24;
+    const hour = clockHour();
     const nightAlpha = isDawnScreen() ? 0 : nightAlphaFor(hour);
     drawNight(nightAlpha, hour);
 
