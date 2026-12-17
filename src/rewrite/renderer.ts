@@ -1527,6 +1527,18 @@ class WorldRenderer {
       g.rect(x1 + 11, b.y - 16, 10, 7).fill({ color: 0xadb2b8 });
       g.circle(x0 - 6, b.y - 3, 6).fill({ color: 0x9a7044 });
     }
+    // Crescimento do campo: barrinha verde/dourada na borda do
+    // canteiro, legível sem abrir menu nenhum.
+    for (const f of s.fields) {
+      if (f.growth >= 1) continue;
+      const bw = Math.min(92, Math.max(44, f.w * 0.55));
+      const bx = f.x + f.w / 2 - bw / 2;
+      const by = f.y - 12;
+      g.roundRect(bx - 2, by - 2, bw + 4, 10, 3)
+        .fill({ color: 0x10141e, alpha: 0.85 });
+      g.roundRect(bx, by, Math.max(4, bw * f.growth), 6, 3)
+        .fill({ color: f.growth > 0.8 ? 0xf2c14e : 0x6cc474, alpha: 0.97 });
+    }
     // mastro + bandeira da Casa Central
     g.rect(s.homeX - 2, s.homeY - 118, 4, 44).fill({ color: 0x5d4630 });
     g.poly([
@@ -1616,13 +1628,16 @@ class WorldRenderer {
     if (built < 1) b.barBg.visible = true;
     else if (!b.banner.visible) b.barBg.visible = false;
     if (built < 1) {
-      b.barBg.position.set(0, -h - 12);
-      b.barBg.width = w; b.barBg.height = 7;
-      b.barBg.tint = 0x2e2118; b.barBg.alpha = 0.75;
-      b.bar.position.set(-w / 2 + (w * built) / 2, -h - 12);
+      // Barra de progresso em tempo real sobre a obra: trilho
+      // escuro com moldura clara implícita e preenchimento
+      // verde->dourado conforme aproxima da conclusão.
+      b.barBg.position.set(0, -h - 13);
+      b.barBg.width = w + 4; b.barBg.height = 10;
+      b.barBg.tint = 0x10141e; b.barBg.alpha = 0.88;
+      b.bar.position.set(-w / 2 + (w * built) / 2, -h - 13);
       b.bar.width = Math.max(4, w * built);
-      b.bar.height = 5;
-      b.bar.tint = 0xe8b84a;
+      b.bar.height = 6;
+      b.bar.tint = built > 0.8 ? 0xf2c14e : 0x6cc474;
       b.bar.alpha = 1;
     }
     b.root.alpha = 1;
@@ -2479,10 +2494,10 @@ class SoundEngine {
 
 // ------------------------------------------------------------ app
 type Quality = "auto"|"high"|"balanced"|"performance";
-interface GameSettings { quality:Quality; sound:boolean; minimap:boolean; particles:boolean; summaryAuto:boolean }
+interface GameSettings { quality:Quality; sound:boolean; minimap:boolean; particles:boolean; summaryAuto:boolean; autoSave:boolean }
 const SETTINGS_KEY="maloria-rewrite-settings";
 function loadSettings(): GameSettings {
-  try { const raw=JSON.parse(localStorage.getItem(SETTINGS_KEY)??"{}"); return {quality:["auto","high","balanced","performance"].includes(raw.quality)?raw.quality:"auto",sound:raw.sound===true,minimap:raw.minimap!==false,particles:raw.particles!==false,summaryAuto:raw.summaryAuto!==false}; } catch { return {quality:"auto",sound:false,minimap:true,particles:true,summaryAuto:true}; }
+  try { const raw=JSON.parse(localStorage.getItem(SETTINGS_KEY)??"{}"); return {quality:["auto","high","balanced","performance"].includes(raw.quality)?raw.quality:"auto",sound:raw.sound===true,minimap:raw.minimap!==false,particles:raw.particles!==false,summaryAuto:raw.summaryAuto!==false,autoSave:raw.autoSave!==false}; } catch { return {quality:"auto",sound:false,minimap:true,particles:true,summaryAuto:true,autoSave:true}; }
 }
 let activeQuality: Quality = loadSettings().quality;
 function resolutionFor(w: number, h: number): number {
@@ -2801,6 +2816,57 @@ export async function startRewrite(
     }
   }
 
+  // ---- números flutuantes "juicy" (+15 Ouro, +2 Madeira...)
+  const floatLayer = new Container();
+  floatLayer.eventMode = "none";
+  interface FloatText { text: Text; x: number; y: number; t: number; life: number }
+  const floatTexts: FloatText[] = [];
+  const floatPool: Text[] = [];
+  function spawnFloat(label: string, wx: number, wy: number, color: number, delay = 0): void {
+    if (floatTexts.length >= 10) return;
+    let text = floatPool.pop();
+    if (!text) {
+      text = new Text({
+        text: "", resolution: 2,
+        style: {
+          fontFamily: "system-ui, sans-serif", fontSize: 17,
+          fontWeight: "800", fill: 0xffffff, align: "center",
+          stroke: { color: 0x14100a, width: 4, alpha: 0.9 },
+        },
+      });
+      text.anchor.set(0.5);
+      floatLayer.addChild(text);
+    }
+    text.text = label;
+    text.style.fill = color;
+    text.visible = delay <= 0;
+    text.alpha = 1;
+    text.scale.set(0.8);
+    floatTexts.push({ text, x: wx, y: wy, t: -delay, life: 1.7 });
+  }
+  function drawFloats(dt: number): void {
+    for (let i = floatTexts.length - 1; i >= 0; i--) {
+      const f = floatTexts[i]!;
+      f.t += dt;
+      if (f.t < 0) { f.text.visible = false; continue; }
+      if (f.t >= f.life) {
+        f.text.visible = false;
+        floatPool.push(f.text);
+        floatTexts.splice(i, 1);
+        continue;
+      }
+      const p = f.t / f.life;
+      const sx = viewW() / 2 + (f.x - cam.x) * cam.scale;
+      const sy = viewH() / 2 + (f.y - cam.y) * cam.scale * CAM_TILT
+        - 34 - p * 58;
+      f.text.visible = true;
+      f.text.position.set(sx, sy);
+      const pop = p < 0.16 ? 0.8 + (p / 0.16) * 0.35 : 1.15 - (p - 0.16) * 0.12;
+      f.text.scale.set(pop);
+      f.text.alpha = p > 0.72 ? Math.max(0, (1 - p) / 0.28) : 1;
+    }
+  }
+
   let state: unknown = null;
   let screen = "home";
   let speed = 1;
@@ -2890,7 +2956,7 @@ export async function startRewrite(
   dawn.draw(viewW(), viewH());
   app.stage.addChild(
     world.world, world.glowWorld, dawn.container,
-    weatherLayer, gradeLayer, fxLayer, minimapGfx, lootLayer,
+    weatherLayer, gradeLayer, fxLayer, minimapGfx, lootLayer, floatLayer,
     ui.container,
   );
   // Home é a tela inicial: amanhecer visível desde o primeiro frame,
@@ -3107,11 +3173,45 @@ export async function startRewrite(
   // escada avançou — detectado pelo state, sem tocar na mecânica.
   let lastEra = -1;
   let lastStepId = "";
+  let prevResources: Record<string, number> | null = null;
+  let prevBuilt = new Map<string, number>();
   const URGENCY_STEPS = new Set(["fome", "divida", "obra-parada", "estoque-inverno"]);
-  function adoptState(next: unknown, syncClock = false): void {
+  function adoptState(next: unknown, syncClock = false, quietFloats = false): void {
     if (next && typeof next === "object") {
+      const prevRes = prevResources;
+      const prevB = prevBuilt;
       state = next;
       world.onState(next);
+      // Juicy: ganhos reais de recurso sobem sobre a capital/obra;
+      // conclusão de prédio ganha o próprio número flutuante.
+      const resNow = rec(rec(next).resources);
+      const resLabels: [string, string, number][] = [
+        ["ouro", "Ouro", 0xffd97a], ["comida", "Comida", 0xa8e6a1],
+        ["madeira", "Madeira", 0xe0aa6e], ["pedra", "Pedra", 0xd8dde2],
+        ["ferro", "Ferro", 0xffc4a8], ["sementes", "Sementes", 0xb8e986],
+      ];
+      if (!quietFloats && prevRes && screen !== "home" && screen !== "create") {
+        let slot = 0;
+        for (const [key, label, color] of resLabels) {
+          const gain = Math.floor(num(resNow[key], 0) - (prevRes[key] ?? 0));
+          if (gain >= 1 && slot < 5) {
+            spawnFloat(`+${gain} ${label}`,
+              world.state.homeX + (slot - 1) * 54,
+              world.state.homeY - 58 - slot * 10, color, slot * 0.14);
+            slot++;
+          }
+        }
+        for (const b of world.state.buildings) {
+          const was = prevB.get(b.id);
+          if (was !== undefined && was < 1 && b.built >= 1) {
+            spawnFloat("Obra pronta!", b.x, b.y - 54, 0x8fd694, slot * 0.14);
+            burst(b.x, b.y, "build");
+          }
+        }
+      }
+      prevResources = Object.fromEntries(
+        resLabels.map(([key]) => [key, num(resNow[key], 0)]));
+      prevBuilt = new Map(world.state.buildings.map((b) => [b.id, b.built]));
       if (syncClock) {
         const hour = num(rec(next).hour, NaN);
         if (Number.isFinite(hour)) dayPhase = dayPhaseForHour(hour);
@@ -3219,7 +3319,7 @@ export async function startRewrite(
           w: vp.w, h: vp.h, width: vp.w, height: vp.h, dpr: vp.dpr,
           mobile: vp.mobile, tablet: vp.tablet, safe: vp.safe,
         },
-        selected, settings, clockHour: clockHour(),
+        selected, settings, clockHour: clockHour(), speed,
       }), 3500);
       if (destroyed || seq !== uiSeq) return;
       const nodesRaw = Array.isArray(result) ? result : arr(rec(result).nodes);
@@ -3280,7 +3380,7 @@ export async function startRewrite(
     hideCreateInputs();
     await enqueue(async () => {
       const result = await host.call(1, { seed, kingdom, king });
-      adoptState(rec(result).state ?? result, true);
+      adoptState(rec(result).state ?? result, true, true);
     });
     screen = "game";
     speed = 1;
@@ -3309,7 +3409,7 @@ export async function startRewrite(
     try {
       await withTimeout(enqueue(async () => {
         const result = await host.call(6, { save });
-        adoptState(rec(result).state ?? result, true);
+        adoptState(rec(result).state ?? result, true, true);
       }), 3500);
       centerHome(viewW() < 600 ? 1.12 : viewW() < 1000 ? 1.0 : 0.92);
     } catch {
@@ -3322,7 +3422,7 @@ export async function startRewrite(
     if (!save) { ui.toast("Nenhum save encontrado."); return; }
     await enqueue(async () => {
       const result = await host.call(6, { save });
-      adoptState(rec(result).state ?? result);
+      adoptState(rec(result).state ?? result, false, true);
     });
     screen = "game";
     speed = 1;
@@ -3532,6 +3632,8 @@ export async function startRewrite(
       case "setting:minimap": settings.minimap=!settings.minimap; saveSettings(); await refreshUi(true); return;
       case "setting:particles": settings.particles=!settings.particles; saveSettings(); await refreshUi(true); return;
       case "setting:summary": settings.summaryAuto=!settings.summaryAuto; saveSettings(); await refreshUi(true); return;
+      case "setting:autoSave":
+      case "setting:autosave": settings.autoSave=!settings.autoSave; saveSettings(); ui.toast(settings.autoSave?"Auto-save ligado.":"Auto-save desligado — salve manualmente."); await refreshUi(true); return;
       case "map_big":
         // Abrir pelas configurações fecha o menu e cancela a
         // construção; fechar volta ao mapa limpo. X/toque fora/
@@ -3638,7 +3740,7 @@ export async function startRewrite(
       : Math.min(88, vp.w * 0.24);
     return {
       x: bigMap ? (vp.w - size) / 2 : vp.w - vp.safe.right - size - 8,
-      y: bigMap ? Math.max(vp.safe.top + 64, 72) : 74,
+      y: bigMap ? Math.max(vp.safe.top + 64, 72) : vp.safe.top + (vp.w < 600 ? 196 : 122),
       size,
     };
   }
@@ -3757,15 +3859,23 @@ export async function startRewrite(
     if (ui.hitTest(x, y)) return; // botão Pixi cuida do toque
     if (isDawnScreen()) return; // amanhecer: sem câmera/toque no mundo
     if (screen !== "game") {
-      // Menu/configurações: toque dentro de um painel só consome;
-      // toque fora de tudo fecha o menu. Nada mexe no mundo atrás.
+      // Painel lateral/dock de obras: o reino continua vivo e
+      // clicável ao fundo — arrastar fora do painel move a câmera,
+      // toque curto fora fecha, toque dentro só consome.
       const inside = lastUiNodes.some((n) => n.w > 0 && n.h > 0
         && inRect(x, y, n));
-      if (!inside && isMenuScreen(screen)) {
-        void handleUiAction("close_menu", null);
-      }
-      pointerActive = false;
       pointerWorld = null;
+      if (inside || isDawnScreen()) {
+        pointerActive = false;
+        return;
+      }
+      pointerActive = true;
+      pointerType = e.pointerType || "";
+      lastPointerMoveAt = performance.now();
+      canvas.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x, y });
+      dragMoved = 0;
+      dragStart = { x, y, t: performance.now() };
       return;
     }
     // Toque no minimapa pequeno abre o mapa grande.
@@ -3801,8 +3911,28 @@ export async function startRewrite(
   });
 
   canvas.addEventListener("pointermove", (e) => {
-    if (bigMap || screen !== "game") {
+    if (bigMap) {
       pointerWorld = null; // hover não acende ghost atrás de overlay
+      return;
+    }
+    if (screen !== "game") {
+      // Arrastar fora do painel lateral move a câmera (reino vivo
+      // ao fundo), sem acender ghost nem construir atrás do menu.
+      pointerWorld = null;
+      const prevMenu = pointers.get(e.pointerId);
+      if (!prevMenu || isDawnScreen()) return;
+      const [mx, my] = canvasPos(e);
+      pointers.set(e.pointerId, { x: mx, y: my });
+      const mdx = mx - prevMenu.x;
+      const mdy = my - prevMenu.y;
+      dragMoved += Math.abs(mdx) + Math.abs(mdy);
+      if (dragMoved > 6) {
+        camT.x -= mdx / camT.scale;
+        camT.y -= mdy / (camT.scale * CAM_TILT);
+        camVel.x = -mdx / camT.scale * 42;
+        camVel.y = -mdy / (camT.scale * CAM_TILT) * 42;
+        applyCamera();
+      }
       return;
     }
     pointerType = e.pointerType || pointerType;
@@ -3867,6 +3997,15 @@ export async function startRewrite(
     if (pointers.size > 0) return;
     if(pinchActive){pinchActive=false;if(wasStroke)void finishStroke();dragStart=null;return;}
     const [x, y] = canvasPos(e);
+    if (screen !== "game" && isMenuScreen(screen)) {
+      // Toque curto fora do painel fecha; arrasto foi câmera.
+      if (dragStart && dragMoved <= 8
+        && performance.now() - dragStart.t < 600) {
+        void handleUiAction("close_menu", null);
+      }
+      dragStart = null;
+      return;
+    }
     if (wasStroke) {
       void finishStroke();
     } else if (dragStart && dragMoved <= 8
@@ -3886,8 +4025,9 @@ export async function startRewrite(
   });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
-    if (isDawnScreen() || bigMap || screen !== "game") return;
+    if (isDawnScreen() || bigMap) return;
     const [x, y] = canvasPos(e as unknown as PointerEvent);
+    if (screen !== "game" && ui.hitTest(x, y)) return;
     camVel.x = 0; camVel.y = 0;
     const anchor: [number, number] = [
       camT.x + (x - viewW() / 2) / camT.scale,
@@ -4248,7 +4388,7 @@ export async function startRewrite(
         void refreshUi();
       }
     }
-    if (state && dirtyDays > 0 && now >= autosaveAt) {
+    if (settings.autoSave && state && dirtyDays > 0 && now >= autosaveAt) {
       autosaveAt = now + 25000;
       dirtyDays = 0;
       void doSave(true);
@@ -4272,6 +4412,7 @@ export async function startRewrite(
       minimapGfx.clear();
       dawn.update(elapsed);
       updateWeather(dt, elapsed, light);
+      drawFloats(dt);
       ui.update(now);
       return;
     }
@@ -4289,6 +4430,7 @@ export async function startRewrite(
     world.updateWater(elapsed, cam.scale, viewX, viewY, viewWorldW, viewWorldH);
     drawGhost(elapsed);
     updateWeather(dt, elapsed, light);
+    drawFloats(dt);
     ui.update(now);
   });
 
@@ -4317,7 +4459,7 @@ export async function startRewrite(
   window.addEventListener("orientationchange", onResize);
 
   const onVisibility = () => {
-    if (document.visibilityState === "hidden" && state) void doSave(true);
+    if (document.visibilityState === "hidden" && state && settings.autoSave) void doSave(true);
   };
   document.addEventListener("visibilitychange", onVisibility);
   canvas.addEventListener("webglcontextlost", (e) => {

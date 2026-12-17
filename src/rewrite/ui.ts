@@ -15,9 +15,22 @@
 //     label, action, args, enabled, style }
 // Coordenadas em px CSS da viewport. style é string ("primary",
 // "active", "danger", "tab", "slot", "field", "title", "small",
-// "muted", "tooltip", ...) ou objeto { bg, color, fontSize, align,
+// "muted", "tooltip", "build-card", "resource-chip", "side-panel",
+// "build-dock", ...) ou objeto { bg, color, fontSize, align,
 // alpha, value, max }. Barra lê value/max de args, style ou do nó,
 // ou "12/30" do rótulo, ou args.progress (0..1).
+//
+// args opcionais lidos pelo cliente (só apresentação):
+//   tooltip: string | { title, body }  (hover do mouse / toque longo;
+//     toque longo mostra a dica e NÃO dispara a ação ao soltar)
+//   badge: número > 0 (círculo vermelho/dourado no canto; substitui
+//     o ponto "●" do rótulo)
+//   resource/value/rate/cap/full: chip de recurso (resource-* ou
+//     hud-resources com args.resources[]) — tooltip de taxa/estoque
+//   cost/subtitle/affordable: card de construção (build-card-*),
+//     custo em string, número, mapa {madeira: 30} ou lista
+//   alpha: opacidade do modal-backdrop/painel (painel lateral não
+//     escurece a tela toda por padrão)
 //
 // Garantias do cliente sobre o layout que chega:
 //   - todo alvo tocável tem >= 48px (desenho cresce do centro quando
@@ -827,14 +840,56 @@ function iconFromText(text: string): UiIconName | null {
   return null;
 }
 
+const ICON_NAMES = new Set<string>([
+  "crown", "play", "pause", "close", "check", "save", "load", "home",
+  "dice", "globe", "person", "people", "target", "sunrise", "hammer",
+  "map", "cards", "menu", "field", "wall", "demolish", "select",
+  "road", "fence", "gate", "lock", "coin", "food", "wood", "stone",
+  "iron", "seed", "heart", "scroll", "gear", "camera", "compass",
+  "download", "upload", "sword", "shield", "book", "star", "plus",
+  "arrow-left", "arrow-right", "info", "warning", "house", "market",
+  "tree", "fish", "cow", "sun", "sparkle", "sound", "handshake",
+  "gift", "dove", "flask", "scale", "candle", "axe", "pick", "anvil",
+  "cap", "building", "flag", "clock", "weather", "basket", "wheat",
+]);
+
+/** Ícone de um recurso pelo nome (pt/en), ou null se desconhecido. */
+export function resourceIconName(resource: unknown): UiIconName | null {
+  if (typeof resource !== "string") return null;
+  const key = resource.toLowerCase();
+  const map: [RegExp, UiIconName][] = [
+    [/ouro|gold|moeda|coin|dinheiro/, "coin"],
+    [/comida|alimento|food|pão|pao|trigo/, "food"],
+    [/madeira|wood|lenha|tábua|tabua/, "wood"],
+    [/pedra|stone|rocha/, "stone"],
+    [/ferro|iron|minério|minerio|aço|aco/, "iron"],
+    [/semente|seed|muda/, "seed"],
+    [/popula|people|morador|habitante|povo/, "people"],
+    [/esperança|esperanca|hope|aprovação|aprovacao|saúde|saude/, "heart"],
+    [/peixe|fish/, "fish"],
+    [/gado|rebanho|cow|animal/, "cow"],
+    [/árvore|arvore|tree|floresta/, "tree"],
+  ];
+  for (const [re, icon] of map) if (re.test(key)) return icon;
+  return null;
+}
+
 /** Ícone semântico de um nó (emoji do rótulo, id, ação ou palavras). */
 export function iconForUiNode(node: UiNode): UiIconName | null {
   const label = typeof node.label === "string" ? node.label : "";
+  const args = rec(node.args);
+  if (typeof args.icon === "string" && ICON_NAMES.has(args.icon)) {
+    return args.icon as UiIconName;
+  }
   const fromEmoji = iconFromText(label);
   // Cadeado é selo de estado, não identidade: prédio travado mantém
   // o ícone de prédio e ganha o cadeado como selo à direita.
   if (fromEmoji && fromEmoji !== "lock") return fromEmoji;
-  const args = rec(node.args);
+  const resourceIcon = resourceIconName(args.resource)
+    ?? (String(node.id ?? "").startsWith("resource-")
+      ? resourceIconName(String(node.id).slice("resource-".length))
+      : null);
+  if (resourceIcon) return resourceIcon;
   const key = [
     node.id ?? "", node.action ?? "",
     typeof args.tool === "string" ? args.tool : "",
@@ -855,7 +910,8 @@ export function iconForUiNode(node: UiNode): UiIconName | null {
     [/tab-kingdom|menu-tab-kingdom/, "crown"],
     [/tab-world|menu-tab-world/, "map"],
     [/tab-cards|menu-tab-cards/, "cards"],
-    [/tab-more|menu-tab-more|settings|config/, "menu"],
+    [/hud-settings|settings|config/, "gear"],
+    [/tab-more|menu-tab-more/, "menu"],
     [/next-step|objective|objetivo/, "target"],
     [/found_daughter|daughter/, "building"],
     [/border_post|posto/, "flag"],
@@ -866,6 +922,16 @@ export function iconForUiNode(node: UiNode): UiIconName | null {
     [/road/, "road"],
     [/fence/, "fence"],
     [/select/, "select"],
+    [/build-card-(campo|field|plantacao|plantação)/, "field"],
+    [/build-card-(cerca|fence|curral)/, "fence"],
+    [/build-card-(muralha|wall|torre)/, "wall"],
+    [/build-card-(mercado|market|armazem|armazém)/, "market"],
+    [/build-card-(forja|ferraria|oficina)/, "anvil"],
+    [/build-card-(quartel|treinamento)/, "sword"],
+    [/build-card-(templo)/, "candle"],
+    [/build-card-(escola|biblioteca)/, "book"],
+    [/build-card-(celeiro)/, "basket"],
+    [/build-card-(estrada|road)/, "road"],
     [/caption-kingdom/, "crown"],
     [/caption-king/, "person"],
     [/caption-seed/, "globe"],
@@ -891,6 +957,7 @@ export function iconForUiNode(node: UiNode): UiIconName | null {
     [/território|mapa|minimapa|batedor/, "compass"],
     [/clima|estação|chuva|sol/, "weather"],
     [/foto/, "camera"],
+    [/configura|ajustes|opções|opcoes/, "gear"],
     [/salvar/, "save"],
     [/carregar/, "load"],
     [/^(casa|poço|barril|cisterna|pátio|cabana|pedreira|serraria|taverna|celeiro|armazém|templo|oficina|canais|aqueduto|estufa|moinho|porto|queijaria|torre|forja|ferraria|padaria|cervejaria|tecelagem|farol|espantalho|composteira|colmeia|praça|posto|centro)/, "house"],
@@ -1000,19 +1067,241 @@ function setTextStyle(t: Text, fill: number, weight: string,
   t.anchor.set(align === "left" ? 0 : align === "right" ? 1 : 0.5, 0.5);
 }
 
+// ------------------------------------------- classificação dos nós
+// Convenções de id/style/args que o Rust pode usar; tudo opcional,
+// nó sem nenhuma delas desenha como antes.
+
+function styleNameOf(node: UiNode): string {
+  return styleOf(node).name.toLowerCase();
+}
+
+/** Card de construção da doca inferior (build-card-*). */
+export function isBuildCardNode(node: UiNode): boolean {
+  const id = String(node.id ?? "");
+  const args = rec(node.args);
+  return id === "build-card" || id.startsWith("build-card-")
+    || styleNameOf(node).includes("build-card")
+    || args.kind === "build-card" || args.type === "build-card";
+}
+
+/** Chip individual de recurso da barra de recursos (resource-*). */
+export function isResourceChipNode(node: UiNode): boolean {
+  const id = String(node.id ?? "");
+  const args = rec(node.args);
+  if (id === "hud-resources" || id === "resource-bar") return false;
+  return id.startsWith("resource-") || id.startsWith("hud-resource-")
+    || styleNameOf(node).includes("resource-chip")
+    || styleNameOf(node).includes("resource")
+    || (typeof args.resource === "string" && args.value !== undefined);
+}
+
+/** Painel lateral (não é modal de tela cheia). */
+export function isSidePanelNode(node: UiNode): boolean {
+  const id = String(node.id ?? "");
+  const args = rec(node.args);
+  return id === "side-panel" || id.startsWith("side-panel-")
+    || id.endsWith("-side-panel")
+    || styleNameOf(node).includes("side-panel")
+    || args.panel === "side" || args.side !== undefined;
+}
+
+/** Doca inferior de construção. */
+export function isBuildDockNode(node: UiNode): boolean {
+  const id = String(node.id ?? "");
+  return id === "build-dock" || id.startsWith("build-dock-")
+    || id === "dock-build" || styleNameOf(node).includes("build-dock");
+}
+
+/** Barra de recursos em uma linha. */
+export function isResourceBarNode(node: UiNode): boolean {
+  const id = String(node.id ?? "");
+  return id === "hud-resources" || id === "resource-bar"
+    || id === "hud-resource-bar"
+    || styleNameOf(node).includes("resource-bar");
+}
+
 /**
- * Camadas (z): HUD embaixo, hotbar acima, seleção acima da hotbar,
- * véu modal cobrindo HUD/mapa, menu e filhos por cima do véu.
+ * Camadas (z): painéis/HUD embaixo, barra de recursos acima do HUD,
+ * hotbar, doca de construção e cards, seleção, véu modal cobrindo
+ * HUD/mapa, fundo do painel lateral sobre o véu mas sob os filhos,
+ * menu/filhos, tooltip flutuante por cima de tudo. O índice só
+ * desempata dentro da camada (nunca invade a camada seguinte).
  */
 export function layerOf(node: UiNode, index: number): number {
   const id = String(node.id ?? "");
+  const tie = Math.min(Math.max(index, 0), 99) / 100;
   if (id === "modal-backdrop") return 400;
+  if (id === "tooltip" || id.startsWith("tooltip-")
+    || styleNameOf(node).includes("tooltip")) return 1200 + tie;
+  if (isSidePanelNode(node)) {
+    // Fundo do painel sob os filhos; filhos sobre o menu comum.
+    return node.kind === "panel" ? 470 + tie : 560 + tie;
+  }
   if (id === "menu" || id.startsWith("menu-") || id.startsWith("row-")
-    || id.startsWith("page-")) return 500 + index;
-  if (id === "selection" || id.startsWith("selection-")) return 350 + index;
-  if (id === "dock" || id.startsWith("tab-")) return 300 + index;
-  if (node.kind === "panel") return 10 + index;
-  return 100 + index;
+    || id.startsWith("page-")) return 500 + tie;
+  if (id === "selection" || id.startsWith("selection-")) return 360 + tie;
+  if (isBuildCardNode(node)) return 345 + tie;
+  if (isBuildDockNode(node)) return node.kind === "panel" ? 330 + tie : 345 + tie;
+  if (id === "dock" || id.startsWith("tab-")) return 300 + tie;
+  if (isResourceChipNode(node)) return 190 + tie;
+  if (isResourceBarNode(node)) return node.kind === "panel" ? 175 + tie : 185 + tie;
+  if (node.kind === "panel") return 10 + tie;
+  return 100 + tie;
+}
+
+// ------------------------------------------------- tooltip / badge
+export interface TooltipText { title: string; body: string }
+
+const RESOURCE_NAMES: Record<string, string> = {
+  gold: "Ouro", ouro: "Ouro", coin: "Ouro", coins: "Ouro",
+  food: "Comida", comida: "Comida", alimento: "Comida",
+  wood: "Madeira", madeira: "Madeira",
+  stone: "Pedra", pedra: "Pedra",
+  iron: "Ferro", ferro: "Ferro",
+  seed: "Sementes", seeds: "Sementes", sementes: "Sementes",
+  population: "População", populacao: "População",
+  "população": "População", people: "População",
+  hope: "Esperança", esperanca: "Esperança", "esperança": "Esperança",
+  approval: "Aprovação", "aprovação": "Aprovação",
+};
+
+/** Nome exibível de um recurso ("gold" -> "Ouro"). */
+export function resourceDisplayName(resource: unknown): string {
+  if (typeof resource !== "string" || !resource.trim()) return "Recurso";
+  const key = resource.trim().toLowerCase();
+  return RESOURCE_NAMES[key]
+    ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+/** Número curto pt-BR: 1200 -> "1.200", 3.5 -> "3,5". */
+export function formatUiNumber(v: unknown): string {
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return "";
+  const rounded = Math.abs(n) >= 100 ? Math.round(n)
+    : Math.round(n * 10) / 10;
+  return rounded.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+}
+
+function signedRate(rate: unknown): string {
+  const n = typeof rate === "number" ? rate : Number(rate);
+  if (!Number.isFinite(n) || n === 0) return "0";
+  return `${n > 0 ? "+" : "−"}${formatUiNumber(Math.abs(n))}`;
+}
+
+/**
+ * Custo legível de args.cost: string pronta, número (ouro), mapa
+ * {madeira: 30, pedra: 5} ou lista [{resource, amount}] / pares.
+ * "" quando não há custo.
+ */
+export function costTextForNode(node: UiNode): string {
+  return costText(rec(node.args).cost);
+}
+
+export function costText(cost: unknown): string {
+  if (typeof cost === "string") return cleanUiLabel(cost);
+  if (typeof cost === "number" && cost > 0) {
+    return `${formatUiNumber(cost)} ouro`;
+  }
+  const parts: string[] = [];
+  const push = (resource: unknown, amount: unknown) => {
+    const n = typeof amount === "number" ? amount : Number(amount);
+    if (Number.isFinite(n) && n > 0) {
+      parts.push(`${formatUiNumber(n)} ${resourceDisplayName(resource).toLowerCase()}`);
+    }
+  };
+  if (Array.isArray(cost)) {
+    for (const entry of cost) {
+      if (Array.isArray(entry)) push(entry[0], entry[1]);
+      else {
+        const e = rec(entry);
+        push(e.resource ?? e.name ?? e.id, e.amount ?? e.value ?? e.qty);
+      }
+    }
+  } else if (cost && typeof cost === "object") {
+    for (const [k, v] of Object.entries(cost as Record<string, unknown>)) {
+      push(k, v);
+    }
+  }
+  return parts.join(" · ");
+}
+
+/** Badge numérico de args.badge (> 0); 0 = sem badge. */
+export function badgeCountForNode(node: UiNode): number {
+  const badge = rec(node.args).badge;
+  const n = typeof badge === "number" ? badge
+    : typeof badge === "string" ? Number(badge) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function tooltipParts(raw: unknown): TooltipText | null {
+  if (typeof raw === "string" && raw.trim()) {
+    const text = cleanUiLabel(raw);
+    const nl = text.indexOf("\n");
+    if (nl > 0) {
+      return {
+        title: text.slice(0, nl).trim(),
+        body: text.slice(nl + 1).trim(),
+      };
+    }
+    return { title: "", body: text };
+  }
+  const o = rec(raw);
+  const pick = (keys: string[]) => keys
+    .map((k) => o[k])
+    .find((v) => typeof v === "string" && v.trim()) as string | undefined;
+  const title = pick(["title", "name", "label"]) ?? "";
+  const body = pick(["body", "text", "desc", "description", "hint"]) ?? "";
+  if (!title && !body) return null;
+  return { title: cleanUiLabel(title), body: cleanUiLabel(body) };
+}
+
+/**
+ * Tooltip de um nó, ou null. Fontes, nesta ordem: args.tooltip
+ * (string ou {title, body}); chip de recurso (args.resource/value/
+ * rate/cap/full vira taxa/estoque); card de construção (subtitle/
+ * desc + custo). Título cai para o rótulo limpo do nó.
+ */
+export function tooltipTextForNode(node: UiNode): TooltipText | null {
+  const args = rec(node.args);
+  const label = cleanUiLabel(typeof node.label === "string" ? node.label : "");
+  const explicit = tooltipParts(args.tooltip);
+  let title = explicit?.title ?? "";
+  let body = explicit?.body ?? "";
+
+  if (isResourceChipNode(node) || typeof args.resource === "string") {
+    title = title || resourceDisplayName(args.resource);
+    if (!body) {
+      const lines: string[] = [];
+      const value = formatUiNumber(args.value)
+        || (/\d/.test(label) ? label : "");
+      const cap = formatUiNumber(args.cap);
+      if (value) lines.push(`Estoque: ${value}${cap ? `/${cap}` : ""}`);
+      if (args.rate !== undefined) lines.push(`Taxa: ${signedRate(args.rate)}`);
+      if (args.full === true) lines.push("Estoque cheio");
+      body = lines.join("\n");
+    }
+  }
+
+  if (isBuildCardNode(node) || args.cost !== undefined) {
+    title = title || label;
+    const desc = typeof args.subtitle === "string" ? cleanUiLabel(args.subtitle)
+      : typeof args.desc === "string" ? cleanUiLabel(args.desc)
+        : typeof args.description === "string"
+          ? cleanUiLabel(args.description) : "";
+    const cost = costText(args.cost);
+    const extra: string[] = [];
+    if (desc && desc !== body && !body.includes(desc)) extra.push(desc);
+    if (cost && !body.includes(cost)) extra.push(`Custo: ${cost}`);
+    if (args.affordable === false || args.canAfford === false) {
+      extra.push("Recursos insuficientes");
+    }
+    if (extra.length) body = [body, ...extra].filter(Boolean).join("\n");
+  }
+
+  if (!title && !body) return null;
+  if (!title) title = label;
+  if (title && body === title) body = "";
+  return { title, body };
 }
 
 // ---------------------------------------------------------- recompensa
@@ -1046,6 +1335,10 @@ function barFraction(node: UiNode, obj: StyleObj, label: string): number {
 }
 
 // --------------------------------------------------------------- item
+interface ResourceSegment {
+  x: number; w: number; tip: TooltipText;
+}
+
 interface UiItem {
   root: Container;
   bg: Graphics;
@@ -1053,15 +1346,42 @@ interface UiItem {
   extra: Container;
   text: Text;
   subText: Text;
+  badgeText: Text;
   sig: string;
   node: UiNode;
   hit: Rectangle;
   hover: boolean;
   pressed: boolean;
   lastIndex: number;
+  /** Retângulo desenhado (px da viewport), p/ ancorar o tooltip. */
+  x: number; y: number; w: number; h: number;
+  /** Segmentos da barra de recursos (tooltip por recurso). */
+  segments: ResourceSegment[];
+  pointerType: string;
+  pressAt: number;
+  pressX: number;
+  pressY: number;
+  /** Toque longo mostrou tooltip: soltar não dispara a ação. */
+  longPressConsumed: boolean;
 }
 
 interface ToastMsg { msg: string; loot: boolean; icon: UiIconName }
+
+export interface FloatTextOptions {
+  /** Tamanho da fonte (px). Padrão 20. */
+  size?: number;
+  /** Duração total (ms), 600–3000. Padrão 1400. */
+  duration?: number;
+}
+
+interface FloatMsg {
+  text: Text;
+  start: number;
+  x: number;
+  y: number;
+  drift: number;
+  duration: number;
+}
 
 export class RewriteUi {
   readonly container = new Container();
@@ -1082,6 +1402,21 @@ export class RewriteUi {
   private toastStart = 0;
   private toastBaseX = 0;
   private toastSig = "";
+  private tooltipBox = new Container();
+  private tooltipBg = new Graphics();
+  private tooltipTitle = makeText();
+  private tooltipBody = makeText();
+  private tooltipItem: UiItem | null = null;
+  private tooltipSegment: ResourceSegment | null = null;
+  private tooltipShowAt = 0;
+  private tooltipTrigger: "hover" | "longpress" = "hover";
+  private tooltipShownAt = 0;
+  private tooltipBaseY = 0;
+  private tooltipSig = "";
+  private floatsBox = new Container();
+  private floats: FloatMsg[] = [];
+  private floatSeq = 0;
+  private hasSidePanel = false;
   private viewport: ViewportInfo = {
     w: 390, h: 844, dpr: 2, mobile: true, tablet: false,
     safe: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -1098,14 +1433,23 @@ export class RewriteUi {
     this.toastBox.visible = false;
     this.toastBox.eventMode = "none";
     this.toastBox.addChild(this.toastBg, this.toastFx, this.toastText);
-    this.container.addChild(this.missionBox, this.toastBox);
+    this.floatsBox.zIndex = 1100;
+    this.floatsBox.eventMode = "none";
+    this.tooltipBox.zIndex = 1200;
+    this.tooltipBox.visible = false;
+    this.tooltipBox.eventMode = "none";
+    this.tooltipBox.addChild(
+      this.tooltipBg, this.tooltipTitle, this.tooltipBody);
+    this.container.addChild(
+      this.missionBox, this.toastBox, this.floatsBox, this.tooltipBox);
   }
 
   /** true se o ponto cai num botão/campo (câmera não arrasta por cima). */
   hitTest(x: number, y: number): boolean {
     for (const item of this.items.values()) {
       if ((item.node.kind === "button"
-        || String(item.node.id).startsWith("field-"))
+        || String(item.node.id).startsWith("field-")
+        || isResourceChipNode(item.node) || isResourceBarNode(item.node))
         && item.root.visible && item.hit.contains(x, y)) return true;
     }
     return !!(this.closeBtn?.root.visible
@@ -1115,6 +1459,8 @@ export class RewriteUi {
   setNodes(nodes: UiNode[], viewport: ViewportInfo, meta: UiMeta): void {
     this.viewport = viewport;
     this.screen = meta.screen;
+    this.hasSidePanel = nodes.some(
+      (n) => n && typeof n === "object" && isSidePanelNode(n));
     const seen = new Set<string>();
     let hasClose = false;
     nodes.forEach((node, i) => {
@@ -1155,6 +1501,15 @@ export class RewriteUi {
     const hasNextNode = nodes.some((n) => n && n.id === "next-step");
     this.layoutMission(hasNextNode ? null : meta.nextStep);
     if (this.toastCurrent) this.renderToast(this.toastCurrent);
+    // Tooltip acompanha o nó (âncora pode ter mudado) ou some com ele.
+    if (this.tooltipItem) {
+      if (!seen.has(String(this.tooltipItem.node.id))
+        || !this.items.has(String(this.tooltipItem.node.id))) {
+        this.hideTooltip();
+      } else if (this.tooltipBox.visible) {
+        this.renderTooltip();
+      }
+    }
   }
 
   private obtain(id: string): UiItem {
@@ -1166,13 +1521,18 @@ export class RewriteUi {
     const extra = new Container();
     const text = makeText();
     const subText = makeText();
-    root.addChild(bg, icon, extra, text, subText);
+    const badgeText = makeText();
+    badgeText.visible = false;
+    root.addChild(bg, icon, extra, text, subText, badgeText);
     this.container.addChild(root);
     const item: UiItem = {
-      root, bg, icon, extra, text, subText, sig: "",
+      root, bg, icon, extra, text, subText, badgeText, sig: "",
       node: { id, kind: "label", x: 0, y: 0, w: 8, h: 8 },
       hit: new Rectangle(0, 0, 0, 0),
       hover: false, pressed: false, lastIndex: 0,
+      x: 0, y: 0, w: 8, h: 8, segments: [],
+      pointerType: "mouse", pressAt: 0, pressX: 0, pressY: 0,
+      longPressConsumed: false,
     };
     this.items.set(id, item);
     const redraw = () => {
@@ -1181,36 +1541,88 @@ export class RewriteUi {
     };
     const tappable = () => item.node.kind === "button"
       || String(item.node.id).startsWith("field-");
-    root.on("pointerover", () => {
+    const segmentAt = (globalX: number): ResourceSegment | null => {
+      if (!item.segments.length) return null;
+      const localX = globalX - item.x;
+      return item.segments.find(
+        (s) => localX >= s.x && localX < s.x + s.w)
+        ?? item.segments[item.segments.length - 1]!;
+    };
+    root.on("pointerover", (e) => {
+      item.pointerType = e.pointerType || "mouse";
       if (!item.hover) { item.hover = true; redraw(); }
+      // Hover de mouse agenda o tooltip; toque não (é toque longo).
+      if (item.pointerType === "mouse") {
+        this.scheduleTooltip(item, segmentAt(e.global.x), "hover", 320);
+      }
+    });
+    root.on("pointermove", (e) => {
+      if (item.pointerType === "mouse" && item.segments.length) {
+        const seg = segmentAt(e.global.x);
+        if (seg && seg !== this.tooltipSegment
+          && this.tooltipItem === item) {
+          this.tooltipSegment = seg;
+          if (this.tooltipBox.visible) this.renderTooltip();
+          else this.scheduleTooltip(item, seg, "hover", 180);
+        }
+      }
+      // Arrastar cancela o toque longo (e a dica que ele abriu).
+      if (item.pressAt > 0
+        && Math.hypot(e.global.x - item.pressX, e.global.y - item.pressY) > 14) {
+        item.pressAt = 0;
+        if (item.pointerType !== "mouse") this.hideTooltip(item);
+      }
     });
     root.on("pointerout", () => {
+      this.hideTooltip(item);
+      item.pressAt = 0;
       if (item.hover || item.pressed) {
         item.hover = false; item.pressed = false; redraw();
       }
     });
-    root.on("pointerdown", () => {
+    root.on("pointerdown", (e) => {
+      item.pointerType = e.pointerType || "touch";
+      item.pressAt = performance.now();
+      item.pressX = e.global.x;
+      item.pressY = e.global.y;
+      item.longPressConsumed = false;
       if (item.node.enabled !== false && tappable()) {
         item.pressed = true; redraw();
       }
+      // Toque longo (toque/caneta) mostra a dica sem disparar.
+      if (item.pointerType !== "mouse") {
+        this.scheduleTooltip(item, segmentAt(e.global.x), "longpress", 480);
+      }
     });
     const release = () => {
+      item.pressAt = 0;
       if (item.pressed) { item.pressed = false; redraw(); }
     };
     root.on("pointerup", () => {
       // Só dispara se o toque começou neste botão: arrastar o mapa
       // e soltar sobre um botão não aciona sem querer.
       const wasPressed = item.pressed;
+      const consumed = item.longPressConsumed;
+      item.longPressConsumed = false;
       release();
+      if (item.pointerType !== "mouse") this.hideTooltip(item);
       const n = item.node;
-      if (!wasPressed || n.enabled === false) return;
+      if (consumed || !wasPressed || n.enabled === false) return;
       if (n.kind === "button" && n.action) this.onAction(n.action, n.args);
       else if (n.kind === "label" && String(n.id).startsWith("field-")) {
         this.onAction(`field:${n.id}`, n.args);
       }
     });
-    root.on("pointerupoutside", release);
-    root.on("pointercancel", release);
+    root.on("pointerupoutside", () => {
+      item.longPressConsumed = false;
+      release();
+      this.hideTooltip(item);
+    });
+    root.on("pointercancel", () => {
+      item.longPressConsumed = false;
+      release();
+      this.hideTooltip(item);
+    });
     return item;
   }
 
@@ -1226,7 +1638,12 @@ export class RewriteUi {
     const id = String(node.id);
     const isButton = node.kind === "button";
     const enabled = node.enabled !== false;
-    if (!enabled) { item.hover = false; item.pressed = false; }
+    // Hover sobrevive ao desabilitado: card travado ainda mostra
+    // tooltip (custo/motivo) no hover e no toque longo.
+    if (!enabled) item.pressed = false;
+    const buildCard = isBuildCardNode(node);
+    const resourceChip = isResourceChipNode(node);
+    const tip = tooltipTextForNode(node);
 
     let { x, y, w, h } = node;
     if (id === "modal-backdrop") {
@@ -1244,20 +1661,30 @@ export class RewriteUi {
         Math.max(vp.safe.top + 4, vp.h - vp.safe.bottom - h - 4));
     }
 
-    const lift = isButton && enabled && item.hover && !item.pressed ? 1 : 0;
+    // Card de construção sobe mais no hover (destaque na doca).
+    const lift = item.hover && !item.pressed
+      ? buildCard && enabled ? 6 : resourceChip ? 2 : isButton && enabled ? 1 : 0
+      : 0;
     item.root.position.set(x, y - lift);
     item.root.visible = true;
-    item.root.zIndex = layerOf(node, index);
+    item.root.zIndex = layerOf(node, index)
+      + (buildCard && item.hover ? 4 : 0);
     item.root.alpha = 1;
+    item.x = x; item.y = y - lift; item.w = w; item.h = h;
 
     const hitW = Math.max(w, MIN_TOUCH);
     const hitH = Math.max(h, MIN_TOUCH);
     item.hit.set(x - (hitW - w) / 2, y - (hitH - h) / 2, hitW, hitH);
-    if ((isButton || id.startsWith("field-")) && enabled) {
+    const interactive = node.kind !== "panel" && ((isButton || id.startsWith("field-")
+      || resourceChip || isResourceBarNode(node))
+      && (enabled || tip !== null || isResourceBarNode(node)))
+      || (tip !== null && rec(node.args).tooltip !== undefined);
+    if (interactive) {
       item.root.eventMode = "static";
-      item.root.cursor = "pointer";
+      item.root.cursor = enabled && isButton ? "pointer" : "default";
+      // +lift embaixo: card que sobe não escapa do cursor (flicker).
       item.root.hitArea = new Rectangle(
-        -(hitW - w) / 2, -(hitH - h) / 2, hitW, hitH);
+        -(hitW - w) / 2, -(hitH - h) / 2, hitW, hitH + lift);
     } else {
       item.root.eventMode = "none";
       item.root.cursor = "default";
@@ -1276,6 +1703,8 @@ export class RewriteUi {
     item.icon.clear();
     item.extra.visible = false;
     item.subText.visible = false;
+    item.badgeText.visible = false;
+    item.segments = [];
     item.text.scale.set(1);
     item.subText.scale.set(1);
 
@@ -1295,20 +1724,31 @@ export class RewriteUi {
   private drawPanel(item: UiItem, node: UiNode, w: number, h: number,
     label: string, name: string, obj: StyleObj): void {
     const id = String(node.id);
+    const args = rec(node.args);
+    const alphaArg = typeof args.alpha === "number" ? args.alpha
+      : typeof obj.alpha === "number" ? obj.alpha : undefined;
     if (id === "modal-backdrop") {
+      // Painel lateral não escurece a tela toda: véu leve por
+      // padrão; args.alpha/style.alpha sempre manda.
+      const alpha = clamp(alphaArg ?? (this.hasSidePanel ? 0.16 : 0.62), 0, 0.85);
       item.bg.clear();
-      item.bg.rect(0, 0, w, h).fill({ color: 0x05070c, alpha: 0.62 });
+      if (alpha > 0.01) {
+        item.bg.rect(0, 0, w, h).fill({ color: 0x05070c, alpha });
+      }
       item.text.visible = false;
       return;
     }
     const inventory = id === "menu" || id === "home-card"
       || id === "create-panel" || id === "selection"
-      || id === "selection-confirm" || name.includes("inventory");
+      || id === "selection-confirm" || name.includes("inventory")
+      || isSidePanelNode(node);
     if (inventory) drawInventoryPanel(item.bg, w, h);
     else {
       drawDarkPanel(item.bg, w, h, {
-        accentTop: id === "dock" || id === "home-banner",
-        alpha: id === "hud-top" || id === "speed-panel" ? 0.88 : 0.93,
+        accentTop: id === "dock" || id === "home-banner"
+          || isBuildDockNode(node),
+        alpha: clamp(alphaArg
+          ?? (id === "hud-top" || id === "speed-panel" ? 0.88 : 0.93), 0, 1),
       });
     }
     item.text.visible = label.length > 0;
@@ -1348,19 +1788,39 @@ export class RewriteUi {
     const segs = clamp(Math.round(innerW / 16), 4, 28);
     const filled = Math.round(frac * segs);
     const segW = innerW / segs;
-    const color = parseColor(obj.bg,
-      done ? CONFIRM_GREEN : frac < 0.22 ? DANGER_HI : ORANGE);
+    // Dourado enquanto enche, verde ao completar (perigo/saúde
+    // baixa segue vermelho). Cor explícita do Rust manda.
+    const dangerBar = name.includes("danger") || name.includes("health")
+      || id.includes("health") || id.includes("hp");
+    const explicit = obj.bg !== undefined ? parseColor(obj.bg, ORANGE) : null;
+    const lerp = (a: number, b: number, t: number) => {
+      const ch = (c: number, s: number) => (c >> s) & 0xff;
+      return (Math.round(ch(a, 16) + (ch(b, 16) - ch(a, 16)) * t) << 16)
+        | (Math.round(ch(a, 8) + (ch(b, 8) - ch(a, 8)) * t) << 8)
+        | Math.round(ch(a, 0) + (ch(b, 0) - ch(a, 0)) * t);
+    };
     for (let i = 0; i < segs; i++) {
       const sx = 4 + i * segW;
       if (i < filled) {
+        const t = segs > 1 ? i / (segs - 1) : 1;
+        const color = explicit ?? (done ? CONFIRM_GREEN
+          : dangerBar && frac < 0.25 ? DANGER_HI
+            : lerp(ORANGE_LO, GREEN_HI, clamp(frac * 0.65 + t * 0.35, 0, 1)));
+        const lead = i === filled - 1 && !done;
         g.rect(sx + 1, 3.5, Math.max(2, segW - 2.5), Math.max(2, h - 7))
-          .fill({ color: i === filled - 1 && !done ? ORANGE_HI : color });
+          .fill({ color: lead ? shade(color, 1.35) : color });
         g.rect(sx + 1, 3.5, Math.max(2, segW - 2.5), 2)
-          .fill({ color: 0xffffff, alpha: 0.35 });
+          .fill({ color: 0xffffff, alpha: lead ? 0.55 : 0.35 });
+        g.rect(sx + 1, Math.max(4, h - 5.5), Math.max(2, segW - 2.5), 2)
+          .fill({ color: 0x000000, alpha: 0.28 });
       } else {
         g.rect(sx + 1, 3.5, Math.max(2, segW - 2.5), Math.max(2, h - 7))
           .fill({ color: 0xffffff, alpha: 0.06 });
       }
+    }
+    if (filled > 0 && !done) {
+      diamond(g, 4 + filled * segW - segW / 2, h / 2,
+        Math.min(4, h / 3), 0xffe9c4, 0.95);
     }
     if (done && w > 64) {
       drawUiIcon(item.icon, "check", w - 13, h / 2, Math.min(18, h + 4), {
@@ -1375,10 +1835,78 @@ export class RewriteUi {
     }
   }
 
+  /** Badge args.badge>0: círculo vermelho, anel dourado, número. */
+  private drawBadge(item: UiItem, node: UiNode, w: number, dy = 0): void {
+    const count = badgeCountForNode(node);
+    if (count <= 0) return;
+    const label = count > 99 ? "99+" : String(count);
+    const r = label.length > 2 ? 13 : label.length > 1 ? 12 : 11;
+    const cx = w - r + 1;
+    const cy = r - 1 + dy;
+    item.icon.circle(cx, cy + 1.5, r).fill({ color: 0x000000, alpha: 0.45 });
+    item.icon.circle(cx, cy, r).fill({ color: ORANGE, alpha: 1 });
+    item.icon.circle(cx, cy, r - 2.2).fill({ color: 0xc23b2a, alpha: 1 });
+    item.icon.circle(cx - r * 0.32, cy - r * 0.36, r * 0.3)
+      .fill({ color: 0xffffff, alpha: 0.35 });
+    setTextStyle(item.badgeText, 0xffffff, "900", "center");
+    item.badgeText.style.dropShadow = false;
+    fitText(item.badgeText, label, r * 2 - 4, r * 2 - 4, 12.5);
+    item.badgeText.position.set(cx, cy);
+    item.badgeText.visible = true;
+  }
+
+  /** Chip de recurso: ícone claro, valor, taxa e selo de cheio. */
+  private drawResourceChip(item: UiItem, node: UiNode, w: number,
+    h: number, label: string, enabled: boolean): void {
+    const args = rec(node.args);
+    const full = args.full === true;
+    const hover = item.hover;
+    drawSlot(item.bg, w, h, {
+      hover, pressed: item.pressed, selected: full,
+      disabled: !enabled,
+    });
+    const icon = iconForUiNode(node) ?? "coin";
+    const iconSize = clamp(h * 0.62, 18, 30);
+    drawUiIcon(item.icon, icon, 8 + iconSize / 2, h / 2, iconSize, {
+      alpha: enabled ? 1 : 0.7,
+    });
+    const value = label && /\d/.test(label) ? label
+      : formatUiNumber(args.value) || label;
+    const rate = args.rate !== undefined ? signedRate(args.rate) : "";
+    const rateW = rate && w >= 92 ? 44 : 0;
+    item.text.visible = value.length > 0;
+    if (item.text.visible) {
+      setTextStyle(item.text, full ? ORANGE_HI : enabled ? CREAM : FAINT,
+        "800", "left");
+      fitText(item.text, value, w - iconSize - 22 - rateW, h - 6, 14);
+      item.text.position.set(14 + iconSize, h / 2);
+    }
+    item.subText.visible = rateW > 0;
+    if (item.subText.visible) {
+      const rateNum = typeof args.rate === "number" ? args.rate : 0;
+      setTextStyle(item.subText,
+        rateNum > 0 ? GREEN_HI : rateNum < 0 ? 0xe07a5f : MUTED,
+        "700", "right");
+      item.subText.style.dropShadow = false;
+      fitText(item.subText, rate, rateW - 4, h - 8, 11.5);
+      item.subText.position.set(w - 9, h / 2);
+    }
+    if (full) diamond(item.icon, w - 9, 9, 3.4, ORANGE_HI);
+    this.drawBadge(item, node, w);
+  }
+
   private drawLabel(item: UiItem, node: UiNode, w: number, h: number,
     rawLabel: string, label: string, icon: UiIconName | null,
     name: string, obj: StyleObj, enabled: boolean): void {
     const id = String(node.id);
+    if (isResourceChipNode(node)) {
+      this.drawResourceChip(item, node, w, h, label, enabled);
+      return;
+    }
+    if (isBuildCardNode(node)) {
+      this.drawButton(item, node, w, h, rawLabel, label, icon, name, obj, enabled);
+      return;
+    }
     const isField = id.startsWith("field-") && !id.endsWith("-dice");
     const tooltip = name.includes("tooltip") || id === "menu-footer";
     const pill = name.includes("pill") || name.includes("chip")
@@ -1389,12 +1917,13 @@ export class RewriteUi {
       drawDarkPanel(item.bg, w, h, { alpha: 0.9 });
     } else item.bg.clear();
 
-    if (id === "hud-resources") {
-      this.drawResources(item, rawLabel, w, h);
+    if (isResourceBarNode(node)) {
+      this.drawResources(item, node, rawLabel, w, h);
+      this.drawBadge(item, node, w);
       return;
     }
     item.text.visible = label.length > 0 && !isField;
-    if (!item.text.visible) return;
+    if (!item.text.visible) { this.drawBadge(item, node, w); return; }
 
     const title = name.includes("title") || id === "title";
     const caption = id.startsWith("caption-");
@@ -1466,48 +1995,125 @@ export class RewriteUi {
           : reserve + (w - reserve) / 2,
       h / 2,
     );
+    this.drawBadge(item, node, w);
   }
 
-  /** Recursos da HUD: cada valor na sua cápsula com ícone próprio. */
-  private drawResources(item: UiItem, rawLabel: string,
+  /**
+   * Barra de recursos em uma linha: cápsula por recurso com ícone
+   * claro, valor, taxa (quando cabe) e selo de estoque cheio.
+   * Fonte estruturada: args.resources[] {resource,value,rate,cap,
+   * full}; sem ela, os tokens do rótulo na ordem conhecida. Cada
+   * cápsula vira segmento de tooltip (taxa/estoque no hover).
+   */
+  private drawResources(item: UiItem, node: UiNode, rawLabel: string,
     w: number, h: number): void {
-    const values = rawLabel.split(/\s+/)
-      .map((token) => cleanUiLabel(token)).filter(Boolean);
-    const icons: UiIconName[] = [
-      "coin", "food", "wood", "stone", "iron", "seed", "people", "heart",
+    const args = rec(node.args);
+    const rawList = Array.isArray(args.resources) ? args.resources
+      : Array.isArray(args.chips) ? args.chips
+        : Array.isArray(args.items) ? args.items
+          : Array.isArray(node.args) ? node.args : null;
+    const order = [
+      "ouro", "comida", "madeira", "pedra", "ferro", "sementes",
+      "população", "esperança",
     ];
+    interface Entry {
+      resource: string; value: string; rate: number | null;
+      full: boolean; tip: TooltipText;
+    }
+    let entries: Entry[] = [];
+    if (rawList && rawList.length) {
+      entries = rawList.slice(0, 8).map((raw, i) => {
+        const e = rec(raw);
+        const resource = typeof e.resource === "string" ? e.resource
+          : typeof e.name === "string" ? e.name
+            : typeof e.id === "string" ? e.id : order[i] ?? "recurso";
+        const chipNode: UiNode = {
+          ...node, id: `resource-${resource}`, label: "",
+          args: { resource, value: e.value, rate: e.rate, cap: e.cap, full: e.full },
+        };
+        return {
+          resource,
+          value: typeof e.label === "string" && e.label
+            ? cleanUiLabel(e.label)
+            : formatUiNumber(e.value),
+          rate: typeof e.rate === "number" ? e.rate : null,
+          full: e.full === true,
+          tip: tooltipTextForNode(chipNode)
+            ?? { title: resourceDisplayName(resource), body: "" },
+        };
+      });
+    } else {
+      const values = rawLabel.split(/\s+/)
+        .map((token) => cleanUiLabel(token)).filter(Boolean);
+      entries = values.slice(0, 8).map((value, i) => ({
+        resource: order[i] ?? "recurso",
+        value, rate: null, full: false,
+        tip: {
+          title: resourceDisplayName(order[i] ?? "recurso"),
+          body: `Estoque: ${value}`,
+        },
+      }));
+    }
     item.text.visible = false;
-    if (values.length < 4) {
-      item.text.visible = values.length > 0;
+    if (entries.length < 2) {
+      item.text.visible = entries.length > 0;
       if (item.text.visible) {
         setTextStyle(item.text, CREAM, "700", "left");
-        fitText(item.text, values.join("  "), w - 12, h - 4, 13);
+        fitText(item.text, entries.map((e) => e.value).join("  "),
+          w - 12, h - 4, 13);
         item.text.position.set(6, h / 2);
       }
       return;
     }
     item.extra.visible = true;
-    const count = Math.min(values.length, icons.length);
+    const count = entries.length;
     const groupW = w / count;
-    for (let i = 0; i < count; i++) {
-      const gx = i * groupW;
-      // Cápsula recessada por recurso.
-      chamfer(item.icon, gx + 1.5, 2, groupW - 3, h - 4, 6)
-        .fill({ color: 0xffffff, alpha: 0.055 });
-      chamfer(item.icon, gx + 1.5, 2, groupW - 3, h - 4, 6)
-        .stroke({ width: 1, color: FRAME_HI, alpha: 0.4 });
-      drawUiIcon(item.icon, icons[i]!, gx + 12, h / 2, 17);
-      let valueText = item.extra.children[i] as Text | undefined;
-      if (!valueText) {
-        valueText = makeText();
-        item.extra.addChild(valueText);
+    const iconSize = clamp(h * 0.58, 15, 24);
+    item.segments = entries.map((e, i) => ({
+      x: i * groupW, w: groupW, tip: e.tip,
+    }));
+    const ensureText = (idx: number): Text => {
+      let t = item.extra.children[idx] as Text | undefined;
+      if (!t) {
+        t = makeText();
+        item.extra.addChild(t);
       }
+      return t;
+    };
+    for (let i = 0; i < count; i++) {
+      const e = entries[i]!;
+      const gx = i * groupW;
+      // Cápsula recessada por recurso; cheia ganha moldura âmbar.
+      chamfer(item.icon, gx + 1.5, 2, groupW - 3, h - 4, 6)
+        .fill({ color: e.full ? 0x2e2110 : 0xffffff, alpha: e.full ? 0.9 : 0.055 });
+      chamfer(item.icon, gx + 1.5, 2, groupW - 3, h - 4, 6)
+        .stroke({
+          width: e.full ? 1.6 : 1,
+          color: e.full ? ORANGE : FRAME_HI,
+          alpha: e.full ? 0.95 : 0.4,
+        });
+      drawUiIcon(item.icon, resourceIconName(e.resource) ?? "coin",
+        gx + 6 + iconSize / 2, h / 2, iconSize);
+      const showRate = e.rate !== null && e.rate !== 0 && groupW >= 76;
+      const rateW = showRate ? 40 : 0;
+      const valueText = ensureText(i);
       valueText.visible = true;
-      setTextStyle(valueText, CREAM, "800", "left");
-      fitText(valueText, values[i]!, groupW - 24, h - 4, 12.5);
-      valueText.position.set(gx + 22, h / 2);
+      setTextStyle(valueText, e.full ? ORANGE_HI : CREAM, "800", "left");
+      fitText(valueText, e.value,
+        groupW - iconSize - 14 - rateW, h - 4, 12.5);
+      valueText.position.set(gx + 10 + iconSize, h / 2);
+      const rateText = ensureText(count + i);
+      rateText.visible = showRate;
+      if (showRate) {
+        setTextStyle(rateText,
+          e.rate! > 0 ? GREEN_HI : 0xe07a5f, "700", "right");
+        rateText.style.dropShadow = false;
+        fitText(rateText, signedRate(e.rate), rateW - 4, h - 8, 10.5);
+        rateText.position.set(gx + groupW - 6, h / 2);
+      }
+      if (e.full) diamond(item.icon, gx + groupW - 8, 8, 3, ORANGE_HI);
     }
-    for (let i = count; i < item.extra.children.length; i++) {
+    for (let i = count * 2; i < item.extra.children.length; i++) {
       item.extra.children[i]!.visible = false;
     }
   }
@@ -1516,20 +2122,29 @@ export class RewriteUi {
     rawLabel: string, label: string, icon: UiIconName | null,
     name: string, obj: StyleObj, enabled: boolean): void {
     const id = String(node.id);
+    if (isResourceChipNode(node)) {
+      this.drawResourceChip(item, node, w, h, label, enabled);
+      return;
+    }
+    const args = rec(node.args);
+    const buildCard = isBuildCardNode(node);
+    const affordable = args.affordable !== false && args.canAfford !== false;
     const active = name.includes("active") || name.includes("selected");
     const primary = name.includes("primary") || name.includes("play");
     const danger = name.includes("danger") || name.includes("red");
     const section = /^\s*—.*—\s*$/.test(rawLabel);
     const completed = isCompletedNode(node, name);
     const info = name.includes("info") || section || node.action === "noop";
-    const isRow = id.startsWith("row-") || name.includes("slot") || info || completed;
-    const isTab = id.startsWith("tab-") || id.startsWith("menu-tab-")
-      || id.startsWith("tool-");
+    const isRow = id.startsWith("row-") || name.includes("slot") || info
+      || completed || buildCard;
+    const isTab = !buildCard && (id.startsWith("tab-")
+      || id.startsWith("menu-tab-") || id.startsWith("tool-"));
     const isNext = id === "next-step";
     const confirm = name.includes("confirm")
       || node.action === "build_confirm" || node.action === "create_confirm"
       || /confirmar|fundar reino/i.test(label);
-    const hover = enabled && item.hover;
+    // Card travado/sem recurso ainda reage ao hover (tooltip/custo).
+    const hover = item.hover && (enabled || buildCard);
     const pressed = enabled && item.pressed;
     const dy = pressed ? 2 : 0;
     const state: SlabState = !enabled ? "disabled"
@@ -1552,54 +2167,76 @@ export class RewriteUi {
       drawDungeonsButton(item.bg, w, h, "active", { hover, pressed });
     } else if (isRow || isTab) {
       drawSlot(item.bg, w, h, {
-        hover, pressed, selected: active, primary, danger,
+        hover, pressed, selected: active,
+        primary: primary || (buildCard && hover),
+        danger: danger || (buildCard && !affordable),
         info: info && !completed, completed,
-        disabled: !enabled && !info && !completed,
+        disabled: !enabled && !info && !completed && !(buildCard && hover),
       });
     } else {
       drawDungeonsButton(item.bg, w, h, state, { hover, pressed });
     }
 
-    const locked = rawLabel.includes("🔒");
-    const pending = rawLabel.includes("●");
-    const showIcon = !!icon
-      && (!id.startsWith("speed-") || icon === "pause" || icon === "play")
+    const locked = rawLabel.includes("🔒") || args.locked === true;
+    const badge = badgeCountForNode(node);
+    const pending = rawLabel.includes("●") && badge === 0;
+    const cardIcon = icon ?? (buildCard ? "house" : null);
+    const showIcon = !!cardIcon
+      && (!id.startsWith("speed-") || cardIcon === "pause" || cardIcon === "play")
       && (isRow || isTab || isNext || w >= 92
-        || ["close", "check", "play", "pause", "home", "dice"].includes(icon));
-    const iconOnly = showIcon && (label.length === 0
-      || (w < 72 && !isTab) || id === "hud-home"
+        || ["close", "check", "play", "pause", "home", "dice", "gear"]
+          .includes(cardIcon));
+    const iconOnly = showIcon && !buildCard && (label.length === 0
+      || (w < 72 && !isTab) || id === "hud-home" || id === "hud-settings"
       || id.endsWith("-dice") || id.includes("close"));
+    // Card da doca: alto e estreito vira card vertical (ícone no
+    // topo, nome no meio, custo embaixo); largo vira linha.
+    const verticalCard = buildCard && h >= 72 && w <= 140;
 
     let textX = w / 2;
     let textW = w - 24;
     let textY = h / 2 + dy;
     let leftAlign = false;
+    let titleY: number | null = null;
+    let subY: number | null = null;
 
-    if (isTab) {
-      if (showIcon && icon) {
+    if (verticalCard && cardIcon) {
+      const d = clamp(Math.min(w * 0.44, h * 0.36), 28, 52);
+      const cy = 6 + d / 2 + dy;
+      drawMedallion(item.icon, cardIcon, w / 2, cy, d, {
+        active: active || hover, danger: !affordable,
+        disabled: !enabled && !hover,
+      });
+      textX = w / 2;
+      textW = w - 12;
+      titleY = cy + d / 2 + 12;
+      subY = h - 14 + dy;
+      textY = titleY;
+    } else if (isTab) {
+      if (showIcon && cardIcon) {
         if (active && enabled) {
-          drawUiIcon(item.icon, icon, w / 2, h * 0.36 + dy,
+          drawUiIcon(item.icon, cardIcon, w / 2, h * 0.36 + dy,
             clamp(h * 0.44, 20, 32), {
               color: INK_ON_AMBER, accent: 0x7a4a08,
             });
         } else {
-          drawMedallion(item.icon, icon, w / 2, h * 0.37 + dy,
+          drawMedallion(item.icon, cardIcon, w / 2, h * 0.37 + dy,
             clamp(h * 0.52, 26, 38), { disabled: !enabled });
         }
       }
       textY = h * 0.79 + dy;
       textW = w - 8;
-    } else if (iconOnly && icon) {
-      drawUiIcon(item.icon, icon, w / 2, h / 2 + dy,
+    } else if (iconOnly && cardIcon) {
+      drawUiIcon(item.icon, cardIcon, w / 2, h / 2 + dy,
         clamp(Math.min(w, h) * 0.54, 20, 32), {
           color: !enabled ? FAINT : onAmber ? INK_ON_AMBER : CREAM,
           accent: danger ? 0xffd9d0 : onAmber ? 0x7a4a08 : ORANGE,
           alpha: !enabled ? 0.75 : 1,
         });
-    } else if (showIcon && icon) {
+    } else if (showIcon && cardIcon) {
       const d = clamp(h - 14, 34, 44);
       const cx = (isNext ? 34 : 12) + d / 2;
-      drawMedallion(item.icon, icon, cx, h / 2 + dy, d, {
+      drawMedallion(item.icon, cardIcon, cx, h / 2 + dy, d, {
         active: active || primary || isNext, danger, completed,
         disabled: !enabled && !info && !completed,
         onAmber: onAmber && !isRow,
@@ -1630,10 +2267,16 @@ export class RewriteUi {
         .stroke({ width: 2.2, color: CREAM, alpha: 0.95 });
       diamond(item.icon, w - 12, 12 + dy, 2.4, CREAM);
     }
-    if (locked && !isTab) {
-      drawMedallion(item.icon, "lock", w - 20, h / 2 + dy, 30, {
-        danger: true, disabled: !enabled,
-      });
+    if (locked && !isTab && badge === 0) {
+      if (verticalCard) {
+        drawMedallion(item.icon, "lock", w - 17, 17 + dy, 26, {
+          danger: true, disabled: !enabled,
+        });
+      } else {
+        drawMedallion(item.icon, "lock", w - 20, h / 2 + dy, 30, {
+          danger: true, disabled: !enabled,
+        });
+      }
     }
 
     // Linha/missão: "Título — descrição · custo" vira título forte
@@ -1646,6 +2289,28 @@ export class RewriteUi {
         title = split[1]!;
         subtitle = split[2]!;
       }
+    }
+    // args.subtitle/desc e args.cost: custo sempre visível no card
+    // (hover/tooltip traz descrição + custo completos).
+    const argSubtitle = typeof args.subtitle === "string"
+      ? cleanUiLabel(args.subtitle)
+      : typeof args.desc === "string" ? cleanUiLabel(args.desc) : "";
+    const cost = costText(args.cost);
+    if (buildCard) {
+      if (cost && argSubtitle && !argSubtitle.includes(cost)
+        && argSubtitle.length + cost.length <= 40 && !verticalCard) {
+        subtitle = `${argSubtitle} · ${cost}`;
+      } else if (cost) subtitle = cost;
+      else if (argSubtitle) subtitle = argSubtitle;
+    } else {
+      if (!subtitle && argSubtitle) subtitle = argSubtitle;
+      if (cost && !subtitle.includes(cost)) {
+        subtitle = subtitle ? `${subtitle} · ${cost}` : cost;
+      }
+    }
+    if (verticalCard && !subtitle) {
+      titleY = h - 24 + dy;
+      textY = titleY;
     }
     const titleFill = parseColor(obj.color,
       section ? ORANGE_HI
@@ -1664,23 +2329,32 @@ export class RewriteUi {
       if (onAmber && !isRow) item.text.style.dropShadow = false;
       const shown = isRow || isNext || info ? title : title.toUpperCase();
       fitText(item.text, shown, textW,
-        subtitle ? h * 0.48 : h - 10,
+        verticalCard ? 30 : subtitle ? h * 0.48 : h - 10,
         num(obj.fontSize,
-          isTab ? 11.5 : isRow ? 14.5 : h >= 56 ? 16.5 : 14.5));
+          isTab ? 11.5 : buildCard ? 13.5 : isRow ? 14.5 : h >= 56 ? 16.5 : 14.5));
       item.text.position.set(
-        leftAlign ? textX : textX + (showIcon && !isTab ? textW / 2 : 0),
-        subtitle ? h * 0.3 + dy : textY,
+        leftAlign ? textX
+          : verticalCard ? textX
+            : textX + (showIcon && !isTab ? textW / 2 : 0),
+        titleY ?? (subtitle ? h * 0.3 + dy : textY),
       );
     }
     item.subText.visible = subtitle.length > 0 && !iconOnly;
     if (item.subText.visible) {
       setTextStyle(item.subText,
-        completed ? 0x8fd694 : info ? MUTED : !enabled ? FAINT : 0xc3ccd9,
-        "600", "left");
+        buildCard && cost
+          ? affordable ? ORANGE_HI : 0xe07a5f
+          : completed ? 0x8fd694 : info ? MUTED : !enabled ? FAINT : 0xc3ccd9,
+        buildCard ? "700" : "600",
+        verticalCard ? "center" : "left");
       item.subText.style.dropShadow = false;
-      fitText(item.subText, subtitle, textW, h * 0.42, 12);
-      item.subText.position.set(textX, h * 0.72 + dy);
+      fitText(item.subText, subtitle, textW,
+        verticalCard ? 24 : h * 0.42, verticalCard ? 11.5 : 12);
+      item.subText.position.set(
+        verticalCard ? w / 2 : textX,
+        subY ?? h * 0.72 + dy);
     }
+    this.drawBadge(item, node, w, dy);
   }
 
   /** Faixa de missão quando o Rust não manda o nó next-step. */
@@ -1743,6 +2417,180 @@ export class RewriteUi {
     this.showToast(t);
   }
 
+  // ------------------------------------------------------ tooltip
+  private scheduleTooltip(item: UiItem, segment: ResourceSegment | null,
+    trigger: "hover" | "longpress", delayMs: number): void {
+    const tip = segment?.tip ?? tooltipTextForNode(item.node);
+    if (!tip) return;
+    if (this.tooltipItem === item && this.tooltipBox.visible
+      && segment === this.tooltipSegment) return;
+    if (this.tooltipItem !== item || segment !== this.tooltipSegment) {
+      this.tooltipBox.visible = false;
+      this.tooltipSig = "";
+    }
+    this.tooltipItem = item;
+    this.tooltipSegment = segment;
+    this.tooltipTrigger = trigger;
+    this.tooltipShowAt = performance.now() + delayMs;
+  }
+
+  private hideTooltip(item?: UiItem): void {
+    if (item && this.tooltipItem !== item) return;
+    this.tooltipItem = null;
+    this.tooltipSegment = null;
+    this.tooltipShowAt = 0;
+    this.tooltipSig = "";
+    this.tooltipBox.visible = false;
+  }
+
+  /**
+   * Desenha o tooltip ancorado no nó: acima dele (doca inferior),
+   * abaixo se não couber (barra de recursos no topo), alinhado à
+   * borda mais próxima e sempre dentro da safe-area.
+   */
+  private renderTooltip(): void {
+    const item = this.tooltipItem;
+    if (!item) return;
+    const tip = this.tooltipSegment?.tip ?? tooltipTextForNode(item.node);
+    if (!tip) { this.hideTooltip(); return; }
+    const vp = this.viewport;
+    const anchorX = item.x + (this.tooltipSegment?.x ?? 0);
+    const anchorW = this.tooltipSegment?.w ?? item.w;
+    const anchorY = item.y;
+    const anchorH = item.h;
+    const sig = [item.node.id, tip.title, tip.body,
+      Math.round(anchorX), Math.round(anchorY), Math.round(anchorW),
+      Math.round(vp.w), Math.round(vp.h)].join("|");
+    if (sig === this.tooltipSig && this.tooltipBox.visible) return;
+    this.tooltipSig = sig;
+    const maxW = Math.max(140,
+      Math.min(320, vp.w - vp.safe.left - vp.safe.right - 16));
+    const pad = 16;
+    setTextStyle(this.tooltipTitle, ORANGE_HI, "800", "left", 0.2);
+    this.tooltipTitle.visible = tip.title.length > 0;
+    if (tip.title) {
+      fitText(this.tooltipTitle, tip.title, maxW - pad * 2 - 8, 44, 15);
+    }
+    setTextStyle(this.tooltipBody, 0xdfe6f2, "600", "left");
+    this.tooltipBody.style.dropShadow = false;
+    this.tooltipBody.visible = tip.body.length > 0;
+    if (tip.body) {
+      fitText(this.tooltipBody, tip.body, maxW - pad * 2 - 8, 160, 13);
+    }
+    const titleH = tip.title
+      ? this.tooltipTitle.height * this.tooltipTitle.scale.y : 0;
+    const bodyH = tip.body
+      ? this.tooltipBody.height * this.tooltipBody.scale.y : 0;
+    const contentW = Math.max(
+      tip.title ? this.tooltipTitle.width * this.tooltipTitle.scale.x : 0,
+      tip.body ? this.tooltipBody.width * this.tooltipBody.scale.x : 0);
+    const w = clamp(contentW + pad * 2 + 10, 140, maxW);
+    const h = clamp(titleH + bodyH + (titleH && bodyH ? 6 : 0) + 24, 44, 220);
+    const above = anchorY - h - 10 >= vp.safe.top + 6;
+    const y = above ? anchorY - h - 10 : anchorY + anchorH + 10;
+    const centerX = anchorX + anchorW / 2;
+    let x = centerX - w / 2;
+    if (centerX < vp.w / 3) x = Math.min(x, anchorX);
+    if (centerX > vp.w * 2 / 3) x = Math.max(x, anchorX + anchorW - w);
+    x = clamp(x, vp.safe.left + 8,
+      Math.max(vp.safe.left + 8, vp.w - vp.safe.right - w - 8));
+    const clampedY = clamp(y, vp.safe.top + 6,
+      Math.max(vp.safe.top + 6, vp.h - vp.safe.bottom - h - 6));
+    drawTooltip(this.tooltipBg, w, h);
+    // Losango apontando para o nó ancorado.
+    const arrowX = clamp(centerX - x, 18, w - 18);
+    diamond(this.tooltipBg, arrowX, above ? h - 1 : 1, 5, ORANGE, 0.95);
+    let ty = 12;
+    if (tip.title) {
+      this.tooltipTitle.position.set(pad + 6, ty + titleH / 2);
+      ty += titleH + (bodyH ? 6 : 0);
+    }
+    if (tip.body) {
+      this.tooltipBody.position.set(pad + 6, ty + bodyH / 2);
+    }
+    this.tooltipBaseY = clampedY;
+    this.tooltipBox.position.set(x, clampedY);
+  }
+
+  private updateTooltip(now: number): void {
+    const item = this.tooltipItem;
+    if (!item) return;
+    if (!this.items.has(String(item.node.id))) {
+      this.hideTooltip();
+      return;
+    }
+    if (!this.tooltipBox.visible) {
+      if (!this.tooltipShowAt || now < this.tooltipShowAt) return;
+      // Hover precisa continuar sobre o nó; toque longo, pressionado.
+      const still = this.tooltipTrigger === "hover"
+        ? item.hover : item.pressAt > 0;
+      if (!still) { this.hideTooltip(); return; }
+      if (this.tooltipTrigger === "longpress") {
+        item.longPressConsumed = true;
+      }
+      this.tooltipSig = "";
+      this.renderTooltip();
+      if (!this.tooltipItem) return;
+      this.tooltipBox.visible = true;
+      this.tooltipShownAt = now;
+      this.tooltipBox.alpha = 0;
+    }
+    const age = now - this.tooltipShownAt;
+    const t = clamp(age / 150, 0, 1);
+    this.tooltipBox.alpha = t;
+    this.tooltipBox.position.y = this.tooltipBaseY + (1 - t) * 5;
+  }
+
+  /**
+   * Número/texto flutuante "juicy" em px da viewport (mesmas
+   * coordenadas dos nós): nasce com pop, sobe e desaparece.
+   * Ex.: ui.floatText("+12 madeira", x, y, 0x8fd694).
+   */
+  floatText(text: string, x: number, y: number,
+    color?: number | string, opts: FloatTextOptions = {}): void {
+    const clean = cleanUiLabel(String(text ?? ""));
+    if (!clean || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    while (this.floats.length >= 28) {
+      const old = this.floats.shift()!;
+      old.text.destroy();
+    }
+    const t = makeText();
+    setTextStyle(t, parseColor(color, ORANGE_HI), "900", "center", 0.4);
+    t.style.fontSize = clamp(opts.size ?? 20, 12, 40);
+    t.style.stroke = { color: 0x05070c, width: 4, alpha: 0.9 };
+    t.text = clean;
+    t.position.set(x, y);
+    t.scale.set(0.55);
+    this.floatsBox.addChild(t);
+    this.floatSeq += 1;
+    this.floats.push({
+      text: t,
+      start: performance.now(),
+      x, y,
+      drift: ((this.floatSeq % 5) - 2) * 7,
+      duration: clamp(opts.duration ?? 1400, 600, 3000),
+    });
+  }
+
+  private updateFloats(now: number): void {
+    for (let i = this.floats.length - 1; i >= 0; i--) {
+      const f = this.floats[i]!;
+      const t = (now - f.start) / f.duration;
+      if (t >= 1) {
+        f.text.destroy();
+        this.floats.splice(i, 1);
+        continue;
+      }
+      const rise = 1 - Math.pow(1 - t, 3);
+      f.text.position.set(f.x + f.drift * t, f.y - 58 * rise);
+      // Pop inicial, depois assenta.
+      const pop = t < 0.18 ? 0.55 + (t / 0.18) * 0.63
+        : t < 0.34 ? 1.18 - ((t - 0.18) / 0.16) * 0.18 : 1;
+      f.text.scale.set(pop);
+      f.text.alpha = t < 0.65 ? 1 : 1 - (t - 0.65) / 0.35;
+    }
+  }
+
   /** Topo da zona inferior reservada (hotbar/abas/seleção/confirmação). */
   private reservedBottomTop(): number | null {
     const vp = this.viewport;
@@ -1752,6 +2600,7 @@ export class RewriteUi {
       const id = String(item.node.id ?? "");
       const action = String(item.node.action ?? "");
       const reserved = id === "dock" || id.startsWith("tab-")
+        || isBuildDockNode(item.node) || isBuildCardNode(item.node)
         || id.startsWith("speed-") || id.startsWith("tool-")
         || id === "selection" || id.startsWith("selection-")
         || id.includes("confirm") || action.includes("confirm");
@@ -1816,8 +2665,13 @@ export class RewriteUi {
     this.toastUntil = this.toastStart + (t.loot ? 4600 : 3400);
   }
 
-  /** Chamado a cada quadro: desliza, celebra (faíscas) e some. */
+  /**
+   * Chamado a cada quadro (performance.now): tooltip agendado,
+   * textos flutuantes e toast (desliza, celebra, some).
+   */
   update(now: number): void {
+    this.updateTooltip(now);
+    this.updateFloats(now);
     if (!this.toastBox.visible || !this.toastCurrent) return;
     const age = now - this.toastStart;
     const left = this.toastUntil - now;
@@ -1859,6 +2713,9 @@ export class RewriteUi {
     this.closeBtn = null;
     this.toastQueue = [];
     this.toastCurrent = null;
+    this.tooltipItem = null;
+    this.tooltipSegment = null;
+    this.floats = [];
   }
 }
 

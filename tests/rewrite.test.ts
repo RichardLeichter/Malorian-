@@ -68,7 +68,13 @@ import {
   hourForDayPhase,
   secondsPerDay,
   layerOf,
+  badgeCountForNode,
+  costText,
+  isBuildCardNode,
+  isResourceChipNode,
+  isSidePanelNode,
   placementValidity,
+  tooltipTextForNode,
   randomKingName,
   randomKingdomName,
   randomSeedText,
@@ -654,15 +660,14 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
         ).toBe(true);
       }
       if (["build", "kingdom", "world", "cards", "more", "settings", "summary"].includes(screen)) {
-        // Menu modal (print 2026-12-17): backdrop presente e nada do
-        // HUD superior vazando atrás do painel translúcido.
+        // Painel lateral/doca (10 pontos): sem backdrop de tela
+        // cheia, HUD sticky continua visível e mapa livre ao fundo.
         expect(nodes.some((n) => n.id === "modal-backdrop"),
-          `${screen} sem backdrop`).toBe(true);
-        for (const leaked of ["hud-top", "hud-title", "hud-resources",
-          "speed-0", "next-step", "next-step-bar"]) {
-          expect(nodes.some((n) => n.id === leaked),
-            `${screen} vazando ${leaked}`).toBe(false);
-        }
+          `${screen} com backdrop cheio`).toBe(false);
+        expect(nodes.some((n) => n.id === "hud-top"),
+          `${screen} sem barra sticky`).toBe(true);
+        expect(nodes.some((n) => n.id === "settings-gear"),
+          `${screen} sem engrenagem`).toBe(true);
         const rows = nodes.filter((n) => String(n.id).startsWith("row-"));
         for (let i = 0; i < rows.length; i++) {
           for (let j = i + 1; j < rows.length; j++) {
@@ -672,11 +677,26 @@ describe("contratos das 5 melhorias no WASM real (ops 1-4)", () => {
             expect(overlap, `${screen} slots sobrepostos`).toBe(false);
           }
         }
-        expect(nodes.some((n) => n.id === "menu-tab-build"),
-          `${screen} sem abas superiores`).toBe(true);
-        const menu = nodes.find((n) => n.id === "menu");
-        expect(menu.y + menu.h, `${screen} menu sobre a hotbar`)
-          .toBeLessThanOrEqual(844 - 80 + 1);
+        if (screen === "build") {
+          const dock = nodes.find((n) => n.id === "build-dock");
+          expect(dock, "build sem doca inferior").toBeTruthy();
+          const cards = nodes.filter((n) => String(n.id).startsWith("build-card-"));
+          expect(cards.length).toBeGreaterThan(0);
+          for (const card of cards) {
+            expect(Math.abs(card.w - card.h)).toBeLessThanOrEqual(1);
+            expect(card.args?.tooltip).toBeTruthy();
+          }
+        } else {
+          expect(nodes.some((n) => n.id === "menu-tab-build"),
+            `${screen} sem abas superiores`).toBe(true);
+          const menu = nodes.find((n) => n.id === "menu");
+          expect(menu.w, `${screen} painel lateral largo demais`)
+            .toBeLessThanOrEqual(340);
+          expect(menu.x, `${screen} painel sem faixa de mapa`)
+            .toBeGreaterThanOrEqual(40);
+          expect(menu.y + menu.h, `${screen} menu sobre a hotbar`)
+            .toBeLessThanOrEqual(844 - 80 + 1);
+        }
         const footer = nodes.find((n) => n.id === "menu-footer");
         const nav = nodes.find((n) => n.id === "page-prev");
         if (footer) {
@@ -1080,5 +1100,53 @@ describe("rodada economia/interface/overlays", () => {
     const { BUILDING_TYPES } = await import("../src/rewrite/textures");
     expect(BUILDING_TYPES.length).toBe(46);
     expect(new Set(BUILDING_TYPES).size).toBe(46);
+  });
+});
+
+
+describe("rodada UI 10 pontos (barra, dock, painel lateral, badges, tooltips)", () => {
+  it("tooltip de recurso mostra estoque/taxa/cheio e badge/custo leem args", () => {
+    const chip = {
+      id: "res-comida", kind: "button", x: 0, y: 0, w: 56, h: 48,
+      label: "🍞 200", action: "noop", style: "resource",
+      args: { resource: "comida", value: 200, rate: 12.5, cap: 200, full: true },
+    };
+    expect(isResourceChipNode(chip)).toBe(true);
+    const tip = tooltipTextForNode(chip);
+    expect(tip?.title).toBe("Comida");
+    expect(tip?.body).toContain("Estoque: 200/200");
+    expect(tip?.body).toContain("Taxa: +12,5");
+    expect(tip?.body).toContain("Estoque cheio");
+    expect(badgeCountForNode({ ...chip, args: { badge: 3 } })).toBe(3);
+    expect(badgeCountForNode({ ...chip, args: { badge: 0 } })).toBe(0);
+    expect(costText({ madeira: 30, pedra: 5 })).toContain("30 madeira");
+    const card = {
+      id: "build-card-0", kind: "button", x: 0, y: 0, w: 88, h: 88,
+      label: "🏠 Casa\n20🪵", action: "tool", style: "build-card",
+      args: { tool: "build", type: "casa", cost: { madeira: 20 },
+        affordable: false, tooltip: "Casa — moradia · custo 20 madeira" },
+    };
+    expect(isBuildCardNode(card)).toBe(true);
+    expect(tooltipTextForNode(card)?.body).toContain("custo 20 madeira");
+    expect(tooltipTextForNode(card)?.body).toContain("Recursos insuficientes");
+    expect(isSidePanelNode({
+      id: "menu", kind: "panel", x: 0, y: 0, w: 340, h: 600, style: "side-panel",
+    })).toBe(true);
+    // Camadas: tooltip acima do painel, painel acima do backdrop.
+    expect(layerOf({ id: "tooltip", kind: "label", x: 0, y: 0, w: 10, h: 10 }, 0))
+      .toBeGreaterThan(layerOf({ id: "menu", kind: "panel", x: 0, y: 0, w: 340, h: 600, style: "side-panel" }, 0));
+  });
+
+  it("renderer: auto-save configurável, números flutuantes e mapa clicável atrás do painel", () => {
+    const renderer = readFileSync(join(repoRoot, "src/rewrite/renderer.ts"), "utf8");
+    expect(renderer).toContain("setting:autoSave");
+    expect(renderer).toContain("settings.autoSave && state && dirtyDays > 0");
+    expect(renderer).toContain("spawnFloat");
+    expect(renderer).toContain("Obra pronta!");
+    expect(renderer).toContain("Painel lateral/dock de obras: o reino continua vivo");
+    expect(renderer).toContain("speed,");
+    const ui = readFileSync(join(repoRoot, "src/rewrite/ui.ts"), "utf8");
+    expect(ui).toContain("floatText");
+    expect(ui).toContain("longPressConsumed");
   });
 });

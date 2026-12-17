@@ -4416,6 +4416,12 @@ impl Ui {
         self.node(id, "bar", x, y, w, 14.0, label,
                   None, obj(vec![("progress", num(clamp(progress, 0.0, 1.0)))]), true, "xp");
     }
+    fn queue_bar(&mut self, id: &str, x: f64, y: f64, w: f64, progress: f64,
+                 label: &str, tooltip: &str) {
+        self.node(id, "bar", x, y, w, 20.0, label, None,
+                  obj(vec![("progress", num(clamp(progress, 0.0, 1.0))),
+                           ("tooltip", txt(tooltip))]), true, "queue");
+    }
 }
 
 struct Row {
@@ -4424,40 +4430,315 @@ struct Row {
     args: Value,
     enabled: bool,
     style: &'static str,
+    tooltip: String,
 }
 fn row(label: String, action: &str, args: Value, enabled: bool) -> Row {
-    Row { label, action: action.into(), args, enabled, style: "slot" }
+    let tooltip = label.clone();
+    Row { label, action: action.into(), args, enabled, style: "slot", tooltip }
 }
 fn row_styled(label: String, action: &str, args: Value, enabled: bool,
               style: &'static str) -> Row {
-    Row { label, action: action.into(), args, enabled, style }
+    let tooltip = label.clone();
+    Row { label, action: action.into(), args, enabled, style, tooltip }
+}
+fn tip(mut r: Row, tooltip: String) -> Row {
+    r.tooltip = tooltip;
+    r
+}
+/// Mescla chaves extras nos args sem apagar o contrato existente
+/// (tool/type/kind/screen continuam exatamente como eram).
+fn args_with(args: &Value, extra: Vec<(&str, Value)>) -> Value {
+    let mut pairs: Vec<(String, Value)> = match args {
+        Value::Obj(pairs) => pairs.clone(),
+        _ => Vec::new(),
+    };
+    for (k, v) in extra {
+        pairs.retain(|(key, _)| key != k);
+        pairs.push((k.to_string(), v));
+    }
+    Value::Obj(pairs)
+}
+fn signed(v: f64) -> String {
+    if v >= 0.0 { format!("+{v:.1}") } else { format!("{v:.1}") }
+}
+/// Taxa líquida/dia do recurso: fechamento de ontem quando existe;
+/// antes disso, o fluxo parcial de hoje (rotulado como tal).
+fn resource_rate(st: &Value, key: &str) -> (f64, &'static str) {
+    let econ = st.get("economy").cloned().unwrap_or(Value::Null);
+    let last = econ.get("lastDay").cloned().unwrap_or(Value::Null);
+    if !last.is_null() {
+        let flow_in = last.get("in").cloned().unwrap_or(Value::Null);
+        let flow_out = last.get("out").cloned().unwrap_or(Value::Null);
+        (gf(&flow_in, key, 0.0) - gf(&flow_out, key, 0.0), "ontem")
+    } else {
+        let flow_in = econ.get("flowIn").cloned().unwrap_or(Value::Null);
+        let flow_out = econ.get("flowOut").cloned().unwrap_or(Value::Null);
+        (gf(&flow_in, key, 0.0) - gf(&flow_out, key, 0.0), "hoje até agora")
+    }
+}
+fn resource_icon(key: &str) -> &'static str {
+    match key {
+        "ouro" => "🪙", "comida" => "🍞", "madeira" => "🪵",
+        "pedra" => "🪨", "ferro" => "⛏", "sementes" => "🌱",
+        _ => "•",
+    }
+}
+fn resource_tooltip(st: &Value, key: &str) -> String {
+    let (rate, source) = resource_rate(st, key);
+    if key == "ouro" {
+        format!("Ouro: estoque {:.0} · taxa {}/dia ({source}) · imposto ~{:.1}/dia, salários {:.1}/dia, manutenção {:.1}/dia · tesouro {:.0} moedas (~{:.0} ouro) · dívida {:.0}/{:.0}",
+            res(st, key), signed(rate), daily_tax_expected(st), daily_wages(st),
+            daily_upkeep(st), gf(st, "moedas", 0.0), treasury_value(st),
+            debt(st), credit_limit(st))
+    } else {
+        format!("{}: estoque {:.0} (alvo {:.0}) · taxa {}/dia ({source}) · vende a {:.2} e compra a {:.2} ouro/un no mercado",
+            key, res(st, key), target_stock(st, key), signed(rate),
+            resource_price(st, key), buy_price(st, key))
+    }
+}
+/// Badges numeradas só de pendência real do estado (nada inventado):
+/// carta esperando, obras na fila, alertas do reino (moradia cheia,
+/// comida curta, esperança baixa, defesa fraca já na Aldeia),
+/// vizinhos hostis (relação <= -50 recusa comércio) e economia em
+/// austeridade/dívida pesada. Lei/pesquisa disponíveis NÃO viram
+/// badge: são opção permanente, não pendência — badge eterno é ruído.
+fn badge_for(st: &Value, id: &str) -> (i64, String) {
+    match id {
+        "cards" => {
+            if matches!(st.get("pendingEvent"), None | Some(Value::Null)) {
+                (0, "nenhuma carta esperando".into())
+            } else {
+                (1, "1 carta esperando decisão".into())
+            }
+        }
+        "build" => {
+            let n = arr_of(st, "buildings").iter()
+                .filter(|b| gf(b, "progress", 0.0) < 1.0).count() as i64;
+            (n, format!("{n} obra(s) em andamento na fila"))
+        }
+        "kingdom" => {
+            let mut reasons: Vec<String> = Vec::new();
+            if free_housing(st) <= 0.0 {
+                reasons.push("moradia cheia: construa casas p/ contratar".into());
+            }
+            let food_days = res(st, "comida")
+                / (gf(st, "pop", 0.0) * rules::FOOD_PER_POP_DAY).max(0.01);
+            if food_days < 10.0 {
+                reasons.push(format!("comida p/ só {food_days:.0} dias"));
+            }
+            if gf(st, "hope", 50.0) < 35.0 {
+                reasons.push(format!("esperança baixa ({:.0}%)", gf(st, "hope", 0.0)));
+            }
+            if gf(st, "era", 0.0) >= 1.0 && defense_score(st) < 3.0 {
+                reasons.push(format!("defesa fraca ({:.0}): recrute ou levante muralha/torre", defense_score(st)));
+            }
+            (reasons.len() as i64, reasons.join(" · "))
+        }
+        "world" => {
+            let hostile: Vec<String> = arr_of(st, "neighbors").iter()
+                .filter(|nb| gf(nb, "relation", 0.0) <= geo::TRADE_MIN_RELATION)
+                .map(|nb| gs(nb, "name", "vizinho").to_string()).collect();
+            (hostile.len() as i64,
+             if hostile.is_empty() { "nenhum vizinho hostil".into() }
+             else { format!("vizinho(s) hostil(is): {}", hostile.join(", ")) })
+        }
+        "economy" | "more" => {
+            let mut reasons: Vec<String> = Vec::new();
+            if econ_f(st, "austerity", 0.0) > 0.5 {
+                reasons.push(format!("austeridade: dívida {:.0} acima do limite {:.0}",
+                    debt(st), credit_limit(st)));
+            } else if debt(st) > 0.0 && res(st, "ouro") < debt(st) * 0.25 {
+                reasons.push(format!("dívida {:.0} com caixa baixo ({:.0} ouro)",
+                    debt(st), res(st, "ouro")));
+            }
+            (reasons.len() as i64, reasons.join(" · "))
+        }
+        _ => (0, String::new()),
+    }
+}
+fn tab_args(st: &Value, id: &str, name: &str) -> Value {
+    let (badge, reason) = badge_for(st, id);
+    let tooltip = if badge > 0 {
+        format!("{name} — {reason}")
+    } else {
+        format!("{name} — {reason}")
+    };
+    obj(vec![("screen", txt(id)), ("badge", num(badge as f64)),
+             ("badgeReason", txt(&reason)), ("tooltip", txt(&tooltip))])
+}
+/// Tooltip detalhada das linhas relevantes (produção/custo/efeito),
+/// gerada do estado real quando a linha não traz a sua.
+fn enrich_tooltip(st: &Value, r: &Row) -> String {
+    if r.tooltip != r.label {
+        return r.tooltip.clone();
+    }
+    let kind = r.args.get("args").map(|a| gs(a, "kind", "")).unwrap_or("");
+    let inner = r.args.get("args").cloned().unwrap_or(Value::Null);
+    match (r.action.as_str(), kind) {
+        ("action", "hire") => {
+            let j = gs(&inner, "job", "auto");
+            let job_id = if j == "auto" { suggested_job(st) } else { j };
+            let (gold, food) = hire_cost(st, job_id);
+            format!("Contratar {}: {gold:.0} ouro + {food:.0} comida · {} · vagas em casas: {:.0} · trabalhando agora: {:.0}",
+                job_name(job_id).to_lowercase(), job_desc(job_id),
+                free_housing(st), job(st, job_id))
+        }
+        ("action", "jobs") => format!("Mover morador: sem custo · {} · trabalhando: {:.0} de {:.0} moradores",
+            job_desc(gs(&inner, "job", "")), assigned_workers(st), gf(st, "pop", 0.0)),
+        ("action", "law") => format!("Lei: assinar custa 15 ouro, efeito permanente · caixa {:.0} ouro", res(st, "ouro")),
+        ("action", "research") => {
+            let cur = st.get("research").cloned().unwrap_or(Value::Null);
+            if cur.is_null() {
+                "Pesquisa: 30 ouro p/ começar · escribas e escola/biblioteca aceleram · progresso aparece na fila da HUD".into()
+            } else {
+                format!("Pesquisa em andamento: {:.0}/{:.0} — começar outra substitui a fila", gf(&cur, "progress", 0.0), gf(&cur, "cost", 36.0))
+            }
+        }
+        ("action", "recruit") => format!("Recrutar 3 soldados: 24 ouro + 12 comida (8 ouro + 4 comida cada), na hora, sem fila · defesa atual {:.0} · salário de soldado entra na folha diária",
+            defense_score(st)),
+        ("action", "market") => {
+            let res_id = gs(&inner, "resource", "");
+            format!("Mercado interno de {res_id}: estoque {:.0} (alvo {:.0}) · vende a {:.2}, compra a {:.2} ouro/un · preço muda com escassez, estação e clima",
+                res(st, res_id), target_stock(st, res_id),
+                resource_price(st, res_id), buy_price(st, res_id))
+        }
+        ("action", "tax") => format!("Imposto: ~{:.1} ouro/dia no nível atual · alto rende mais e pesa na esperança/aprovação", daily_tax_expected(st)),
+        ("action", "wages") => format!("Salários: {:.1} ouro/dia · generosos sobem a produtividade, apertados derrubam", daily_wages(st)),
+        ("action", "ration") => format!("Ração: {:.1} comida/dia p/ {:.0} moradores · farta anima, apertada economiza e entristece",
+            gf(st, "pop", 0.0) * rules::FOOD_PER_POP_DAY, gf(st, "pop", 0.0)),
+        ("action", "loan") => format!("Empréstimo: +100 ouro, dívida sobe 102 (taxa 2%) e rende juros de 0,15%/dia · crédito livre {:.0}",
+            (credit_limit(st) - debt(st)).max(0.0)),
+        ("action", "repay") => format!("Pagar dívida: deve {:.0} de limite {:.0} · caixa {:.0} ouro", debt(st), credit_limit(st), res(st, "ouro")),
+        ("action", "exchange_coins") => format!("Câmbio: 100 moedas viram ~{:.1} ouro (moeda vale {:.3}) · tesouro {:.0} moedas",
+            100.0 * coin_value(st) * 0.92, coin_value(st), gf(st, "moedas", 0.0)),
+        ("action", "mint") => format!("Cunhar: 20 ouro viram moedas do tesouro (vale {:.3} ouro cada) · tesouro {:.0} moedas",
+            coin_value(st), gf(st, "moedas", 0.0)),
+        ("action", "trade") => "Comércio com vizinho: preço interno × câmbio do vizinho · rota ativa paga pedágio em postos de fronteira".into(),
+        ("action", "diplomacy") => match gs(&inner, "mode", "") {
+            "gift" => "Presente: 40 ouro, relação melhora na hora".into(),
+            "pact" => "Pacto de não-agressão: sem custo, exige relação não-hostil".into(),
+            "alliance" => "Aliança: 80 ouro e relação 40+ · aliado ajuda na defesa".into(),
+            _ => r.label.clone(),
+        },
+        ("action", "scout") => "Batedor: 10 ouro p/ revelar mapa e talvez descobrir vizinho/bioma novo".into(),
+        ("action", "auto_assign") => format!("Atribuir livres: {:.0} moradores sem ofício de {:.0} · grátis, usa o ofício mais necessário",
+            (gf(st, "pop", 0.0) - assigned_workers(st)).max(0.0), gf(st, "pop", 0.0)),
+        ("screen", _) => {
+            let target = gs(&r.args, "screen", "");
+            let (badge, reason) = badge_for(st, target);
+            if badge > 0 { format!("{} — {reason}", r.label) } else { r.label.clone() }
+        }
+        ("save", _) => "Salvar o reino neste aparelho".into(),
+        ("load", _) => "Carregar o save deste aparelho (substitui o reino atual)".into(),
+        ("export_save", _) => "Exportar save como arquivo p/ guardar ou levar p/ outro aparelho".into(),
+        ("import_save", _) => "Importar save de arquivo (substitui o reino atual)".into(),
+        ("photo", _) => "Foto do reino: PNG do mapa sem interface".into(),
+        ("map_big", _) => "Mapa grande: visão ampla do território e dos vizinhos".into(),
+        _ => r.label.clone(),
+    }
+}
+/// Fila visível na HUD: obras em andamento + pesquisa. Recrutamento
+/// é instantâneo neste jogo (sem fila), então não inventa barra.
+fn queue_items(st: &Value) -> Vec<(String, String, f64, String)> {
+    let mut items = Vec::new();
+    let buildings = arr_of(st, "buildings");
+    let unfinished: Vec<&Value> = buildings.iter()
+        .filter(|b| gf(b, "progress", 0.0) < 1.0).collect();
+    let builders = job(st, "construtores");
+    for (i, b) in unfinished.iter().enumerate() {
+        let ty = gs(b, "type", "");
+        let progress = gf(b, "progress", 0.0);
+        let days = building_def(ty).map(|d| d.days).unwrap_or(6.0);
+        let eta = if builders > 0.0 {
+            format!("~{:.0} dia(s) restantes com {:.0} construtor(es) dividindo {} obra(s)",
+                (1.0 - progress) * days * unfinished.len() as f64 / builders,
+                builders, unfinished.len())
+        } else {
+            "parada: nenhum construtor trabalhando".to_string()
+        };
+        items.push((
+            format!("queue-build-{i}"),
+            format!("🔨 {} {:.0}%", building_name(ty), progress * 100.0),
+            progress,
+            format!("Obra: {} · {:.0}% pronta · {eta}", building_name(ty), progress * 100.0),
+        ));
+    }
+    let research = st.get("research").cloned().unwrap_or(Value::Null);
+    if !research.is_null() {
+        let id = gs(&research, "id", "");
+        let name = catalog::TECHS.iter().find(|e| e.id == id)
+            .map(|e| e.name).unwrap_or("pesquisa");
+        let progress = gf(&research, "progress", 0.0) / gf(&research, "cost", 36.0).max(1.0);
+        items.push((
+            "queue-research".to_string(),
+            format!("🔬 {name} {:.0}%", progress * 100.0),
+            progress,
+            format!("Pesquisa: {name} · {:.0}/{:.0} · escribas e escola/biblioteca aceleram",
+                gf(&research, "progress", 0.0), gf(&research, "cost", 36.0)),
+        ));
+    }
+    items
 }
 
-/// Menu modal organizado: backdrop escurece HUD/mapa, título + X
-/// fixos, linhas paginadas (2 colunas em tela larga) e
-/// rodapé com altura própria. Nada do HUD é emitido atrás
-/// do menu — só a doca, sob o backdrop, para trocar de aba.
-fn menu(ui: &mut Ui, screen: &str, title: &str, rows: Vec<Row>, page: usize, footer: Option<&str>) {
-    let (vw, vh) = (ui.w, ui.h);
+/// Geometria compartilhada HUD/painel/doca: uma fonte só p/ nada
+/// se sobrepor. Barra de recursos sticky (48px, 1 linha) no topo,
+/// relógio+velocidades logo abaixo dela, painel lateral direito
+/// (300–340px; celular min(340, vw-56) deixando faixa de mapa
+/// clicável à esquerda), doca de abas embaixo e, na tela build,
+/// doca de cards acima da doca de abas. Sem backdrop: o mapa fora
+/// do painel continua visível e clicável (renderer fecha no toque
+/// fora; nenhum nó modal-backdrop é emitido).
+fn dock_geom(vw: f64, vh: f64) -> (f64, f64, f64, f64, f64) {
     let phone = vw < 600.0;
-    // Backdrop primeiro: escurece tudo que está atrás (HUD/mapa/doca).
-    ui.node("modal-backdrop", "panel", 0.0, 0.0, vw, vh, "", None,
-            obj(vec![]), true, "modal-backdrop");
-    let mw = if phone { vw - 16.0 } else { (vw - 48.0).min(720.0) };
-    // Celular: entre o topo e a doca, sem vazar para baixo.
-    // Tablet/PC: menu centrado com teto de altura.
-    let mh = if phone {
-        (vh - 92.0).clamp(300.0, vh - 20.0)
+    let slot = if phone { ((vw - 16.0) / 5.0).clamp(54.0, 64.0) } else { 68.0 };
+    let dock_w = slot * 5.0 + 12.0;
+    let dock_h = slot + 12.0;
+    ((vw - dock_w) / 2.0, vh - dock_h - 6.0, dock_w, dock_h, slot)
+}
+fn panel_geom(vw: f64, vh: f64, screen: &str, queue_len: usize)
+    -> Option<(f64, f64, f64, f64)>
+{
+    if matches!(screen, "game" | "build" | "home" | "create") {
+        return None;
+    }
+    let phone = vw < 600.0;
+    let w = if phone { 340.0_f64.min(vw - 56.0) } else { 340.0 };
+    let x = vw - w - 8.0;
+    let y = 112.0; // abaixo da barra sticky + relógio/velocidades
+    let (_, dock_y, _, _, _) = dock_geom(vw, vh);
+    // Celular: reserva a faixa do objetivo (+ fila) acima da doca,
+    // p/ HUD continuar visível sem cobrir o painel.
+    let reserve = if phone {
+        72.0 + queue_len.min(2) as f64 * 24.0
     } else {
-        (vh - 120.0).clamp(320.0, 700.0)
+        0.0
     };
-    let x = (vw - mw) / 2.0;
-    let y = if phone { 10.0 } else { ((vh - mh) / 2.0 - 12.0).max(12.0) };
-    ui.panel("menu", x, y, mw, mh);
-    ui.label("menu-title", x + 18.0, y + 8.0, mw - 92.0, 42.0, title, "menu-title");
-    ui.button("menu-close", x + mw - 64.0, y + 6.0, 52.0, 52.0, "✕", "close", obj(vec![]), true, "danger");
-    // Abas superiores estilo inventário: mesma navegação da hotbar,
-    // sem mudar ação/mecânica nenhuma (screen continua o contrato).
+    let bottom = dock_y - 8.0 - reserve;
+    Some((x, y, w, (bottom - y).max(240.0)))
+}
+fn build_dock_geom(vw: f64, vh: f64) -> (f64, f64, f64, f64, f64) {
+    let card = if vw < 600.0 { 76.0 } else { 88.0 };
+    let h = 48.0 + card + 16.0;
+    let (_, dock_y, _, _, _) = dock_geom(vw, vh);
+    (8.0, dock_y - 8.0 - h, vw - 16.0, h, card)
+}
+
+/// Painel lateral compacto (não modal): título + X fixos, abas com
+/// badge, linhas paginadas em 1 coluna e rodapé com altura própria.
+/// HUD (barra/doca/objetivo) continua emitido e fora do painel.
+fn menu(ui: &mut Ui, st: &Value, screen: &str, title: &str, rows: Vec<Row>,
+        page: usize, footer: Option<&str>) {
+    let queue_len = queue_items(st).len();
+    let Some((x, y, mw, mh)) = panel_geom(ui.w, ui.h, screen, queue_len) else {
+        return;
+    };
+    ui.node("menu", "panel", x, y, mw, mh, "", None,
+            obj(vec![("anchor", txt("right")), ("mapClickable", Value::Bool(true)),
+                     ("tooltip", txt(title))]), true, "side-panel");
+    ui.label("menu-title", x + 14.0, y + 6.0, mw - 80.0, 42.0, title, "menu-title");
+    ui.button("menu-close", x + mw - 60.0, y + 4.0, 52.0, 52.0, "✕", "close",
+              obj(vec![("tooltip", txt("Fechar painel (o mapa continua clicável fora dele)"))]),
+              true, "danger");
     let active_tab = match screen {
         "settings" | "summary" => "more",
         "economy" => "kingdom",
@@ -4469,34 +4750,40 @@ fn menu(ui: &mut Ui, screen: &str, title: &str, rows: Vec<Row>, page: usize, foo
     for (i, (id, label)) in menu_tabs.iter().enumerate() {
         ui.button(&format!("menu-tab-{id}"),
             x + 14.0 + i as f64 * (tab_w + 8.0), y + 56.0, tab_w, 52.0,
-            label, "screen", obj(vec![("screen", txt(id))]), true,
+            label, "screen", tab_args(st, id, label), true,
             if active_tab == *id { "active" } else { "tab" });
     }
-    // Linha divisória sob as abas (nó bar fino, sem texto).
-    ui.node("menu-rule", "bar", x + 16.0, y + 116.0, mw - 32.0, 3.0, "",
+    ui.node("menu-rule", "bar", x + 14.0, y + 114.0, mw - 28.0, 3.0, "",
             None, obj(vec![("progress", num(1.0))]), true, "menu-rule");
-    let list_y = y + 126.0;
+    let list_y = y + 122.0;
     let footer_h = if footer.is_some() { 46.0 } else { 0.0 };
     let nav_h = 62.0;
-    let list_h = (mh - 126.0 - nav_h - footer_h).max(56.0);
+    let list_h = (mh - 122.0 - nav_h - footer_h).max(56.0);
     let row_h = 58.0;
-    // grade de slots: 1 coluna no celular, 2 em tablet/PC
-    let cols = if mw >= 560.0 { 2usize } else { 1usize };
     let rows_per_page = ((list_h / row_h).floor() as usize).max(1);
-    let per_page = rows_per_page * cols;
-    let pages = ((rows.len() + per_page - 1) / per_page).max(1);
+    let pages = ((rows.len() + rows_per_page - 1) / rows_per_page).max(1);
     let page = page.min(pages - 1);
-    let slot_w = (mw - 28.0 - (cols - 1) as f64 * 8.0) / cols as f64;
-    for (i, r) in rows.iter().skip(page * per_page).take(per_page).enumerate() {
+    let slot_w = mw - 28.0;
+    for (i, r) in rows.iter().skip(page * rows_per_page).take(rows_per_page).enumerate() {
+        let tooltip = enrich_tooltip(st, r);
+        let mut extra = vec![("tooltip", txt(&tooltip))];
+        // Linha que abre tela com pendência carrega a badge dela
+        // (ex.: Economia dentro de Reino/Mais).
+        if r.action == "screen" {
+            let target = gs(&r.args, "screen", "");
+            let (badge, reason) = badge_for(st, target);
+            extra.push(("badge", num(badge as f64)));
+            extra.push(("badgeReason", txt(&reason)));
+        }
         ui.button(
             &format!("row-{i}"),
-            x + 14.0 + (i % cols) as f64 * (slot_w + 8.0),
-            list_y + (i / cols) as f64 * row_h,
+            x + 14.0,
+            list_y + i as f64 * row_h,
             slot_w,
             52.0,
             &r.label,
             &r.action,
-            r.args.clone(),
+            args_with(&r.args, extra),
             r.enabled,
             r.style,
         );
@@ -4506,93 +4793,319 @@ fn menu(ui: &mut Ui, screen: &str, title: &str, rows: Vec<Row>, page: usize, foo
                  mw - 28.0, footer_h - 6.0, text, "tooltip");
     }
     let nav_y = y + mh - nav_h + 6.0;
-    let nav_w = if phone { 112.0 } else { 124.0 };
+    let nav_w = 104.0;
     ui.button("page-prev", x + 14.0, nav_y, nav_w, 50.0, "◀ Antes", "page",
-              obj(vec![("page", num(page.saturating_sub(1) as f64))]), page > 0, "tab");
+              obj(vec![("page", num(page.saturating_sub(1) as f64)),
+                       ("tooltip", txt("Página anterior do painel"))]),
+              page > 0, "tab");
     ui.label("page-info", x + mw / 2.0 - 44.0, nav_y + 7.0, 88.0, 36.0,
              &format!("{}/{pages}", page + 1), "page-info");
     ui.button("page-next", x + mw - nav_w - 14.0, nav_y, nav_w, 50.0, "Depois ▶", "page",
-              obj(vec![("page", num((page + 1).min(pages - 1) as f64))]), page + 1 < pages, "tab");
+              obj(vec![("page", num((page + 1).min(pages - 1) as f64)),
+                       ("tooltip", txt("Próxima página do painel"))]),
+              page + 1 < pages, "tab");
 }
 
-fn hud(ui: &mut Ui, st: &Value, screen: &str) {
-    let modal = screen != "game";
+/// Doca inferior de construção: cards quadrados grandes paginados,
+/// hover sobe (args.hover/hoverRaise p/ o renderer) e custo no
+/// card + tooltip detalhada. Não é painel lateral nem modal.
+fn build_dock(ui: &mut Ui, st: &Value, page: usize) {
+    let (x, y, w, h, card) = build_dock_geom(ui.w, ui.h);
+    let rows = build_rows(st);
+    ui.node("build-dock", "panel", x, y, w, h, "", None,
+            obj(vec![("anchor", txt("bottom")), ("mapClickable", Value::Bool(true)),
+                     ("tooltip", txt("Construir: escolha um card, toque ou arraste no mapa e confirme. A grade só aparece enquanto você constrói."))]),
+            true, "build-dock");
+    ui.label("build-title", x + 12.0, y + 4.0, 132.0, 42.0, "🔨 Construir", "menu-title");
+    let per_page = (((w - 24.0 + 8.0) / (card + 8.0)).floor() as usize).max(1);
+    let pages = ((rows.len() + per_page - 1) / per_page).max(1);
+    let page = page.min(pages - 1);
+    // Cabeçalho à direita: paginação + fechar, alvos >= 48.
+    let close_x = x + w - 56.0;
+    ui.button("menu-close", close_x, y + 2.0, 48.0, 48.0, "✕", "close",
+              obj(vec![("tooltip", txt("Fechar a doca de construção"))]), true, "danger");
+    ui.button("page-next", close_x - 56.0, y + 2.0, 48.0, 48.0, "▶", "page",
+              obj(vec![("page", num((page + 1).min(pages - 1) as f64)),
+                       ("tooltip", txt("Mais construções"))]),
+              page + 1 < pages, "tab");
+    ui.label("page-info", close_x - 104.0, y + 8.0, 48.0, 36.0,
+             &format!("{}/{pages}", page + 1), "page-info");
+    ui.button("page-prev", close_x - 152.0, y + 2.0, 48.0, 48.0, "◀", "page",
+              obj(vec![("page", num(page.saturating_sub(1) as f64)),
+                       ("tooltip", txt("Construções anteriores"))]),
+              page > 0, "tab");
+    for (i, r) in rows.iter().skip(page * per_page).take(per_page).enumerate() {
+        ui.button(
+            &format!("build-card-{i}"),
+            x + 12.0 + i as f64 * (card + 8.0),
+            y + 54.0,
+            card,
+            card,
+            &r.label,
+            &r.action,
+            args_with(&r.args, vec![("tooltip", txt(&r.tooltip))]),
+            r.enabled,
+            r.style,
+        );
+    }
+}
+
+fn hud(ui: &mut Ui, st: &Value, screen: &str, speed: f64) {
     let (vw, vh) = (ui.w, ui.h);
     let phone = vw < 600.0;
-    // doca inferior confortável, seleção destacada
-    let slot = if phone { ((vw - 16.0) / 5.0).clamp(54.0, 64.0) } else { 68.0 };
-    let dock_w = slot * 5.0 + 12.0;
-    let dock_h = slot + 12.0;
-    let dock_x = (vw - dock_w) / 2.0;
-    let dock_y = vh - dock_h - 6.0;
-    if !modal {
-        // HUD superior compacta em duas linhas legíveis.
-        let top_h = if phone { 58.0 } else { 56.0 };
-        let top_w = if phone { vw - 16.0 } else { (vw - 300.0).min(760.0) };
-        ui.panel("hud-top", 8.0, 8.0, top_w, top_h);
-        ui.label("hud-title", 18.0, 11.0, top_w - 20.0, 22.0,
-            &format!("{} · {} · {}", gs(st,"kingdom","Reino"), ERA_NAMES[(gf(st,"era",0.0) as usize).min(5)], date_label(st)), "hud-title");
-        let res_line = format!("🪙{:.0}  🍞{:.0}  🪵{:.0}  🪨{:.0}  ⛏{:.0}  🌱{:.0}  👥{:.0}/{:.0}  ❤{:.0}%",
-            res(st,"ouro"),res(st,"comida"),res(st,"madeira"),res(st,"pedra"),res(st,"ferro"),res(st,"sementes"),gf(st,"pop",0.0),housing_cap(st),gf(st,"hope",0.0));
-        ui.label("hud-resources", 18.0, 34.0, top_w - 20.0, 22.0, &res_line, "hud-resources");
-        // Velocidades discretas e integradas; tablet/PC no topo
-        // direito, celular acima da doca à direita.
-        let speeds = [("⏸",0.0),("▶",1.0),("x4",4.0),("x12",12.0),("x30",30.0)];
-        let bw = 48.0;
-        let total = speeds.len() as f64*(bw+3.0)-3.0;
-        let start_x = vw - total - 8.0;
-        let sy = if phone { dock_y - 58.0 } else { 10.0 };
-        ui.panel("speed-panel", start_x-5.0, sy-3.0, total+10.0, 54.0);
-        for (i,(label,value)) in speeds.iter().enumerate() {
-            ui.button(&format!("speed-{i}"), start_x+i as f64*(bw+3.0), sy, bw, 48.0,
-                label, "speed", obj(vec![("value",num(*value))]), true, "mc");
-        }
-        // Objetivo curto e completo, sem competir com o minimapa.
-        let next = st.get("nextStep").cloned().unwrap_or(Value::Null);
-        if !next.is_null() {
-            let nw = if phone { (vw - 116.0).max(210.0) } else { 360.0 };
-            let ny = if phone { 74.0 } else { 72.0 };
-            ui.button("next-step", 8.0, ny, nw, 54.0,
-                &format!("{} — {}", gs(&next,"title",""), gs(&next,"hint","")),
-                "next_step", obj(vec![("target",txt(gs(&next,"action","build")))]), true, "objective");
-            ui.bar("next-step-bar", 16.0, ny+56.0, nw-16.0, gf(&next,"progress",0.0), "");
+    let queue = queue_items(st);
+    let panel = panel_geom(vw, vh, screen, queue.len());
+    let (dock_x, dock_y, dock_w, dock_h, slot) = dock_geom(vw, vh);
+
+    // 1) Barra de recursos sticky: 1 linha de 48px no topo, sempre
+    // visível (inclusive com painel/doca abertos). Ícone+estoque no
+    // chip; taxa/estoque/alvo/preço na tooltip (args).
+    ui.node("hud-top", "panel", 0.0, 0.0, vw, 48.0, "", None,
+            obj(vec![("sticky", Value::Bool(true)),
+                     ("tooltip", txt(&format!("{} · {} · {} · moradores {:.0}/{:.0} · esperança {:.0}% · aprovação {:.0}%",
+                        gs(st, "kingdom", "Reino"),
+                        ERA_NAMES[(gf(st, "era", 0.0) as usize).min(5)],
+                        date_label(st), gf(st, "pop", 0.0), housing_cap(st),
+                        gf(st, "hope", 0.0), gf(st, "approval", 0.0))))]),
+            true, "resource-bar");
+    let chip_w = ((vw - 56.0) / 6.0).min(132.0);
+    for (i, key) in RESOURCE_IDS.iter().enumerate() {
+        let (rate, _) = resource_rate(st, key);
+        ui.button(&format!("res-{key}"), 4.0 + i as f64 * chip_w, 0.0, chip_w - 2.0, 48.0,
+            &format!("{} {:.0}", resource_icon(key), res(st, key)),
+            "noop",
+            obj(vec![("resource", txt(key)), ("stock", num(res(st, key))),
+                     ("value", num(res(st, key))),
+                     ("cap", num(if *key == "comida" { food_cap_total(st) } else { target_stock(st, key) })),
+                     ("full", Value::Bool(*key == "comida" && res(st, key) >= food_cap_total(st))),
+                     ("rate", num(rate)), ("tooltip", txt(&resource_tooltip(st, key)))]),
+            true, "resource");
+    }
+    // Título só quando sobra barra (desktop): celular/tablet a
+    // barra é dos recursos; reino/data vivem nas tooltips/relógio.
+    let chips_end = 4.0 + 6.0 * chip_w;
+    if vw - 56.0 - chips_end >= 180.0 {
+        ui.label("hud-title", chips_end + 8.0, 8.0, vw - 56.0 - chips_end - 8.0, 32.0,
+            &format!("{} · {}", gs(st, "kingdom", "Reino"),
+                     ERA_NAMES[(gf(st, "era", 0.0) as usize).min(5)]), "hud-title");
+    }
+    // 10) Engrenagem de configurações no topo, alvo 48×48.
+    ui.button("settings-gear", vw - 48.0, 0.0, 48.0, 48.0, "⚙", "screen",
+              obj(vec![("screen", txt("settings")), ("badge", num(0.0)),
+                       ("tooltip", txt("Configurações: qualidade, áudio, salvamento automático, exportar/importar save"))]),
+              true, if screen == "settings" { "active" } else { "tab" });
+
+    // 7) Relógio + pausa/velocidades juntos, canto superior direito
+    // logo abaixo da barra; com painel em tablet/PC o conjunto
+    // desliza p/ esquerda do painel (nunca por baixo dele).
+    let clock_w = if phone { 96.0 } else { 150.0 };
+    let speeds = [("⏸", 0.0), ("▶", 1.0), ("x4", 4.0), ("x12", 12.0), ("x30", 30.0)];
+    let cluster_w = clock_w + 5.0 * 48.0 + 36.0;
+    let cluster_x = match panel {
+        Some((px, _, _, _)) if !phone => px - cluster_w - 8.0,
+        _ => vw - cluster_w - 8.0,
+    };
+    let cluster_y = 52.0;
+    ui.node("speed-panel", "panel", cluster_x, cluster_y, cluster_w, 56.0, "", None,
+            obj(vec![("tooltip", txt(&format!("Relógio e velocidade · {}", date_label(st))))]),
+            true, "speed-panel");
+    ui.node("hud-clock", "label", cluster_x + 6.0, cluster_y + 4.0, clock_w, 48.0,
+            &format!("🕐 {}", clock_label(gf(st, "hour", DAY_START_HOUR))),
+            None,
+            obj(vec![("tooltip", txt(&format!("{} · {} · velocidade atual {}",
+                date_label(st),
+                st.get("weather").map(|x| gs(x, "label", "Sol")).unwrap_or("Sol"),
+                if speed == 0.0 { "pausado".to_string() } else { format!("x{speed:.0}") })))]),
+            true, "hud-clock");
+    for (i, (label, value)) in speeds.iter().enumerate() {
+        ui.button(&format!("speed-{i}"),
+            cluster_x + clock_w + 10.0 + i as f64 * 50.0, cluster_y + 4.0, 48.0, 48.0,
+            label, "speed",
+            obj(vec![("value", num(*value)),
+                     ("tooltip", txt(&if *value == 0.0 {
+                         "Pausar o tempo".to_string()
+                     } else {
+                         format!("Velocidade x{value:.0} (1 dia = {:.0}s em x1)", DAY_LENGTH_SECONDS)
+                     }))]),
+            true, if (speed - value).abs() < 0.01 { "active" } else { "mc" });
+    }
+
+    // Objetivo + fila (3) sem sobrepor painel/doca de construção:
+    // coluna esquerda em tablet/PC e no jogo; faixa acima da doca
+    // no celular com painel e acima da doca de cards no build.
+    let next = st.get("nextStep").cloned().unwrap_or(Value::Null);
+    let (obj_x, obj_y, obj_w) = if screen == "build" {
+        let (_, build_y, _, _, _) = build_dock_geom(vw, vh);
+        (8.0, build_y - 72.0, 420.0_f64.min(vw - 16.0))
+    } else if panel.is_some() && phone {
+        (8.0, dock_y - 64.0, vw - 16.0)
+    } else if let Some((px, _, _, _)) = panel {
+        (8.0, 112.0, 340.0_f64.min(px - 16.0))
+    } else {
+        (8.0, 112.0, 340.0_f64.min(vw - 16.0))
+    };
+    if !next.is_null() {
+        ui.button("next-step", obj_x, obj_y, obj_w, 48.0,
+            &format!("{} — {}", gs(&next, "title", ""), gs(&next, "hint", "")),
+            "next_step",
+            obj(vec![("target", txt(gs(&next, "action", "build"))),
+                     ("tooltip", txt(&format!("Próximo passo: {} — {} ({:.0}%)",
+                        gs(&next, "title", ""), gs(&next, "hint", ""),
+                        gf(&next, "progress", 0.0) * 100.0)))]),
+            true, "objective");
+        ui.bar("next-step-bar", obj_x + 8.0, obj_y + 50.0, obj_w - 16.0,
+               gf(&next, "progress", 0.0), "");
+    }
+    let queue_cap = if panel.is_some() && phone { 2 } else { 3 };
+    let shown = queue.len().min(queue_cap);
+    if shown > 0 {
+        let above = screen == "build" || (panel.is_some() && phone);
+        let queue_y = if above {
+            obj_y - 8.0 - shown as f64 * 24.0
+        } else {
+            obj_y + 68.0
+        };
+        for (i, (id, label, progress, tooltip)) in queue.iter().take(shown).enumerate() {
+            let extra = if i == shown - 1 && queue.len() > shown {
+                format!(" · +{} na fila (badge da aba Construir)", queue.len() - shown)
+            } else {
+                String::new()
+            };
+            ui.queue_bar(id, obj_x, queue_y + i as f64 * 24.0, obj_w, *progress,
+                         label, &format!("{tooltip}{extra}"));
         }
     }
-    let tabs = [("build","🔨\nConstruir"),("kingdom","👑\nReino"),("world","🗺\nMundo"),("cards","🃏\nCartas"),("more","☰\nMais")];
+
+    // Doca de abas inferior, sempre visível, com badge numérica.
     ui.panel("dock", dock_x, dock_y, dock_w, dock_h);
-    for (i,(id,label)) in tabs.iter().enumerate() {
-        let pending = *id=="cards" && !matches!(st.get("pendingEvent"),None|Some(Value::Null));
-        ui.button(&format!("tab-{id}"), dock_x+6.0+i as f64*slot, dock_y+6.0, slot-3.0, slot,
-            &if pending {format!("{label} ●")} else {label.to_string()},
-            "screen", obj(vec![("screen",txt(id))]), true,
-            if screen==*id {"active"} else {"tab"});
+    let tabs = [("build", "🔨\nConstruir"), ("kingdom", "👑\nReino"),
+                ("world", "🗺\nMundo"), ("cards", "🃏\nCartas"), ("more", "☰\nMais")];
+    for (i, (id, label)) in tabs.iter().enumerate() {
+        let name = label.split('\n').nth(1).unwrap_or(label);
+        ui.button(&format!("tab-{id}"), dock_x + 6.0 + i as f64 * slot, dock_y + 6.0,
+            slot - 3.0, slot, label, "screen", tab_args(st, id, name), true,
+            if screen == *id { "active" } else { "tab" });
     }
+}
+
+fn building_icon(id: &str) -> &'static str {
+    match id {
+        "casa" => "🏠", "campo" => "🌾", "cerca" => "🚧", "poco" => "💧",
+        "celeiro" => "🏚", "lenhadora" => "🪓", "pedreira" => "⛏",
+        "curral" => "🐄", "taverna" => "🍺", "mercado" => "⚖",
+        "praca-fonte" => "⛲", "forja" => "⚒", "quartel" => "🛡",
+        "torre" => "🗼", "muralha" => "🧱", "portao-muralha" => "🚪",
+        "templo" => "🕯", "escola" => "🎓", "centro-treinamento" => "⚔",
+        "posto-fronteira" => "🛂", "armazem" => "📦", "biblioteca" => "📚",
+        "hospital" => "🏥", "casa-moeda" => "🪙",
+        _ => "🔨",
+    }
+}
+/// O que a construção produz/faz, p/ tooltip do card (dados reais
+/// das mecânicas: defesa, estoque, ofícios destravados etc.).
+fn building_production(id: &str) -> &'static str {
+    match id {
+        "casa" => "moradia p/ uma família: sem casa livre não contrata morador novo",
+        "poco" => "água perto das casas: esperança e saúde do bairro",
+        "celeiro" => "guarda comida: sobe o teto de estoque de comida",
+        "lenhadora" => "produção: lenhadores rendem mais madeira/dia",
+        "pedreira" => "produção: mineiros extraem pedra e minério (ferro)",
+        "curral" => "rebanho maior: vaqueiros cuidam e capturam animais do cercado",
+        "taverna" => "esperança: povo descansa e a aprovação respira",
+        "mercado" => "comércio: destrava comerciantes, compra/venda interna e ouro/dia",
+        "praca-fonte" => "esperança e aprovação; destrava sacerdotes",
+        "forja" => "produção: ferreiros forjam barras (ouro) — destrava ferreiros",
+        "quartel" => "recruta soldados (defesa) — destrava soldados",
+        "torre" => "defesa +1,5 e vigia: explora mais longe, recua a névoa",
+        "muralha" => "defesa +0,8 por trecho; feche o anel com portão",
+        "portao-muralha" => "defesa +0,8 e passagem na muralha onde cruza a estrada",
+        "templo" => "fé e esperança; destrava sacerdotes",
+        "escola" => "pesquisa rápida; destrava professores",
+        "centro-treinamento" => "patentes militares: soldados promovem e defendem mais",
+        "posto-fronteira" => "pedágio em moedas nas rotas que cruzam a fronteira",
+        "armazem" => "estoque geral: +300 de teto de comida e guarda excedente",
+        "biblioteca" => "prestígio e pesquisa; destrava professores",
+        "hospital" => "menos mortes: população cresce com segurança",
+        "casa-moeda" => "cunhar moedas do tesouro a partir de ouro",
+        _ => "construção do reino",
+    }
+}
+fn cost_short(costs: &[(&str, f64)]) -> String {
+    if costs.is_empty() {
+        return "grátis".into();
+    }
+    costs.iter().map(|(k, v)| format!("{v:.0}{}", resource_icon(k)))
+        .collect::<Vec<_>>().join(" ")
+}
+fn cost_obj(costs: &[(&str, f64)]) -> Value {
+    obj(costs.iter().map(|(k, v)| (*k, num(*v))).collect())
+}
+fn build_card(st: &Value, label: String, args: Value, enabled: bool,
+              tooltip: String, costs: &[(&str, f64)]) -> Row {
+    let affordable = costs.iter().all(|(k, v)| res(st, k) >= *v);
+    tip(row_styled(label, "tool",
+        args_with(&args, vec![
+            ("cost", cost_obj(costs)),
+            ("affordable", Value::Bool(affordable)),
+            ("hover", txt("raise")),
+            ("hoverRaise", num(12.0)),
+        ]), enabled, "build-card"), tooltip)
 }
 
 fn build_rows(st: &Value) -> Vec<Row> {
+    let era = gf(st, "era", 0.0);
     let mut rows = vec![
-        row("🌾 Campo · arraste retângulo na grade · solo fértil perto de água".into(), "tool", obj(vec![("tool",txt("field"))]), true),
-        row("🧱 Muro · arraste na grade · portão onde cruza estrada".into(), "tool", obj(vec![("tool",txt("wall"))]), gf(st,"era",0.0)>=1.0),
-        row("🧨 Demolir · toque em prédio/campo/estrada/cerca/muro".into(), "tool", obj(vec![("tool",txt("demolish"))]), true),
-        row("👆 Selecionar · toque para ver detalhes".into(), "tool", obj(vec![("tool",txt("select"))]), true),
-        row("🛤 Estrada · amplia o território e recua a névoa · 2 madeira/trecho".into(),
-            "tool", obj(vec![("tool", txt("road"))]), true),
-        row("🚧 Cerca · feche o cercado do rebanho · 3 madeira/trecho".into(),
-            "tool", obj(vec![("tool", txt("fence"))]), true),
-        row("🚪 Portão de cerca · segura os animais e deixa os aldeões passarem".into(),
-            "tool", obj(vec![("tool", txt("fence-gate"))]), true),
+        build_card(st, "🌾 Campo\n5🪵 4🌱".into(),
+            obj(vec![("tool", txt("field"))]), true,
+            format!("Campo: arraste um retângulo na grade em solo fértil perto de água · custo 5 madeira + 4 sementes · produção: colheita ~95 × fertilidade × área por estação (agricultores plantam e colhem) · você tem {:.0} madeira e {:.0} sementes",
+                res(st, "madeira"), res(st, "sementes")),
+            &[("madeira", 5.0), ("sementes", 4.0)]),
+        build_card(st, format!("🧱 Muro\n6🪨 1🪵{}", if era >= 1.0 { "" } else { " 🔒" }),
+            obj(vec![("tool", txt("wall"))]), era >= 1.0,
+            format!("Muro: arraste na grade, portão onde cruza estrada · custo 6 pedra + 1 madeira por trecho · defesa sobe com o anel fechado{}",
+                if era >= 1.0 { "".to_string() } else { format!(" · 🔒 abre na era Aldeia (você é {})", ERA_NAMES[(era as usize).min(5)]) }),
+            &[("pedra", 6.0), ("madeira", 1.0)]),
+        build_card(st, "🧨 Demolir\ngrátis".into(),
+            obj(vec![("tool", txt("demolish"))]), true,
+            "Demolir: toque em prédio, campo, estrada, cerca ou muro p/ remover (sem custo, sem reembolso)".into(),
+            &[]),
+        build_card(st, "👆 Selecionar\ngrátis".into(),
+            obj(vec![("tool", txt("select"))]), true,
+            "Selecionar: toque no mapa p/ ver detalhes do que já existe · sem custo".into(),
+            &[]),
+        build_card(st, "🛤 Estrada\n2🪵/trecho".into(),
+            obj(vec![("tool", txt("road"))]), true,
+            format!("Estrada: amplia o território e recua a névoa · custo 2 madeira por trecho (ponte sobre rio: +8 madeira +5 pedra) · NPCs andam mais rápido nela · você tem {:.0} madeira",
+                res(st, "madeira")),
+            &[("madeira", 2.0)]),
+        build_card(st, "🚧 Cerca\n3🪵/trecho".into(),
+            obj(vec![("tool", txt("fence"))]), true,
+            format!("Cerca: feche o cercado do rebanho · custo 3 madeira por trecho · animal doméstico só aparece com cercado fechado (vaqueiros capturam) · você tem {:.0} madeira",
+                res(st, "madeira")),
+            &[("madeira", 3.0)]),
+        build_card(st, "🚪 Portão\n3🪵/trecho".into(),
+            obj(vec![("tool", txt("fence-gate"))]), true,
+            "Portão de cerca: segura os animais e deixa os aldeões passarem · custo 3 madeira por trecho".into(),
+            &[("madeira", 3.0)]),
     ];
     for def in BUILDINGS {
-        let era_ok = gf(st, "era", 0.0) >= def.era as f64;
+        let era_ok = era >= def.era as f64;
         let costs = cost_of(def);
         let afford = costs.iter().all(|(k, v)| res(st, k) >= *v);
+        let missing: Vec<String> = costs.iter()
+            .filter(|(k, v)| res(st, k) < *v)
+            .map(|(k, v)| format!("faltam {:.0} {k}", v - res(st, k))).collect();
         let lock = if era_ok { String::new() } else { format!(" 🔒{}", ERA_NAMES[def.era as usize]) };
-        rows.push(row(
-            format!("{} — {} · {}{}", building_name(def.id), def.desc, cost_label(&costs), lock),
-            "tool",
+        let tooltip = format!("{} — {} · {} · custo {} · obra de {:.0} dia(s) (construtores dividem o esforço; progresso na fila da HUD) · era {}{} · já tem {} pronta(s){}",
+            building_name(def.id), def.desc, building_production(def.id), cost_label(&costs),
+            def.days, ERA_NAMES[def.era as usize], lock,
+            count_buildings(st, def.id),
+            if missing.is_empty() { String::new() } else { format!(" · {}", missing.join(", ")) });
+        rows.push(build_card(st,
+            format!("{} {}\n{}{}", building_icon(def.id), building_name(def.id),
+                    cost_short(&costs), if era_ok { "" } else { " 🔒" }),
             obj(vec![("tool", txt("build")), ("type", txt(def.id))]),
-            era_ok && afford,
-        ));
+            era_ok && afford, tooltip, &costs));
     }
     rows
 }
@@ -4606,13 +5119,6 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
                 gf(st, "pop", 0.0), housing_cap(st)),
         "noop", obj(vec![]), false,
     ));
-    for (label, cur, target, done) in era_requirements(st) {
-        rows.push(row(
-            format!("{} {} para {}: {cur}/{target}", if done { "✅" } else { "⬜" }, label,
-                    ERA_NAMES[(era + 1).min(5)]),
-            "noop", obj(vec![]), false,
-        ));
-    }
     rows.push(row_styled(format!(
         "💰 Economia: caixa {:.0} · tesouro ~{:.0} · dívida {:.0} — abrir relatório/mercado",
         res(st, "ouro"), treasury_value(st), debt(st)),
@@ -4639,6 +5145,13 @@ fn kingdom_rows(st: &Value) -> Vec<Row> {
         "✨ Atribuir moradores livres automaticamente".into(),
         "action", obj(vec![("kind", txt("auto_assign")), ("args", obj(vec![]))]),
         assigned_workers(st) < gf(st, "pop", 0.0), "slot"));
+    for (label, cur, target, done) in era_requirements(st) {
+        rows.push(row(
+            format!("{} {} para {}: {cur}/{target}", if done { "✅" } else { "⬜" }, label,
+                    ERA_NAMES[(era + 1).min(5)]),
+            "noop", obj(vec![]), false,
+        ));
+    }
     for j in JOB_IDS {
         let (gold, food) = hire_cost(st, j);
         let unlocked = job_unlocked(st, j);
@@ -4913,20 +5426,31 @@ fn cards_rows(st: &Value) -> Vec<Row> {
 
 fn settings_rows(input: &Value) -> Vec<Row> {
     let set = input.get("settings").cloned().unwrap_or(Value::Null);
-    let quality = gs(&set,"quality","auto");
+    let quality = gs(&set, "quality", "auto");
     let sound = set.boolean("sound").unwrap_or(false);
+    let auto_save = set.boolean("autoSave").unwrap_or(true);
     let minimap = set.boolean("minimap").unwrap_or(true);
     let particles = set.boolean("particles").unwrap_or(true);
     let summary = set.boolean("summaryAuto").unwrap_or(true);
     vec![
-        row(format!("🎛 Qualidade/renderizador: {} (toque para trocar)", match quality {"high"=>"alta","balanced"=>"equilibrada","performance"=>"desempenho",_=>"automática"}), "setting:quality", obj(vec![]), true),
-        row(format!("🔊 Sons do reino: {}", if sound {"ligados"} else {"desligados"}), "setting:sound", obj(vec![]), true),
-        row(format!("🗺 Minimapa: {}", if minimap {"visível"} else {"oculto"}), "setting:minimap", obj(vec![]), true),
-        row(format!("✨ Partículas/clima: {}", if particles {"ligadas"} else {"reduzidas"}), "setting:particles", obj(vec![]), true),
-        row(format!("📜 Resumo ao virar estação: {}", if summary {"abrir aviso"} else {"só registrar"}), "setting:summary", obj(vec![]), true),
-        row("📷 Foto do reino (PNG sem interface)".into(), "photo", obj(vec![]), true),
-        row("⬇ Exportar save (arquivo)".into(), "export_save", obj(vec![]), true),
-        row("⬆ Importar save (arquivo)".into(), "import_save", obj(vec![]), true),
+        tip(row(format!("🎛 Qualidade/renderizador: {} (toque para trocar)", match quality {"high"=>"alta","balanced"=>"equilibrada","performance"=>"desempenho",_=>"automática"}), "setting:quality", obj(vec![]), true),
+            "Qualidade: muda resolução e partículas na hora; desempenho p/ celular fraco, alta p/ tela grande".into()),
+        tip(row(format!("🔊 Áudio — sons do reino: {}", if sound {"ligados"} else {"desligados"}), "setting:sound", obj(vec![]), true),
+            "Áudio: sons ambientes e de ações do reino; começa desligado".into()),
+        tip(row(format!("💾 Salvamento automático: {}", if auto_save {"ligado"} else {"desligado"}), "setting:autoSave", obj(vec![]), true),
+            "Salvamento automático: grava o reino sozinho em intervalos e ao sair; desligado, só salva no botão Salvar".into()),
+        tip(row(format!("🗺 Minimapa: {}", if minimap {"visível"} else {"oculto"}), "setting:minimap", obj(vec![]), true),
+            "Minimapa: reflexo do mapa do jogo (geração e território vivem no mapa principal)".into()),
+        tip(row(format!("✨ Partículas/clima: {}", if particles {"ligadas"} else {"reduzidas"}), "setting:particles", obj(vec![]), true),
+            "Partículas: chuva, neve e efeitos do clima; reduzidas p/ ganhar fluidez".into()),
+        tip(row(format!("📜 Resumo ao virar estação: {}", if summary {"abrir aviso"} else {"só registrar"}), "setting:summary", obj(vec![]), true),
+            "Resumo da estação: aviso com população, ouro, comida e obras ao virar a estação".into()),
+        tip(row("📷 Foto do reino (PNG sem interface)".into(), "photo", obj(vec![]), true),
+            "Foto do reino: PNG do mapa sem HUD nem painéis".into()),
+        tip(row("⬇ Exportar save (arquivo)".into(), "export_save", obj(vec![]), true),
+            "Exportar save: baixa o arquivo do reino p/ guardar ou levar p/ outro aparelho".into()),
+        tip(row("⬆ Importar save (arquivo)".into(), "import_save", obj(vec![]), true),
+            "Importar save: carrega um arquivo exportado (substitui o reino atual)".into()),
     ]
 }
 fn summary_rows(st: &Value) -> Vec<Row> {
@@ -5010,19 +5534,21 @@ fn ui_nodes(input: &Value) -> Value {
                     ("hasSave", Value::Bool(has_save)),
                 ]));
             }
-            hud(&mut ui, &st, &screen);
+            let speed = input.num("speed")
+                .filter(|v| [0.0, 1.0, 4.0, 12.0, 30.0].contains(v))
+                .unwrap_or(1.0);
+            hud(&mut ui, &st, &screen, speed);
             match screen.as_str() {
-                "build" => menu(&mut ui, "build", "🔨 Construir", build_rows(&st), page,
-                                Some("Escolha uma obra, toque ou arraste no mapa e confirme. A grade só aparece enquanto você constrói.")),
-                "kingdom" => menu(&mut ui, "kingdom", "👑 Reino e moradores", kingdom_rows(&st), page, Some("Contratar traz morador novo com casa e ofício. Mover só troca quem já mora aqui.")),
-                "world" => menu(&mut ui, "world", "🗺 Mundo", world_rows(&st), page,
+                "build" => build_dock(&mut ui, &st, page),
+                "kingdom" => menu(&mut ui, &st, "kingdom", "👑 Reino e moradores", kingdom_rows(&st), page, Some("Contratar traz morador novo com casa e ofício. Mover só troca quem já mora aqui.")),
+                "world" => menu(&mut ui, &st, "world", "🗺 Mundo", world_rows(&st), page,
                                 Some("Vizinhos expandem toda semana. Comércio paga pedágio em postos.")),
-                "cards" => menu(&mut ui, "cards", "🃏 Cartas e crônica", cards_rows(&st), page, None),
-                "settings" => menu(&mut ui, "settings", "⚙ Configurações", settings_rows(input), page, Some("Qualidade muda resolução/partículas na hora; som começa desligado.")),
-                "summary" => menu(&mut ui, "summary", "📜 Resumo da estação", summary_rows(&st), page, None),
-                "economy" => menu(&mut ui, "economy", "💰 Economia e mercado", economy_rows(&st), page,
+                "cards" => menu(&mut ui, &st, "cards", "🃏 Cartas e crônica", cards_rows(&st), page, None),
+                "settings" => menu(&mut ui, &st, "settings", "⚙ Configurações", settings_rows(input), page, Some("Qualidade muda resolução/partículas na hora; som começa desligado.")),
+                "summary" => menu(&mut ui, &st, "summary", "📜 Resumo da estação", summary_rows(&st), page, None),
+                "economy" => menu(&mut ui, &st, "economy", "💰 Economia e mercado", economy_rows(&st), page,
                                 Some("Preço sobe com escassez/inverno e cai com excedente. Venda o que sobra, compre o que falta, cuide da dívida.")),
-                "more" => menu(&mut ui, "more", "☰ Mais", vec![
+                "more" => menu(&mut ui, &st, "more", "☰ Mais", vec![
                     row("💾 Salvar".into(), "save", obj(vec![]), true),
                     row("📂 Carregar".into(), "load", obj(vec![]), has_save),
                     row("⚙ Configurações".into(), "screen", obj(vec![("screen",txt("settings"))]), true),
@@ -5058,7 +5584,8 @@ fn ui_nodes(input: &Value) -> Value {
             if let Some(selected) = input.get("selected").filter(|s| !s.is_null()) {
                 let sw = (w - 24.0).min(540.0);
                 let sh = 148.0;
-                let sy = (h - 86.0 - 64.0 - sh - 8.0).max(140.0);
+                let (_, dock_y, _, _, _) = dock_geom(w, h);
+                let sy = (dock_y - sh - 8.0).max(140.0);
                 ui.panel("selection", 12.0, sy, sw, sh);
                 ui.label("selection-title", 24.0, sy + 8.0, sw - 84.0, 32.0,
                          gs(selected, "label", "Selecionado"), "title");
@@ -5385,6 +5912,31 @@ mod tests {
         assert!(game_call(6, &obj(vec![("save", txt("!!!"))])).is_err());
     }
 
+    fn ui_out(st: &Value, screen: &str, w: f64, h: f64, page: f64, speed: f64) -> Vec<Value> {
+        let out = game_call(4, &obj(vec![
+            ("state", st.clone()),
+            ("screen", txt(screen)),
+            ("viewport", obj(vec![("w", num(w)), ("h", num(h))])),
+            ("selected", Value::Null),
+            ("page", num(page)),
+            ("speed", num(speed)),
+            ("settings", obj(vec![("autoSave", Value::Bool(true)),
+                                   ("sound", Value::Bool(true))])),
+        ])).unwrap();
+        arr_of(&out, "nodes")
+    }
+    fn node_by<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+        nodes.iter().find(|n| gs(n, "id", "") == id)
+            .unwrap_or_else(|| panic!("sem nó {id}: {:?}",
+                nodes.iter().map(|n| gs(n, "id", "")).collect::<Vec<_>>()))
+    }
+    fn overlaps(a: &Value, b: &Value) -> bool {
+        gf(a, "x", 0.0) < gf(b, "x", 0.0) + gf(b, "w", 0.0) - 1.0
+            && gf(a, "x", 0.0) + gf(a, "w", 0.0) > gf(b, "x", 0.0) + 1.0
+            && gf(a, "y", 0.0) < gf(b, "y", 0.0) + gf(b, "h", 0.0) - 1.0
+            && gf(a, "y", 0.0) + gf(a, "h", 0.0) > gf(b, "y", 0.0) + 1.0
+    }
+
     #[test]
     fn ui_home_game_e_menus_com_fechar() {
         let st = new_state();
@@ -5393,15 +5945,9 @@ mod tests {
             ("game", 390.0, 844.0), ("build", 390.0, 844.0),
             ("kingdom", 834.0, 1112.0), ("world", 1440.0, 900.0),
             ("cards", 390.0, 844.0), ("more", 390.0, 844.0), ("settings",390.0,844.0),("summary",390.0,844.0),
+            ("economy", 390.0, 844.0),
         ] {
-            let out = game_call(4, &obj(vec![
-                ("state", st.clone()),
-                ("screen", txt(screen)),
-                ("viewport", obj(vec![("w", num(w)), ("h", num(h))])),
-                ("selected", Value::Null),
-            ]))
-            .unwrap();
-            let nodes = arr_of(&out, "nodes");
+            let nodes = ui_out(&st, screen, w, h, 0.0, 1.0);
             assert!(!nodes.is_empty(), "{screen} sem nós");
             for n in &nodes {
                 for k in ["id", "kind", "x", "y", "w", "h", "label", "action", "args", "enabled", "style"] {
@@ -5409,73 +5955,234 @@ mod tests {
                 }
                 assert!(gf(n, "x", -1.0) >= -1.0 && gf(n, "x", 0.0) + gf(n, "w", 0.0) <= w + 1.0,
                         "{screen} nó fora da tela: {:?}", n.text("id"));
+                assert!(gf(n, "y", -1.0) >= -1.0 && gf(n, "y", 0.0) + gf(n, "h", 0.0) <= h + 1.0,
+                        "{screen} nó fora da tela (y): {:?}", n.text("id"));
                 if gs(n, "kind", "") == "button" {
-                    assert!(gf(n, "h", 0.0) >= 48.0, "{screen} botão <48px: {:?}", n.text("id"));
+                    assert!(gf(n, "h", 0.0) >= 48.0, "{screen} botão <48px altura: {:?}", n.text("id"));
+                    assert!(gf(n, "w", 0.0) >= 48.0, "{screen} botão <48px largura: {:?} w={}",
+                            n.text("id"), gf(n, "w", 0.0));
                 }
             }
-            if ["build", "kingdom", "world", "cards", "more", "settings", "summary", "create"].contains(&screen) {
-                assert!(
-                    nodes.iter().any(|n| gs(n, "label", "") == "✕"),
-                    "{screen} sem botão de fechar"
-                );
+            if ["build", "kingdom", "world", "cards", "more", "settings", "summary", "economy", "create"].contains(&screen) {
+                assert!(nodes.iter().any(|n| gs(n, "label", "") == "✕"),
+                        "{screen} sem botão de fechar");
             }
             if screen == "game" {
                 for tab in ["tab-build", "tab-kingdom", "tab-world", "tab-cards", "tab-more"] {
                     assert!(nodes.iter().any(|n| gs(n, "id", "") == tab), "sem {tab}");
                 }
-                // HUD compacta em duas linhas, velocidades acima
-                // da doca, objetivo completo abaixo do topo.
-                let get = |id: &str| nodes.iter().find(|n| gs(n, "id", "") == id).unwrap();
-                let top = get("hud-top");
-                assert!(gf(top,"h",0.0)<=60.0,"HUD grande demais");
-                let speed = get("speed-0");
-                assert!(gf(speed,"y",0.0)+gf(speed,"h",0.0) <= h-80.0+1.0,"velocidade sobre a doca");
-                assert!(nodes.iter().all(|n|gs(n,"style","")!="glass"),"vidro fosco vazou");
-                assert!(nodes.iter().all(|n|!["parchment","wood"].contains(&gs(n,"style",""))),"estilo antigo vazou");
-                let tab = get("tab-build");
-                assert!((gf(tab,"w",0.0)-gf(tab,"h",0.0)).abs() <= 4.0,"botão da doca desproporcional");
-                if let Some(next) = nodes.iter().find(|n| gs(n, "id", "") == "next-step") {
-                    assert!(gf(next, "y", 0.0) >= gf(top, "y", 0.0) + gf(top, "h", 0.0),
-                            "próximo passo sobre o HUD");
-                }
+                assert!(nodes.iter().all(|n| gs(n, "style", "") != "glass"), "vidro fosco vazou");
+                assert!(nodes.iter().all(|n| !["parchment", "wood"].contains(&gs(n, "style", ""))), "estilo antigo vazou");
             }
-            if ["build", "kingdom", "world", "cards", "more", "settings", "summary"].contains(&screen) {
-                // Menu modal: backdrop presente e NADA do HUD superior
-                // atrás vazando (título/recursos/velocidade/próximo passo).
-                assert!(nodes.iter().any(|n| gs(n, "id", "") == "modal-backdrop"),
-                        "{screen} sem backdrop modal");
-                for leaked in ["hud-top", "hud-title", "hud-resources",
-                               "speed-0", "next-step", "next-step-bar"] {
-                    assert!(!nodes.iter().any(|n| gs(n, "id", "") == leaked),
-                            "{screen} vazando {leaked} atrás do menu");
+        }
+    }
+
+    #[test]
+    fn ui_layout_painel_lateral_doca_cards_badges_tooltips() {
+        // Estado com pendências reais: carta, obra na fila, pesquisa,
+        // austeridade e vizinho hostil.
+        let mut st = new_state();
+        st.set("pendingEvent", obj(vec![
+            ("title", txt("Carta")), ("text", txt("Decida")),
+            ("choices", Value::Arr(vec![txt("Sim"), txt("Não")])),
+        ]));
+        let mut buildings = arr_of(&st, "buildings");
+        buildings.push(obj(vec![("id", num(900.0)), ("type", txt("celeiro")),
+            ("x", num(200.0)), ("y", num(200.0)), ("progress", num(0.4)), ("level", num(1.0))]));
+        set_arr(&mut st, "buildings", buildings);
+        st.set("research", obj(vec![("id", txt("sementes")),
+            ("progress", num(9.0)), ("cost", num(36.0))]));
+        econ_set(&mut st, "austerity", 1.0);
+        econ_set(&mut st, "debt", 999.0);
+        let mut neighbors = arr_of(&st, "neighbors");
+        if neighbors.is_empty() {
+            neighbors.push(obj(vec![("id", num(2.0)), ("name", txt("Hostil")),
+                ("relation", num(-80.0)), ("territory", num(3.0)),
+                ("currency", num(2.0)), ("currencyName", txt("moeda"))]));
+        } else {
+            sf(&mut neighbors[0], "relation", -80.0);
+        }
+        set_arr(&mut st, "neighbors", neighbors);
+        // nextStep garantido p/ objetivo na HUD.
+        let st = tick(st, 1.0);
+        let mut st = st;
+        st.set("pendingEvent", obj(vec![
+            ("title", txt("Carta")), ("text", txt("Decida")),
+            ("choices", Value::Arr(vec![txt("Sim"), txt("Não")])),
+        ]));
+        econ_set(&mut st, "austerity", 1.0);
+        econ_set(&mut st, "debt", 999.0);
+        let mut neighbors = arr_of(&st, "neighbors");
+        if !neighbors.is_empty() { sf(&mut neighbors[0], "relation", -80.0); }
+        set_arr(&mut st, "neighbors", neighbors);
+
+        for (w, h) in [(390.0, 844.0), (834.0, 1112.0), (1440.0, 900.0)] {
+            for screen in ["game", "build", "kingdom", "world", "cards",
+                           "more", "settings", "summary", "economy"] {
+                let nodes = ui_out(&st, screen, w, h, 0.0, 4.0);
+                // Sem modal cheio: nenhum backdrop, mapa clicável.
+                assert!(!nodes.iter().any(|n| gs(n, "id", "") == "modal-backdrop"),
+                        "{screen} {w}x{h} com backdrop modal");
+                // HUD sempre visível: barra sticky 1 linha, engrenagem,
+                // relógio+velocidades, objetivo e doca.
+                let top = node_by(&nodes, "hud-top");
+                assert_eq!(gf(top, "y", -1.0), 0.0, "{screen} barra não sticky no topo");
+                assert_eq!(gf(top, "h", 0.0), 48.0, "{screen} barra não é 1 linha de 48");
+                assert_eq!(gf(top, "w", 0.0), w, "{screen} barra não cobre a largura");
+                let gear = node_by(&nodes, "settings-gear");
+                assert_eq!(gs(gear, "label", ""), "⚙");
+                assert_eq!(gs(gear, "action", ""), "screen");
+                assert_eq!(gear.get("args").map(|a| gs(a, "screen", "")), Some("settings"));
+                assert!(gf(gear, "w", 0.0) >= 48.0 && gf(gear, "h", 0.0) >= 48.0);
+                assert!(gf(gear, "y", 99.0) < 48.0, "engrenagem fora da barra do topo");
+                let clock = node_by(&nodes, "hud-clock");
+                let speed_panel = node_by(&nodes, "speed-panel");
+                assert!(gf(clock, "y", 0.0) >= 48.0, "relógio sobre a barra");
+                assert!(overlaps(clock, speed_panel), "relógio fora do conjunto de velocidades");
+                // Velocidade ativa = input.speed (4 => speed-2).
+                assert_eq!(gs(node_by(&nodes, "speed-2"), "style", ""), "active",
+                           "{screen} velocidade ativa errada");
+                assert_ne!(gs(node_by(&nodes, "speed-1"), "style", ""), "active");
+                node_by(&nodes, "next-step");
+                node_by(&nodes, "dock");
+                // Recursos: 6 chips na barra, tooltip taxa/estoque.
+                for key in RESOURCE_IDS {
+                    let chip = node_by(&nodes, &format!("res-{key}"));
+                    assert!(gf(chip, "y", 99.0) < 48.0 && gf(chip, "h", 0.0) >= 48.0,
+                            "{key} fora da barra de 1 linha");
+                    let args = chip.get("args").unwrap();
+                    let tooltip = gs(args, "tooltip", "");
+                    assert!(tooltip.contains("estoque") && tooltip.contains("taxa"),
+                            "{key} tooltip sem taxa/estoque: {tooltip}");
+                    assert!(args.num("stock").is_some() && args.num("rate").is_some());
                 }
-                // Slots do menu (grade) não se sobrepõem e cabem
-                // acima da hotbar.
-                let rows: Vec<&Value> = nodes.iter()
-                    .filter(|n| gs(n, "id", "").starts_with("row-")).collect();
-                for i in 0..rows.len() {
-                    for j in i+1..rows.len() {
-                        let (a, b) = (rows[i], rows[j]);
-                        let overlap = gf(a,"x",0.0) < gf(b,"x",0.0)+gf(b,"w",0.0)-1.0
-                            && gf(a,"x",0.0)+gf(a,"w",0.0) > gf(b,"x",0.0)+1.0
-                            && gf(a,"y",0.0) < gf(b,"y",0.0)+gf(b,"h",0.0)-1.0
-                            && gf(a,"y",0.0)+gf(a,"h",0.0) > gf(b,"y",0.0)+1.0;
-                        assert!(!overlap, "{screen} slots sobrepostos");
+                // Fila: obra + pesquisa como barras com progresso.
+                let queue: Vec<&Value> = nodes.iter()
+                    .filter(|n| gs(n, "id", "").starts_with("queue-")).collect();
+                assert!(queue.len() >= 2, "{screen} {w} fila sem barras: {}", queue.len());
+                for q in &queue {
+                    assert_eq!(gs(q, "kind", ""), "bar");
+                    let args = q.get("args").unwrap();
+                    let p = args.num("progress").unwrap();
+                    assert!((0.0..=1.0).contains(&p));
+                    assert!(!gs(args, "tooltip", "").is_empty());
+                }
+                // Badges numeradas nas abas da doca.
+                let badge = |id: &str| node_by(&nodes, id).get("args")
+                    .and_then(|a| a.num("badge")).unwrap_or(-1.0);
+                assert_eq!(badge("tab-cards"), 1.0, "{screen} badge cartas");
+                assert_eq!(badge("tab-build"), 1.0, "{screen} badge obras na fila");
+                assert!(badge("tab-more") >= 1.0, "{screen} badge economia/austeridade");
+                assert!(badge("tab-world") >= 1.0, "{screen} badge vizinho hostil");
+                for tab in ["tab-build", "tab-kingdom", "tab-world", "tab-cards", "tab-more"] {
+                    let args = node_by(&nodes, tab).get("args").unwrap();
+                    assert!(!gs(args, "tooltip", "").is_empty(), "{tab} sem tooltip");
+                }
+                // Sem sobreposição entre peças principais da HUD.
+                let mut principal: Vec<&Value> = vec![
+                    top, speed_panel, node_by(&nodes, "next-step"),
+                    node_by(&nodes, "dock"),
+                ];
+                principal.extend(queue.iter().copied());
+                if let Some(menu) = nodes.iter().find(|n| gs(n, "id", "") == "menu") {
+                    principal.push(menu);
+                }
+                if let Some(bd) = nodes.iter().find(|n| gs(n, "id", "") == "build-dock") {
+                    principal.push(bd);
+                }
+                for i in 0..principal.len() {
+                    for j in i + 1..principal.len() {
+                        assert!(!overlaps(principal[i], principal[j]),
+                            "{screen} {w}x{h} sobreposição {} x {}",
+                            gs(principal[i], "id", ""), gs(principal[j], "id", ""));
                     }
                 }
-                assert!(nodes.iter().any(|n| gs(n, "id", "") == "menu-tab-build"),
-                        "{screen} sem abas superiores do menu");
-                let menu = nodes.iter().find(|n| gs(n, "id", "") == "menu").unwrap();
-                assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= h - 80.0 + 1.0,
-                        "{screen} menu sobre a doca");
-                let footer = nodes.iter().find(|n| gs(n, "id", "") == "menu-footer");
-                let nav = nodes.iter().find(|n| gs(n, "id", "") == "page-prev").unwrap();
-                if let Some(f) = footer {
-                    assert!(gf(f, "y", 0.0) + gf(f, "h", 0.0) <= gf(nav, "y", 0.0) + 1.0,
-                            "{screen} rodapé sobre a paginação");
+                if screen == "build" {
+                    // Doca inferior de cards quadrados grandes, paginada,
+                    // sem painel lateral pesado.
+                    assert!(!nodes.iter().any(|n| gs(n, "id", "") == "menu"),
+                            "build com painel lateral");
+                    let bd = node_by(&nodes, "build-dock");
+                    assert!(gf(bd, "y", 0.0) > h / 2.0, "build dock não é inferior");
+                    let cards: Vec<&Value> = nodes.iter()
+                        .filter(|n| gs(n, "id", "").starts_with("build-card-")).collect();
+                    assert!(cards.len() >= 4, "poucos cards: {}", cards.len());
+                    for c in &cards {
+                        assert!((gf(c, "w", 0.0) - gf(c, "h", 0.0)).abs() < 0.01,
+                                "card não quadrado");
+                        assert!(gf(c, "w", 0.0) >= 72.0, "card pequeno demais");
+                        assert!(gf(c, "y", 0.0) >= gf(bd, "y", 0.0)
+                                && gf(c, "y", 0.0) + gf(c, "h", 0.0)
+                                    <= gf(bd, "y", 0.0) + gf(bd, "h", 0.0) + 1.0,
+                                "card fora da doca");
+                        let args = c.get("args").unwrap();
+                        assert_eq!(gs(args, "hover", ""), "raise", "card sem hover sobe");
+                        assert!(args.get("cost").is_some(), "card sem custo em args");
+                        let tooltip = gs(args, "tooltip", "");
+                        assert!(tooltip.contains("custo") || tooltip.contains("grátis")
+                                || tooltip.contains("sem custo"),
+                                "card tooltip sem custo: {tooltip}");
+                    }
+                    node_by(&nodes, "page-next");
+                    node_by(&nodes, "page-info");
+                } else if screen != "game" {
+                    // Painel lateral compacto direito, não cobre a tela.
+                    let menu = node_by(&nodes, "menu");
+                    let mw = gf(menu, "w", 0.0);
+                    assert!(mw <= 340.0, "{screen} painel {mw} > 340");
+                    assert!(mw >= 300.0, "{screen} painel {mw} < 300");
+                    if w < 600.0 {
+                        assert!((mw - (340.0_f64.min(w - 56.0))).abs() < 0.01,
+                                "{screen} painel celular fora de min(340, vw-56): {mw}");
+                        assert!(gf(menu, "x", 0.0) >= 40.0,
+                                "{screen} sem faixa de mapa clicável à esquerda");
+                    }
+                    assert!(gf(menu, "x", 0.0) + mw <= w + 1.0);
+                    assert!(gf(menu, "x", 0.0) + mw >= w - 9.0,
+                            "{screen} painel não ancorado à direita");
+                    assert!(gf(menu, "y", 0.0) >= 108.0, "{screen} painel sobre barra/relógio");
+                    let dock = node_by(&nodes, "dock");
+                    assert!(gf(menu, "y", 0.0) + gf(menu, "h", 0.0) <= gf(dock, "y", 0.0) + 1.0,
+                            "{screen} painel sobre a doca");
+                    // Abas do painel com badge + linhas com tooltip.
+                    assert!(node_by(&nodes, "menu-tab-cards").get("args")
+                        .and_then(|a| a.num("badge")) == Some(1.0));
+                    for r in nodes.iter().filter(|n| gs(n, "id", "").starts_with("row-")) {
+                        let args = r.get("args").unwrap();
+                        assert!(!gs(args, "tooltip", "").is_empty(),
+                                "{screen} linha sem tooltip: {}", gs(r, "label", ""));
+                    }
                 }
             }
         }
+        // Settings: áudio, autosave, export/import na 1ª página.
+        let nodes = ui_out(&st, "settings", 390.0, 844.0, 0.0, 1.0);
+        let actions: Vec<&str> = nodes.iter().map(|n| gs(n, "action", "")).collect();
+        assert!(actions.contains(&"setting:autoSave"), "settings sem setting:autoSave: {actions:?}");
+        assert!(actions.contains(&"setting:sound"), "settings sem áudio");
+        let nodes2 = ui_out(&st, "settings", 390.0, 844.0, 1.0, 1.0);
+        let actions2: Vec<&str> = nodes2.iter().map(|n| gs(n, "action", "")).collect();
+        assert!(actions.contains(&"export_save") || actions2.contains(&"export_save"),
+                "settings sem exportar save");
+        assert!(actions.contains(&"import_save") || actions2.contains(&"import_save"),
+                "settings sem importar save");
+        // Sem pendência, badge zera (não inventa).
+        let clean = new_state();
+        let nodes = ui_out(&clean, "game", 390.0, 844.0, 0.0, 0.0);
+        assert_eq!(node_by(&nodes, "tab-cards").get("args")
+            .and_then(|a| a.num("badge")), Some(0.0));
+        assert_eq!(gs(node_by(&nodes, "speed-0"), "style", ""), "active",
+                   "pausa ativa com speed=0");
+        // Card de construção paginado: página 2 traz prédios com
+        // tooltip de produção/custo/obra.
+        let nodes = ui_out(&clean, "build", 1440.0, 900.0, 1.0, 1.0);
+        let cards: Vec<&Value> = nodes.iter()
+            .filter(|n| gs(n, "id", "").starts_with("build-card-")).collect();
+        assert!(!cards.is_empty());
+        assert!(cards.iter().any(|c| {
+            let t = gs(c.get("args").unwrap(), "tooltip", "");
+            t.contains("obra de") && t.contains("custo")
+        }), "cards da página 2 sem tooltip produção/custo");
     }
 
     #[test]
@@ -5921,7 +6628,7 @@ mod tests {
             ("clockHour", num(18.5)),
         ])).unwrap();
         let title = arr_of(&out, "nodes").into_iter()
-            .find(|n| gs(n, "id", "") == "hud-title").unwrap();
+            .find(|n| gs(n, "id", "") == "hud-clock").unwrap();
         assert!(gs(&title, "label", "").contains("18:30"), "{}", gs(&title, "label", ""));
     }
 

@@ -84,3 +84,31 @@ Jogo único: a versão anterior foi removida do código (sem legacy).
   suave com leve inclinação e dolly cinematográfico, transições,
   feedback de clique/obra/contratação, sons sintetizados e baú de
   loot ao concluir objetivo/subir de era. Mecânicas e save intactos.
+
+## Rodada 2026-12-17 (10 pontos de UI do Richard)
+- Barra de recursos sticky de 1 linha (48px) no topo: 6 chips
+  ícone+estoque, tooltip com taxa/dia, estoque/alvo (comida com
+  teto real e selo de cheio) e preço; engrenagem de configurações
+  no canto (qualidade, áudio, auto-save liga/desliga, exportar/
+  importar save, foto).
+- Construir virou doca inferior de cards quadrados grandes
+  paginados: hover sobe 6px, custo sempre no card (vermelho se
+  não dá p/ pagar), tooltip com produção/custo/era/faltas.
+- Demais menus são painel lateral direito de 340px (celular
+  min(340, vw-56), faixa de mapa livre à esquerda), sem backdrop
+  de tela cheia: arrastar fora move a câmera, toque curto fora
+  fecha, X/Esc/voltar fecham. HUD continua visível fora do painel.
+- Badges numeradas só de pendência real: carta esperando, obras
+  na fila, alertas do reino (moradia/comida/esperança/defesa),
+  vizinhos hostis, austeridade/dívida.
+- Tooltips flutuantes (hover 320ms, toque longo 480ms sem
+  disparar a ação) em recursos, cards, linhas, abas, velocidades
+  e fila, com produção/custo/efeito gerados do estado real.
+- Progresso em tempo real: barra verde→dourada sobre a obra,
+  crescimento do campo, fila de obras/pesquisa na HUD (recrutar é
+  instantâneo, sem barra inventada) e objetivo.
+- Relógio + pausa/velocidades juntos no canto superior direito,
+  velocidade ativa destacada (renderer manda `speed` p/ a op4).
+- Juicy: ganhos reais de recurso (+15 Ouro, +2 Madeira...) e
+  "Obra pronta!" sobem sobre a capital/obra; load/novo jogo não
+  disparam números. Responsivo com alvos ≥48px.
