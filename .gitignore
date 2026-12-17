@@ -8,5 +8,5 @@ dist/
 !.env.example
 
 # núcleo Rust→WASM: target é regenerável (npm run build:wasm);
-# o artefato versionado é src/game/wasm-bytes.ts (base64)
+# o artefato versionado é src/rewrite/wasm-bytes.ts (base64)
 rust/target/
